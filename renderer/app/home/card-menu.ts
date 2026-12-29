@@ -103,11 +103,15 @@ export function buildCardMenu(card: LayoutObject, deps: CardMenuDeps): ContextMe
   }
   // The picks whose options are the app's own vocabulary rather than something
   // fetched: which recorder the Recording card answers for, which platform the
-  // Streaming card watches. ONE block for both, driven by PICK_OPTIONS, because
-  // a second hand-written submenu is how the two would drift apart.
+  // Streaming card watches, how the Date reads (it has no "every" choice). ONE
+  // block for all, driven by PICK_OPTIONS, because a second hand-written submenu
+  // is how they would drift apart.
   for (const [key, label, anyLabel] of [
     ["recorder", "Recorder", "Every recorder"],
     ["platform", "Platform", "Every platform"],
+    ["lines", "Lines", ""],
+    ["weekday", "Weekday", ""],
+    ["month", "Month", ""],
   ] as const) {
     const current = pickedValue(card, key);
     const map = PICK_OPTIONS[key];

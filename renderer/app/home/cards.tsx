@@ -46,7 +46,8 @@ import { ErrorNote } from "../../components/ui/error-note";
 import { computeOverview, trendColor, type OverviewData, type Trend } from "../../settings/sections/overview-data";
 import { fmtDuration } from "../../main/pco-timer";
 import { useObsStatus } from "../../main/use-obs-state";
-import { usePvpState } from "../../main/use-pvp-state";
+import { stillKnown } from "../../main/pvp-clip-clock";
+import { usePvpView } from "../../main/use-pvp-view";
 import { PvpLayerRow } from "../../main/pvp-layer-row";
 import { visibleLayers } from "../../main/pvp-object";
 import { PvpNowObject, type PvpNowConfig, type PvpNowLabel } from "../../main/pvp-now";
@@ -628,16 +629,19 @@ export function SplCard({ meterId, metricKey }: { meterId?: string | null; metri
  * exposes no thumbnail or frame endpoint at all.
  */
 export function PvpCard({ now, showProgress = false }: { now: number; showProgress?: boolean }) {
-  const pvp = usePvpState();
-  const rows = visibleLayers(pvp?.layers ?? [], { type: "pvp-layers", show: "with-content" });
+  const pvp = usePvpView();
+  const rows = pvp
+    ? visibleLayers(pvp.layers, { type: "pvp-layers", show: "with-content" }).filter((l) => stillKnown(pvp, l))
+    : [];
   // playbackRate, never isPlaying — the one rule this integration turns on.
-  const rolling = rows.filter((l) => l.playbackRate > 0).length;
+  const rolling = rows.filter((l) => l.playbackRate > 0 && !pvp?.clips.get(l.uuid)?.stale).length;
 
   // Three different nothings, for the reason the wall object's emptyReason
   // exists: one is a machine to go and look at, one is not, and one is that we
   // have not heard yet.
   if (!pvp) return <Stat label="ProVideoPlayer" value="—" />;
-  if (!pvp.connected) return <Stat label="ProVideoPlayer" value="Offline" />;
+  // A clip held while ProVideoPlayer is down is still drawn, marked stale.
+  if (!pvp.status.connected && rows.length === 0) return <Stat label="ProVideoPlayer" value="Offline" />;
   if (rows.length === 0) return <Stat label="ProVideoPlayer" value="Nothing on screen" />;
 
   return (
@@ -655,15 +659,18 @@ export function PvpCard({ now, showProgress = false }: { now: number; showProgre
             "playing" flag says true for a graphic that is not moving. The tally
             would have read "3 of 11 playing" with nothing rolling, in green,
             which is the same lie one level up. The colour follows the same rule:
-            it is live only when something actually is. */}
-        <span
-          className={cn(
-            "ml-auto font-mono text-caption2 tabular-nums",
-            rolling > 0 ? "text-live-11" : "text-fg-subtle",
-          )}
-        >
-          {rows.length} of {pvp.layers.length} on screen
-        </span>
+            it is live only when something actually is. None while ProVideoPlayer
+            is down: what is on screen is then not known. */}
+        {pvp.status.connected && (
+          <span
+            className={cn(
+              "ml-auto font-mono text-caption2 tabular-nums",
+              rolling > 0 ? "text-live-11" : "text-fg-subtle",
+            )}
+          >
+            {rows.length} of {pvp.layers.length} on screen
+          </span>
+        )}
       </div>
       {/* Three, not all of them. A Home tile is a glance; the wall object is
           where an operator goes to see the whole stack. */}
@@ -677,7 +684,7 @@ export function PvpCard({ now, showProgress = false }: { now: number; showProgre
           <PvpLayerRow
             key={l.uuid}
             layer={l}
-            sampledAt={pvp.sampledAt}
+            clip={pvp.clips.get(l.uuid)}
             now={now}
             showProgress={showProgress}
           />
@@ -716,7 +723,7 @@ export function PvpNowCard({
   warn?: Pick<PvpNowConfig, "warnNearEnd" | "warnAmberSec" | "warnRedSec">;
   countStills?: boolean;
 }) {
-  const pvp = usePvpState();
+  const pvp = usePvpView();
   return (
     <div className={STAT_CARD}>
       {/* No `align`: PvpNowObject passes it to Readout, which defaults to LEFT,
@@ -725,7 +732,7 @@ export function PvpNowCard({
           every cell in that pad did nothing. */}
       <PvpNowObject
         config={{ showProgress, showNextCue, layout, nowLabel, ...warn, countStills }}
-        status={pvp}
+        view={pvp}
         now={now}
         align="center"
         uniform

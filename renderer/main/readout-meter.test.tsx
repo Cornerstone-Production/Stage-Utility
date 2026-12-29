@@ -30,6 +30,7 @@ import type { PvpLayerDTO, PvpStatusDTO } from "@main/types/pvp";
 // The DOM has to exist before the component module is evaluated, which is why
 // this is not a `before` hook — see number-input.test.tsx.
 import { installDom } from "../test-dom.js";
+import { pvpView } from "../test-fixtures/pvp-view.js";
 
 const teardown = installDom();
 
@@ -244,7 +245,7 @@ describe("both ProVideoPlayer progress rules are the same rule", () => {
 
   test("the readout's rule interpolates", () => {
     const { container } = render(
-      <PvpNowObject config={{ showProgress: true }} status={status} now={AT} />,
+      <PvpNowObject config={{ showProgress: true }} view={pvpView(status)} now={AT} />,
     );
     assert.equal(container.querySelectorAll(".su-meter-fill").length, 1);
     cleanup();
@@ -254,7 +255,7 @@ describe("both ProVideoPlayer progress rules are the same rule", () => {
     const { container } = render(
       <PvpObject
         config={{ type: "pvp-layers", show: "all", showProgress: true, hideWhenEmpty: false }}
-        status={status}
+        view={pvpView(status)}
         now={AT}
         H={200}
       />,

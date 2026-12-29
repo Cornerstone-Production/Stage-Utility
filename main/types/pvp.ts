@@ -36,6 +36,17 @@ export interface PvpStatusDTO extends RevisionedStatus {
   imageDurationSec: number | null;
 }
 
+/** How often a layer's time is read while something is watching. */
+export const PVP_READ_MS = 1000;
+
+/** Each playing clip's time left, once a read. Only while a page names it, never
+ *  in the connect-time snapshot: a time is news only as it arrives. */
+export const PVP_TIME_CHANNEL = "pvp:time";
+
+export interface PvpTimeDTO {
+  layers: { uuid: string; remainingSec: number }[];
+}
+
 export const PVP_OFFLINE: PvpStatusDTO = { connected: false, layers: [], sampledAt: null, imageDurationSec: null };
 
 export const hasContent = (l: PvpLayerDTO): boolean => l.state !== "empty";

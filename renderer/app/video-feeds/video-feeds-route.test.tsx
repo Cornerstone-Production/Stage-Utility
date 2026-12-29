@@ -1838,6 +1838,58 @@ test("the relay's own Live wins over a probe result, and a push feed is untouche
   assert.equal(screen.queryByText("should not show"), null);
 });
 
+const WITH_720P = { play: { via: "relay", whep: "/video/feed-pull_720p/whep", hls: "/video/feed-pull_720p/index.m3u8" }, status: { state: "standby" } } as const;
+const pullWith720p = (over: Partial<VideoFeedView> = {}) =>
+  pullFeed({
+    source: { kind: "pull", url: "rtsp://192.0.2.21:554/PGM", username: "", substreamUrl: "rtsp://192.0.2.21:554/PGM2" },
+    status: { state: "standby" },
+    substream: WITH_720P,
+    ...over,
+  });
+
+test("a feed with a 720p address: the row counts the screens on each stream, and one shown only at 720p is Live", async (t) => {
+  const on = (outputId: string, stream: "full" | "720p") => ({ outputId, feedId: "feed-pull", via: "webrtc" as const, stream, struggling: false, lagging: false, jitterBufferMsInWindow: null, droppedInWindow: 0, decodedInWindow: 100, stallsInWindow: 0, width: 1280, height: 720, reportedAt: Date.now(), episode: null, laggingEpisode: null });
+  const feed = pullWith720p({ substream: { ...WITH_720P, status: { state: "live", width: 1280, height: 720 } } });
+  serve(t, { ...makeState([feed], [on("display-1", "720p"), on("display-2", "720p"), on("display-3", "full")]), kinds: ALL_KINDS });
+  mount();
+  await pageReady();
+  const row = within(rowOf("Program (IMAG)"));
+  for (const says of ["Live", "WebRTC · under 1 s behind", "1280 × 720", "2 screens at 720p", "1 screen at full size"]) assert.ok(row.getByText(says));
+  assert.ok(row.queryByText(/^On /) === null, "the row still counts screens without saying which stream");
+  // Its own address not answering is still what the row has to say.
+  assert.equal(probeView(feed, { state: "failed", reason: "x", checkedAt: 0 }, 0)?.pill.label, "Not answering");
+  assert.equal(probeView(feed, { state: "ready", checkedAt: 0 }, 0), null);
+});
+
+test("the 720p address: shown, checked while it is the saved one, saved, and left out of the save once cleared", async (t) => {
+  const probe = (entry: object) => ({ at: 1_004_000, feeds: { "feed-pull": { state: "ready" as const, checkedAt: 1_000_000 }, "feed-pull_720p": { checkedAt: 1_000_000, ...entry } as import("@main/types/video").VideoProbeEntry } });
+  const g = serve(
+    t,
+    { ...makeState([pullWith720p()]), kinds: ALL_KINDS },
+    { probe: probe({ state: "ready", codec: "H264", width: 1280, height: 720 }), onUpdateFeed: (id, body) => ({ status: 200, body: echoUpdate(id, body) }) },
+  );
+  const { container } = mount();
+  await pageReady();
+  const field = container.querySelector('input[aria-label="720p address"]') as HTMLInputElement;
+  assert.equal(field.value, "rtsp://192.0.2.21:554/PGM2");
+  assert.match(screen.getByRole("status").textContent!, /^Answers · H\.264 1280 × 720 · checked \d s ago$/);
+
+  act(() => FakeEventSource.last!.push("video:probe", probe({ state: "failed", reason: "x" })));
+  assert.equal(screen.getByRole("status").textContent, "Not answering. Screens play the full feed.");
+
+  fireEvent.change(field, { target: { value: "rtsp://192.0.2.21:554/PGM3 " } });
+  assert.ok(screen.queryByRole("status") === null, "nothing has asked the address being typed");
+  const sent = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await settle();
+    await settle();
+    return (g.calls.filter((c) => c.method === "PATCH").at(-1)!.body as { source: unknown }).source;
+  };
+  assert.deepEqual(await sent(), { kind: "pull", url: "rtsp://192.0.2.21:554/PGM", username: "", substreamUrl: "rtsp://192.0.2.21:554/PGM3" });
+  fireEvent.change(field, { target: { value: "" } });
+  assert.deepEqual(await sent(), { kind: "pull", url: "rtsp://192.0.2.21:554/PGM", username: "" });
+});
+
 test("'checked N s ago' follows the server's own ages, not the browser's clock: a display hours out still reads 4 s", async (t) => {
   // The server's snapshot is stamped a day and a bit away from this machine's clock.
   const serverAt = Date.now() + 26 * 3600 * 1000;

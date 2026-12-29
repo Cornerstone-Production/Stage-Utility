@@ -309,6 +309,14 @@ export const LAYOUT_OBJECTS: Record<LayoutObjectType, LayoutObjectSpec> = extern
     style: () => CARD({ fontWeight: 600 }),
     homeSize: "s",
   },
+  date: {
+    label: "Date",
+    blurb: "Today's day and date",
+    group: "Text & time",
+    config: () => ({ type: "date" }),
+    style: () => CARD({ fontWeight: 600 }),
+    homeSize: "s",
+  },
   timer: {
     label: "Timer",
     blurb: "A countdown or clock from the service, ProPresenter or a baptism",

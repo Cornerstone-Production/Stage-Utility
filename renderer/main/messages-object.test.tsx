@@ -87,7 +87,7 @@ function mount(over: Partial<React.ComponentProps<typeof MessagesObject>> = {}):
       config: {},
       state: stateOf([]),
       known: true,
-      screen: { outputId: "panel-1", groups: [GREEN] },
+      screen: { outputId: "panel-1", groups: [GREEN], videoQuality: "auto" },
       interactive: false,
       editing: false,
       now: NOW,
@@ -122,18 +122,18 @@ describe("which messages it shows", () => {
   });
 
   test("a screen's groups decide, so a message to another group is not drawn", () => {
-    const text = draw({ state, screen: { outputId: "panel-1", groups: [STAGE] } });
+    const text = draw({ state, screen: { outputId: "panel-1", groups: [STAGE], videoQuality: "auto" } });
     assert.ok(text.includes("message 4") && text.includes("message 2"), text);
     assert.ok(!text.includes("message 6") && !text.includes("message 1"), text);
   });
 
   test("its own groups override the screen's", () => {
-    const text = draw({ state, screen: { outputId: "panel-1", groups: [STAGE] }, config: { groups: [GREEN] } });
+    const text = draw({ state, screen: { outputId: "panel-1", groups: [STAGE], videoQuality: "auto" }, config: { groups: [GREEN] } });
     assert.ok(text.includes("message 6") && !text.includes("message 4"), text);
   });
 
   test("an empty list of its own is a list: only Everyone's messages", () => {
-    const text = draw({ state, screen: { outputId: "panel-1", groups: [GREEN] }, config: { groups: [] } });
+    const text = draw({ state, screen: { outputId: "panel-1", groups: [GREEN], videoQuality: "auto" }, config: { groups: [] } });
     assert.ok(text.includes("message 3"), text);
     assert.ok(!text.includes("message 6") && !text.includes("message 5"), text);
   });
@@ -255,7 +255,7 @@ describe("answering from a console", () => {
   ]);
 
   test("a console offers the quick replies under the newest message it shows", () => {
-    const c = mount({ state: thread, interactive: true, screen: { outputId: "panel-1", groups: [GREEN] } });
+    const c = mount({ state: thread, interactive: true, screen: { outputId: "panel-1", groups: [GREEN], videoQuality: "auto" } });
     assert.deepEqual(buttons(c), ["Copy", "Walking now", "Need 2 min"]);
     assert.ok((c.textContent ?? "").includes("Answering: for the green room"), c.textContent ?? "");
   });
@@ -267,7 +267,7 @@ describe("answering from a console", () => {
   // message is its own item of a wrapping column, so one that does not fit WHOLE
   // wraps out of view instead of being cut; the replies refuse to shrink.
   test("the list shows only whole messages in its own box, and the answer row never shrinks", () => {
-    const c = mount({ state: thread, interactive: true, screen: { outputId: "panel-1", groups: [GREEN] } });
+    const c = mount({ state: thread, interactive: true, screen: { outputId: "panel-1", groups: [GREEN], videoQuality: "auto" } });
     // The card is the heading, the list, then the answer row, in that order.
     const [heading, list, answers] = [...c.firstElementChild!.children] as HTMLElement[];
     assert.equal(heading.textContent, "Messages");
@@ -284,20 +284,20 @@ describe("answering from a console", () => {
   });
 
   test("a wall display shows no buttons and no answering line", () => {
-    const c = mount({ state: thread, interactive: false, screen: { outputId: "panel-1", groups: [GREEN] } });
+    const c = mount({ state: thread, interactive: false, screen: { outputId: "panel-1", groups: [GREEN], videoQuality: "auto" } });
     assert.deepEqual(buttons(c), []);
     assert.ok(!(c.textContent ?? "").includes("Answering"), c.textContent ?? "");
   });
 
   test("with nothing to answer it says which groups this console can answer for", () => {
     // A message to Stage does not reach a console in Green room and Booth.
-    const quiet = mount({ state: stateOf([msg(1, [STAGE])]), interactive: true, screen: { outputId: "panel-1", groups: [GREEN, BOOTH] } });
+    const quiet = mount({ state: stateOf([msg(1, [STAGE])]), interactive: true, screen: { outputId: "panel-1", groups: [GREEN, BOOTH], videoQuality: "auto" } });
     assert.deepEqual(buttons(quiet), []);
     assert.ok((quiet.textContent ?? "").includes("Nothing to answer. This console can reply only to messages sent to Green room, Booth or Everyone."), quiet.textContent ?? "");
   });
 
   test("a console in no group can answer only Everyone, and says so", () => {
-    const c = mount({ state: stateOf([msg(1, [STAGE])]), interactive: true, screen: { outputId: "panel-1", groups: [] } });
+    const c = mount({ state: stateOf([msg(1, [STAGE])]), interactive: true, screen: { outputId: "panel-1", groups: [], videoQuality: "auto" } });
     assert.ok((c.textContent ?? "").includes("messages sent to Everyone."), c.textContent ?? "");
   });
 
@@ -324,7 +324,7 @@ describe("answering from a console", () => {
   test("pressing one sends the reply with this widget's id and screen, for the message it answers", async () => {
     net.requests.length = 0;
     replyStatus = 201;
-    const c = mount({ state: thread, interactive: true, screen: { outputId: "panel-1", groups: [GREEN] }, objectId: "w-7" });
+    const c = mount({ state: thread, interactive: true, screen: { outputId: "panel-1", groups: [GREEN], videoQuality: "auto" }, objectId: "w-7" });
     await act(async () => {
       fireEvent.click([...c.querySelectorAll("button")].find((b) => b.textContent === "Walking now")!);
     });
@@ -340,7 +340,7 @@ describe("answering from a console", () => {
     let release!: () => void;
     replyGate = new Promise<void>((r) => { release = r; });
     try {
-      const c = mount({ state: thread, interactive: true, screen: { outputId: "panel-1", groups: [GREEN] } });
+      const c = mount({ state: thread, interactive: true, screen: { outputId: "panel-1", groups: [GREEN], videoQuality: "auto" } });
       const copy = () => [...c.querySelectorAll("button")].find((b) => b.textContent === "Copy")!;
       await act(async () => { fireEvent.click(copy()); });
       assert.deepEqual([...c.querySelectorAll("button")].map((b) => b.disabled), [true, true, true], "buttons stayed live during a send");
@@ -359,7 +359,7 @@ describe("answering from a console", () => {
     replyStatus = 403;
     recordConsole(t);
     try {
-      const c = mount({ state: thread, interactive: true, screen: { outputId: "panel-1", groups: [GREEN] } });
+      const c = mount({ state: thread, interactive: true, screen: { outputId: "panel-1", groups: [GREEN], videoQuality: "auto" } });
       await act(async () => {
         fireEvent.click([...c.querySelectorAll("button")].find((b) => b.textContent === "Copy")!);
       });

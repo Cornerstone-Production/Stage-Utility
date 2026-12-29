@@ -63,6 +63,14 @@ export const SUB_LEADING = 1.2;
  *  the caption and sub-line have left it. */
 export const VALUE_FLOOR_SCALE = 0.18;
 
+/** Each line's share of the height when the value is two lines of one size. Above
+ *  half of the one-line value's share: two lines have no caption to leave room for. */
+export const TWO_LINE_VALUE_SCALE = 0.31;
+
+/** Where a large value stops shrinking to fit a narrow box, in layout pixels. Past
+ *  it the text is cut: an unreadable value is the same as no value. */
+export const MIN_VALUE_PX = 8;
+
 /**
  * What the whole composition may occupy, as a share of the box.
  *

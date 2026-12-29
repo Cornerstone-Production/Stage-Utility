@@ -12,7 +12,7 @@ import { useState } from "react";
 
 import { errorMessage } from "@main/services/errors";
 import { plural } from "@main/services/plural";
-import type { VideoPorts, VideoState } from "@main/types/video";
+import { feedStatus, isStreaming, type VideoPorts, type VideoState } from "@main/types/video";
 
 import { invoke } from "../../lib/api";
 import { useVideoState } from "../../main/video/use-video-state";
@@ -72,7 +72,7 @@ function PortRow({
 /** Feeds the running relay is carrying right now: a restart on new ports drops each one. */
 function liveFeedCount(state: VideoState): number {
   if (state.relay.state !== "running") return 0;
-  return state.feeds.filter((f) => f.status.state === "live" || f.status.state === "delayed").length;
+  return state.feeds.filter((f) => isStreaming(feedStatus(f))).length;
 }
 
 export function VideoRelayPortsPanel() {

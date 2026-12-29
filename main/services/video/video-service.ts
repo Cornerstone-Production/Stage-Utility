@@ -28,7 +28,7 @@ import { classifyAudio, listenPathName, planAudio, resolveAudio, type ConverterW
 import { systemFfmpegFinder, type FfmpegFinder } from "./ffmpeg-system.js";
 import { AudioMemory } from "./audio-memory.js";
 import { embedSrc } from "./embed.js";
-import { FEED_ID_PATTERN, feedIdFor, feedSecretSlot, isReservedFeedId, feedOwnerOf } from "./feed-id.js";
+import { FEED_ID_PATTERN, feedIdFor, feedOwnerOf, feedSecretSlot, isReservedFeedId, isSubstreamPath, substreamPathName } from "./feed-id.js";
 import { generatePushPassword, secretChange, type SecretChange } from "./feed-secrets.js";
 import { feedState, type BFramesMark } from "./feed-state.js";
 import { MAX_FEEDS, OFFERED_KINDS, externalProtocol, feedUrlOf, parseFeedInput, pullCredentialTarget } from "./feed-input.js";
@@ -254,6 +254,15 @@ const SOURCE_LINE_KIND: Record<VideoSourceKind, string> = {
  *  `feeds` array at all. */
 const feedsOf = (current: VideoFeedsFile): VideoFeed[] => (Array.isArray(current.feeds) ? current.feeds : []);
 
+/** A feed's relay paths, each as a feed: itself, then a pull feed's 720p address
+ *  under its own path and name. What the relay dials, checks and reports on is one
+ *  path at a time, so everything keyed by path runs over these. */
+function pathFeedsOf(feed: VideoFeed): VideoFeed[] {
+  const s = feed.source;
+  if (s.kind !== "pull" || !s.substreamUrl) return [feed];
+  return [feed, { id: substreamPathName(feed.id), name: `${feed.name} at 720p`, source: { kind: "pull", url: s.substreamUrl, username: s.username } }];
+}
+
 /**
  * The object updateFeed re-validates a PATCH against: `existing`'s name and
  * source, each replaced by whatever the body supplies, PLUS the body's
@@ -477,8 +486,8 @@ class VideoService {
   private readonly probes = new ProbeScheduler({
     inDemand: () => videoProbeDeps.inDemand(),
     isEnabled: () => this.videoEnabled,
-    loadFeeds: async () => (await loadFeedsFile()).feeds,
-    getPassword: (id) => this.storedPassword(id),
+    loadFeeds: async () => (await loadFeedsFile()).feeds.flatMap(pathFeedsOf),
+    getPassword: (path) => this.storedPassword(feedOwnerOf(path)),
     isReady: (id) => this.lastPaths.get(id)?.ready === true,
     isDialling: (id) => {
       const last = this.requestedAt.get(id);
@@ -623,6 +632,10 @@ class VideoService {
       sourceLine: this.sourceLine(feed), play: this.play(feed), status: this.feedStatus(feed),
     };
     if (feed.source.kind === "pull") {
+      if (feed.source.substreamUrl) {
+        const path = substreamPathName(feed.id);
+        out.substream = { play: { via: "relay", ...relayPlayback(path) }, status: this.relayFeedStatus(path, "pull") };
+      }
       out.hasPassword = (await this.storedPassword(feed.id)) !== undefined;
     }
     if (feed.source.kind === "pull" || feed.source.kind === "push") {
@@ -1052,16 +1065,17 @@ class VideoService {
     const { feeds } = await loadFeedsFile();
     const now = Date.now();
     let audioChanged = false;
-    for (const feed of feeds) {
+    for (const feed of feeds.flatMap(pathFeedsOf)) {
       const kind = feed.source.kind;
       if (kind !== "pull" && kind !== "push") continue;
+      const main = !isSubstreamPath(feed.id);
       const path = this.lastPaths.get(feed.id);
-      if (path?.ready && path.audio !== undefined && this.audio.peek(feed.id)?.codec !== path.audio) {
+      if (main && path?.ready && path.audio !== undefined && this.audio.peek(feed.id)?.codec !== path.audio) {
         this.audio.get(feed.id).codec = path.audio;
         audioChanged = true;
       }
 
-      if (this.observeSourceCodec(feed, this.lastPaths.get(listenPathName(feed.id)))) audioChanged = true;
+      if (main && this.observeSourceCodec(feed, this.lastPaths.get(listenPathName(feed.id)))) audioChanged = true;
 
       const pendingSince = this.attachment.pendingBFrames.get(feed.id);
       if (pendingSince !== undefined) {
@@ -1076,14 +1090,15 @@ class VideoService {
         }
       }
 
-      const status = this.relayFeedStatus(feed.id, kind);
       if (path?.ready) {
         this.relayProcess.unansweredSince.delete(feed.id);
-        await this.recordSeen(feed.id, now);
+        // Either stream answering is the device being there.
+        await this.recordSeen(feedOwnerOf(feed.id), now);
       }
       if (feed.source.kind === "pull") this.reportDial(feed, feed.source.url, path?.ready === true, now);
 
-      const leftReady = this.logTransition(feed, status);
+      // "is live" and "went offline" are the feed's own; its 720p stream coming and going with tile sizes is not news.
+      const leftReady = main && this.logTransition(feed, this.relayFeedStatus(feed.id, kind));
       // noteSeen()'s own write is throttled to once a minute, so the TRUE
       // last-seen moment can sit in memory only, up to a minute stale on
       // disk, right when a feed drops — flush it the moment that happens.
@@ -1334,7 +1349,7 @@ class VideoService {
    */
   private async markBFrames(feedId: string): Promise<void> {
     const { feeds } = await loadFeedsFile();
-    const feed = feeds.find((f) => f.id === feedId);
+    const feed = feeds.flatMap(pathFeedsOf).find((f) => f.id === feedId);
     if (!feed) return;
     const path = this.lastPaths.get(feedId);
     if (path?.ready) {
@@ -1380,23 +1395,26 @@ class VideoService {
    * this.snapshot. 404 (unknown id or unservable kind) is decided before 503
    * (relay down, or not yet reconciled with this feed), so an unknown feed is
    * never "the relay is down". `<id>-listen` is answered for WHEP only, and only
-   * when the owner feed's audio status names that path. `owner` is the feed the
-   * request is about.
+   * when the owner feed's audio status names that path; `<id>_720p` only while
+   * that feed has a 720p address. `owner` is the path whose dial and log run the
+   * request belongs to: the feed's own for a `-listen` path, which reads it.
    */
   relayTarget(
     feedId: string,
     kind: "whep" | "whip" | "hls",
   ): { host: "127.0.0.1"; port: number; owner: string; path: string } | { refuse: 404 } | { refuse: 503; error: string } {
-    if (!FEED_ID_PATTERN.test(feedId)) return { refuse: 404 };
-    const owner = feedOwnerOf(feedId);
-    const isListen = owner !== feedId;
+    const id = feedOwnerOf(feedId);
+    if (!FEED_ID_PATTERN.test(id)) return { refuse: 404 };
+    const isListen = isReservedFeedId(feedId);
+    const owner = isListen ? id : feedId;
     if (isListen && (kind !== "whep" || this.snapshot.feeds.some((f) => f.id === feedId))) return { refuse: 404 };
-    const feed = this.snapshot.feeds.find((f) => f.id === owner);
+    const feed = this.snapshot.feeds.find((f) => f.id === id);
     if (!feed || (feed.source.kind !== "pull" && feed.source.kind !== "push")) return { refuse: 404 };
     if (isListen) {
       const audio = feed.audio;
       if (!audio || (audio.state !== "converted" && audio.state !== "pass-through") || audio.listenPath !== feedId) return { refuse: 404 };
     }
+    if (isSubstreamPath(feedId) && (!feed.substream || kind === "whip")) return { refuse: 404 };
     if (kind === "whip" && !(feed.source.kind === "push" && feed.source.protocol === "whip")) return { refuse: 404 };
     if (this.snapshot.relay.state !== "running") return { refuse: 503, error: RELAY_NOT_RUNNING };
     if (!this.relayProcess.reconciledFeedIds.has(owner) || (isListen && this.relayProcess.failedListenPaths.has(feedId))) return { refuse: 503, error: RELAY_NOT_GIVEN_FEED };
@@ -1480,7 +1498,9 @@ class VideoService {
       audio.set(feed.id, { key: sourceCodecKey(feed), name: feed.name, status: resolved.status, why: resolved.why });
       const listen = resolved.listenCommand !== undefined ? { listenCommand: resolved.listenCommand } : {};
       if (s.kind === "pull") {
-        out.push({ id: feed.id, kind: "pull", source: pullSource(s.url, s.username, await this.storedPassword(feed.id)), ...listen });
+        const password = await this.storedPassword(feed.id);
+        out.push({ id: feed.id, kind: "pull", source: pullSource(s.url, s.username, password), ...listen });
+        if (s.substreamUrl) out.push({ id: substreamPathName(feed.id), kind: "pull", source: pullSource(s.substreamUrl, s.username, password) });
       } else {
         const password = await this.pushPassword(feed);
         if (password !== null) out.push({ id: feed.id, kind: "push", password, ...listen });
@@ -1705,6 +1725,7 @@ class VideoService {
     // A camera just given a new address or login, or a feed just gone, should
     // not wait up to a probe interval to say so.
     this.probes.feedsChanged(feedId);
+    if (feedId !== undefined) this.probes.feedsChanged(substreamPathName(feedId));
     return applied;
   }
 
@@ -1881,8 +1902,7 @@ class VideoService {
     }
     await this.writeFeedSecret(id, existing.source.kind, feed.source.kind, parsed.password);
     if (clearedForMove && parsed.password === undefined) this.logMovedPassword(feed.name, targetBefore, targetAfter);
-    // What was remembered describes the old source.
-    if (sourceMoved(existing.source, feed.source)) await this.forgetFeedRuntime(id);
+    await this.forgetMovedRuntime(id, existing.source, feed.source);
     await this.publish();
     await this.notifyFeedsChanged(id);
     return { ok: true, feed: await this.view(feed) };
@@ -1899,6 +1919,22 @@ class VideoService {
     return change;
   }
 
+  /** After an edit or an import: what was remembered of an address that changed describes the old one. */
+  private async forgetMovedRuntime(id: string, before: VideoSource, after: VideoSource): Promise<void> {
+    if (sourceMoved(before, after)) return this.forgetFeedRuntime(id);
+    if (before.kind === "pull" && after.kind === "pull" && before.substreamUrl !== after.substreamUrl) this.forgetPath(substreamPathName(id));
+  }
+
+  /** What is remembered of one relay path: its last report, its dial and its B-frames. */
+  private forgetPath(path: string): void {
+    this.lastPaths.delete(path);
+    this.relayProcess.forgetFeed(path);
+    this.attachment.forgetFeed(path);
+    // An open outage would swallow the new address's first failure.
+    this.dialOutage.forget(path);
+    this.proxyOutage.forget(path);
+  }
+
   /**
    * Drops everything this process remembers about one feed's runtime. Called for
    * a removed feed, and when a feed's kind or address changed.
@@ -1906,14 +1942,10 @@ class VideoService {
   private async forgetFeedRuntime(id: string): Promise<void> {
     // A re-added feed mints the same id, so every per-feed Map, outage and
     // episode log is dropped: nothing remembered describes the new feed.
-    this.lastPaths.delete(id);
-    this.relayProcess.forgetFeed(id);
-    this.attachment.forgetFeed(id);
+    this.forgetPath(id);
+    this.forgetPath(substreamPathName(id));
     this.lastLoggedState.delete(id);
     this.audio.forget(id);
-    // An open outage would swallow the new feed's first failure.
-    this.dialOutage.forget(id);
-    this.proxyOutage.forget(id);
     this.playbackHealth.forgetFeed(id);
     this.struggleLog.forgetFeed(id);
     this.lagLog.forgetFeed(id);
@@ -2239,7 +2271,7 @@ class VideoService {
     if (report.added.length + report.replaced.length > 0) {
       // A replaced feed that now points somewhere else is a new source, as in updateFeed().
       for (const { plan, outcome, prior } of landed) {
-        if (outcome === "replaced" && sourceMoved(prior!.source, plan.parsed!.source)) await this.forgetFeedRuntime(plan.preview.id);
+        if (outcome === "replaced") await this.forgetMovedRuntime(plan.preview.id, prior!.source, plan.parsed!.source);
       }
       await this.publish();
       await this.notifyFeedsChanged();

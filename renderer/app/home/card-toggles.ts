@@ -23,6 +23,7 @@ import type { LayoutObject, LayoutObjectConfig, PvpNowLayout, TimerSource } from
 
 import { LOUDEST_METER, RECORDER_FOR, STREAMER_FOR } from "../recording-status";
 import { DEFAULT_PVP_NOW_LABEL, PVP_NOW_LABEL_OPTIONS, type PvpNowConfig } from "../../main/pvp-now";
+import { DATE_DEFAULTS, DATE_LINES, DATE_MONTHS, DATE_WEEKDAYS } from "../../main/date-text";
 import { TIMER_SOURCE_INFO, readTimerObject, timerSource } from "../../main/timer-config";
 import { PVP_NOW_LAYOUT_OPTIONS, pvpNowLayout, pvpNowRowStates, withPvpNowLayout } from "../../main/pvp-now-config";
 
@@ -53,6 +54,7 @@ const APPLIES = {
     "home-recording": true,
   },
   showProjectedEnd: { "service-pacing": true },
+  showYear: { date: true },
   // `pp-timer` and `countdown-timer` are listed because the type checker wants
   // every member that declares a key; the menu reads them as a Timer first.
   warnStates: { "pp-timer": true },
@@ -162,9 +164,24 @@ const PICKS = {
   // Which metric that line plots. A choice from a list this file cannot know —
   // Smaart names the metrics and the card offers the ones history actually has.
   splMetric: { "home-recent-services": true },
+  // How the Date reads: one line or two, and how much of the day and month.
+  lines: { date: true },
+  weekday: { date: true },
+  month: { date: true },
 } satisfies { [K in PickKey]: Record<TypesWith<K>, true> };
 
-type PickKey = "game" | "meterId" | "metricKey" | "recorder" | "platform" | "splMetric" | "nowLabel" | "layout";
+type PickKey =
+  | "game"
+  | "meterId"
+  | "metricKey"
+  | "recorder"
+  | "platform"
+  | "splMetric"
+  | "nowLabel"
+  | "layout"
+  | "lines"
+  | "weekday"
+  | "month";
 
 /**
  * What a card is doing when it has never been given a value for a pick.
@@ -191,6 +208,7 @@ const PICK_FALLBACK: Record<PickKey, string> = {
   // into "compact" — and null for every other type. It is here because the
   // record is exhaustive over PickKey.
   layout: "full",
+  ...DATE_DEFAULTS,
 };
 
 /** The choices each pick offers, for the picks whose list is FIXED. `game`,
@@ -201,6 +219,9 @@ export const PICK_OPTIONS: Partial<Record<PickKey, Readonly<Record<string, strin
   platform: STREAMER_FOR,
   nowLabel: Object.fromEntries(PVP_NOW_LABEL_OPTIONS.map((o) => [o.value, o.label])),
   layout: Object.fromEntries(PVP_NOW_LAYOUT_OPTIONS.map((o) => [o.value, o.label])),
+  lines: Object.fromEntries(DATE_LINES.map((o) => [o.value, o.label])),
+  weekday: Object.fromEntries(DATE_WEEKDAYS.map((o) => [o.value, o.label])),
+  month: Object.fromEntries(DATE_MONTHS.map((o) => [o.value, o.label])),
 };
 
 /** Every (widget type, pick) pair the menu can write, flattened — the picks'
@@ -243,7 +264,10 @@ export function pickedValue(card: LayoutObject, key: PickKey): string | null {
   const value = key === "layout" ? pvpNowLayout(config as PvpNowConfig) : config[key];
   // A card saved before the field existed has no value, and neither has one
   // explicitly set to null — both are doing whatever PICK_FALLBACK names.
-  return typeof value === "string" ? value : PICK_FALLBACK[key];
+  // Nor has one holding a word its fixed list does not offer: the widget draws the
+  // fallback for it, so the menu ticks the fallback too.
+  const options = PICK_OPTIONS[key];
+  return typeof value === "string" && (!options || Object.hasOwn(options, value)) ? value : PICK_FALLBACK[key];
 }
 
 type ToggleKey =
@@ -254,6 +278,7 @@ type ToggleKey =
   | "showPosition"
   | "showElapsed"
   | "showProjectedEnd"
+  | "showYear"
   | "warnStates"
   | "redOnOverrun"
   | "nextItem"
@@ -297,6 +322,7 @@ const SPECS: {
   // `false` to agree with the renderer: absent means the pacing card leads with
   // the drift, which is what every card already on a Home page does.
   { key: "showProjectedEnd", label: "Projected end time", fallback: false },
+  { key: "showYear", label: "Year", fallback: false },
   { key: "warnStates", label: "Color on warning", fallback: true },
   { key: "redOnOverrun", label: "Red on overrun", fallback: true },
   { key: "nextItem", label: "Show the next item", fallback: false },

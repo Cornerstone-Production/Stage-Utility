@@ -815,6 +815,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/report-failure.ts` | A failure the operator is told about; a History edit the server refused for a service that is recording (its sentence alone, nothing logged) | `reportFailure` (toast and `/log`), `logFailure`, `reportEditFailure`, `refusalSentence` |
 | `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry; spreading out clients that failed together | `nextRetryDelay`, `withJitter` |
 | `renderer/lib/safe-storage.ts` | Reading and writing `localStorage` | `readStored`, `writeStored` |
+| `renderer/lib/use-auto-close.ts` | A panel that closes itself after some seconds unless focus is in it or the pointer has moved on it (a pointer already there does not hold it) | `useAutoClose` |
 | `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |
 | `renderer/lib/use-element-size.ts` | An element's measured size; the one place a `ResizeObserver` is made | `useElementSize`, `observeResize` |
 | `renderer/lib/use-latest-ref.ts` | A value a once-subscribed callback reads | `useLatestRef` |
@@ -848,6 +849,7 @@ for one here and in the table above before writing setup.
 | A DOM, with or without React | `installDom`, `installRenderDom`, and `settle` to wait (`renderer/test-dom.ts`) |
 | What the app wraps a page in, and Testing Library | `appProviders` (`renderer/test-fixtures/app-providers.tsx`) |
 | The live stream, with pushes | `FakeEventSource` (`renderer/test-fixtures/fake-event-source.ts`) |
+| What a ProVideoPlayer widget is handed, live or stale | `pvpView` (`renderer/test-fixtures/pvp-view.ts`) |
 
 - **A base records everything, and a test reads what it needs.** `fakeNetwork` keeps
   every request in full and in order, the page's own log lines and channel reports
@@ -950,7 +952,9 @@ work is efficient from the start rather than optimised later.
   connection (`/api/events`, read with `onNotification(channel)`). A feature adds
   a named channel to it; it never opens its own `EventSource` or socket.
 - **Broadcast on change, not on a timer.** Anything the browser can derive
-  (countdowns, clocks) is sent when it changes, plus a slow keepalive. A
+  (countdowns, clocks) is sent when it changes, plus a slow keepalive. A time a
+  device keeps, which can stop or jump, is not derivable: `pvp:time` sends it, to
+  the pages that name it. A
   change-driven channel needs a matching hydration read, or a freshly loaded page
   shows "offline" until the next change.
 - **Idle when unwatched.** A producer of display-only data checks
