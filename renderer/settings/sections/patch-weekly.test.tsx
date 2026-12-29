@@ -166,3 +166,61 @@ test("two assignments changed before a re-render both land", async (t) => {
   const after = calls.reduce<PatchAssignments>((acc, c) => (typeof c === "function" ? c(acc) : c), start);
   assert.deepEqual(after.byServiceType, { st1: "v1", st2: "v1" }, "the second assignment erased the first");
 });
+
+// A standing assignment for a service type Planning Center no longer lists had no row, so
+// it could not be cleared. It is a row now, beside whatever the Plan tab narrows the list
+// to, and only once the list has been read.
+const GONE = "99 (not in Planning Center)";
+const VARIANT = { id: "v1", name: "Acoustic", overrides: {} };
+
+/** The panel over assignments it can change, as the editor holds them. */
+async function mountEditing(byServiceType: Record<string, string>) {
+  let now: PatchAssignments = { byServiceType, byPlan: {} };
+  function Editor() {
+    const [assignments, setAssignments] = React.useState(now);
+    return React.createElement(PatchWeekly, {
+      variants: [VARIANT],
+      assignments,
+      plan: null,
+      onChange: (change) => setAssignments((now = change(now))),
+    });
+  }
+  const { container } = render(React.createElement(Editor));
+  await settle();
+  await settle();
+  await settle();
+  return {
+    assigned: () => now.byServiceType,
+    /** Each row as the operator reads it, "label: choice". */
+    rows: () => [...container.querySelectorAll("select")].map((s) => `${s.previousElementSibling?.textContent ?? ""}: ${s.selectedOptions[0]?.textContent ?? ""}`),
+    clear: (i: number) => act(async () => void fireEvent.change(container.querySelectorAll("select")[i]!, { target: { value: "" } })),
+  };
+}
+
+test("an assignment for a type Planning Center no longer lists is a row, and Default patch clears it", async (t) => {
+  stubNetwork(t, { allowed: ["st1"] });
+  const panel = await mountEditing({ st1: "v1", "99": "v1" });
+  assert.deepEqual(panel.rows(), ["Weekend: Acoustic", `${GONE}: Acoustic`]);
+  await panel.clear(1);
+  assert.deepEqual(panel.assigned(), { st1: "v1" });
+  assert.deepEqual(panel.rows(), ["Weekend: Acoustic"], "the row stayed with nothing left to clear");
+});
+
+test("it is a row when Planning Center lists no types at all", async (t) => {
+  stubNetwork(t, { types: [] });
+  assert.deepEqual((await mountEditing({ "99": "v1" })).rows(), [`${GONE}: Acoustic`]);
+});
+
+test("a type the Plan tab has switched off is not called gone", async (t) => {
+  stubNetwork(t, { allowed: ["st1"] });
+  assert.deepEqual((await mountEditing({ st2: "v1" })).rows(), ["Weekend: Default patch"]);
+});
+
+for (const [when, setup] of [["after a failed read", { failing: "types" }], ["with Planning Center not connected", { pcoConfigured: false }]] as const) {
+  test(`${when}, no assigned type is called gone`, async (t) => {
+    stubNetwork(t, setup);
+    const panel = await mountEditing({ "99": "v1" });
+    assert.deepEqual(panel.rows(), []);
+    assert.doesNotMatch(document.body.textContent ?? "", /not in Planning Center/);
+  });
+}
