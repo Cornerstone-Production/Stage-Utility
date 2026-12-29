@@ -9,7 +9,7 @@
 // of widgets that are off — and three things are gained: how big, in what order,
 // and when.
 
-import { useState } from "react";
+import { useState, type RefObject } from "react";
 import { XIcon, GripVerticalIcon } from "lucide-react";
 
 import { LAYOUT_OBJECTS, PALETTE_GROUP_ORDER, SUPERSEDED_ON_HOME, widgetMatchesQuery } from "../../main/layout-objects";
@@ -134,15 +134,22 @@ export function CardChrome({
   );
 }
 
-/** The add sheet: every widget in the app, at any of the four sizes. */
+/**
+ * The add sheet: every widget in the app, at any of the four sizes. It is opened by plain state,
+ * not a Radix Trigger, so Radix has no trigger to hand focus back to and it would land on the page:
+ * `opener` is the button that opened it, and gets focus when the sheet closes however it closes
+ * (the X, Escape, a click outside, or a widget added).
+ */
 export function AddWidgetSheet({
   open,
   onClose,
   onAdd,
+  opener,
 }: {
   open: boolean;
   onClose: () => void;
   onAdd: (type: string, size: HomeCardSize) => void;
+  opener?: RefObject<HTMLElement | null>;
 }) {
   const [q, setQ] = useState("");
 
@@ -168,7 +175,14 @@ export function AddWidgetSheet({
 
   return (
     <DialogRoot open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="flex max-h-[80vh] max-w-xl flex-col p-5">
+      <DialogContent
+        className="flex max-h-[80vh] max-w-xl flex-col p-5"
+        onCloseAutoFocus={(e: Event) => {
+          if (!opener?.current) return;
+          e.preventDefault();
+          opener.current.focus();
+        }}
+      >
         <DialogTitle>Add a widget</DialogTitle>
         <DialogDescription className="mb-3 mt-0.5 text-caption1 text-fg-subtle">
           Every widget in the app. Pick a size — the highlighted one is where that widget usually starts.

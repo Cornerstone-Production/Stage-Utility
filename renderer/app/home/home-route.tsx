@@ -160,6 +160,8 @@ export function HomeRoute() {
   // The Button whose Presses sheet is open: chosen from its menu, or by tapping it unset.
   const [pressingId, setPressingId] = useState<string | null>(null);
   const gridEl = useRef<HTMLDivElement | null>(null);
+  // The header's Add widget button, which the add sheet hands focus back to.
+  const addButton = useRef<HTMLButtonElement | null>(null);
   // The card drag in flight, so it lets go of the window if Home goes away under it.
   const cardGesture = useRef<GestureHandle | null>(null);
   useEffect(() => () => cardGesture.current?.cancel(), []);
@@ -284,6 +286,7 @@ export function HomeRoute() {
       <>
         {editing && (
           <Button
+            ref={addButton}
             variant="filled"
             size="medium"
             iconOnly
@@ -546,6 +549,7 @@ export function HomeRoute() {
 
       <AddWidgetSheet
         open={adding}
+        opener={addButton}
         onClose={() => setAdding(false)}
         onAdd={(type, size) => {
           setAdding(false);

@@ -158,6 +158,22 @@ test("a refused save is dropped alone: the edit after it stays on the page and i
   assert.equal(removeButtons().length, 2);
 });
 
+test("Add widget has focus again once its sheet closes, whether a widget was added or not", async (t) => {
+  // Opened by plain state, the sheet had no trigger to return focus to: it fell to the page.
+  const home = await mountHome(t, [button("a", 1)]);
+  await editing();
+  const addWidget = () => screen.getByRole("button", { name: "Add widget" });
+  const focusOnAddWidget = () => document.activeElement?.getAttribute("aria-label") === "Add widget";
+  await act(async () => addWidget().focus());
+  await act(async () => fireEvent.click(addWidget()));
+  await act(async () => fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" }));
+  await eventually(() => assert.equal(focusOnAddWidget(), true, "after Escape, focus is on Add widget"));
+  await act(async () => fireEvent.click(addWidget()));
+  await act(async () => fireEvent.click(screen.getAllByRole("button", { name: /^Add Image as Small$/ })[0]!));
+  await eventually(() => assert.equal(home.out(), 0));
+  await eventually(() => assert.equal(focusOnAddWidget(), true, "after adding a widget, focus is on Add widget"));
+});
+
 test("a card added after one is removed never gets the removed card's id", async (t) => {
   // Counting the list handed the same id out again: Remove on one of the pair removed
   // both, and a removed Button's command, still owned by its id, went to the new card.
