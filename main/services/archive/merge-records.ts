@@ -10,8 +10,9 @@
 
 import { cellsUnder } from "../csv.js";
 import { isRecord } from "../../types/is-record.js";
-import type { AttendanceSample } from "../../types/history.js";
+import type { AttendanceSample, UnreadableItems } from "../../types/history.js";
 import { alignAttendance, attendanceStats, finiteOrNull, frameOffset, inServiceSamples, type FrameShift } from "../attendance-aggregate.js";
+import { canonicalJson } from "../canonical-json.js";
 
 /** Union two arrays of objects by a key field, keeping the local entry on a clash. */
 export function mergeByKey<T>(mine: T[], theirs: T[], key: (v: T) => string | null | undefined): T[] {
@@ -32,11 +33,8 @@ export function mergeByKey<T>(mine: T[], theirs: T[], key: (v: T) => string | nu
  * runs it derives.
  */
 export function pairRuns<M extends { itemId: string }, T extends { itemId: string }>(mine: readonly M[], theirs: readonly T[]): Map<T, M> {
-  // A value that is not an object (a record an import stored as it came) is no
-  // run: never paired, so the union keeps it where it was.
   const mineRuns = new Map<string, M[]>();
   for (const m of mine) {
-    if (!isRecord(m)) continue;
     const list = mineRuns.get(m.itemId);
     if (list) list.push(m);
     else mineRuns.set(m.itemId, [m]);
@@ -44,7 +42,6 @@ export function pairRuns<M extends { itemId: string }, T extends { itemId: strin
   const seen = new Map<string, number>();
   const pairs = new Map<T, M>();
   for (const t of theirs) {
-    if (!isRecord(t)) continue;
     const n = seen.get(t.itemId) ?? 0;
     seen.set(t.itemId, n + 1);
     const m = mineRuns.get(t.itemId)?.[n];
@@ -84,14 +81,13 @@ export function mergeRunsInTimeOrder<T extends { itemId: string; startedAt?: unk
   theirs: T[],
 ): T[] {
   const keyed = mergeItemRuns(mine, theirs).map((run) => {
-    // One that is not an object has no start, so it sorts last, and keeps no number.
-    const t = isRecord(run) && typeof run.startedAt === "string" ? Date.parse(run.startedAt) : Number.NaN;
+    const t = typeof run.startedAt === "string" ? Date.parse(run.startedAt) : Number.NaN;
     return { run, t: Number.isFinite(t) ? t : Infinity };
   });
   // Compared, not subtracted: two unreadable starts are both Infinity.
   keyed.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0));
   return keyed.map(({ run }, i) => {
-    if (isRecord(run)) run.sequence = i;
+    run.sequence = i;
     return run;
   });
 }
@@ -210,10 +206,9 @@ export function correctionsTheRecordTakes<E extends RunCorrection>(
 ): { taken: E[]; refused: E[] } {
   const taken: E[] = [];
   const refused: E[] = [];
-  // A record stored as it came (an import flags it) can hold an item or an edit
-  // that is not an object: an item like that is no run, and an edit like that
-  // is refused and named by its position, never read.
-  const runs = (record.items ?? []).filter(isRecord) as unknown as ({ itemId: string; sequence?: number } & RunStamps)[];
+  // A record stored as it came (an import flags it) can hold an edit that is not
+  // an object: it is refused and named by its position, never read.
+  const runs = (record.items ?? []) as ({ itemId: string; sequence?: number } & RunStamps)[];
   edits.forEach((value, position) => {
     if (!isRecord(value as unknown)) {
       refused.push(notACorrection(position) as E);
@@ -295,7 +290,7 @@ export function mergeRunsKeepingCorrections<I extends { itemId: string; sequence
     const byRun = new Map<I, E>();
     (rec.itemTimeEdits ?? []).forEach((edit) => {
       if (!isRecord(edit)) return; // named by inOrder
-      const run = (rec.items ?? []).find((x) => isRecord(x) && x.itemId === edit.itemId && x.sequence === edit.sequence);
+      const run = (rec.items ?? []).find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
       if (run) byRun.set(run, edit);
       else unbound.add(edit);
     });
@@ -342,6 +337,18 @@ export function mergeRunsKeepingCorrections<I extends { itemId: string; sequence
   };
 }
 
+/** Carry another record's unreadable items into the one it merges into. `again` when
+ *  the two are copies of one recording: only what `into` does not hold yet. */
+export function carryUnreadableItems(into: UnreadableItems, from: UnreadableItems, again = false): void {
+  const held = again ? (into.unreadableItems ?? []).map((u) => canonicalJson(u.entry)) : [];
+  const more = (from.unreadableItems ?? []).filter((u) => {
+    const i = held.indexOf(canonicalJson(u.entry));
+    if (i >= 0) held.splice(i, 1);
+    return i < 0;
+  });
+  if (more.length) into.unreadableItems = [...(into.unreadableItems ?? []), ...more];
+}
+
 /** Fill fields that are null/undefined locally from the incoming record. Never
  *  replaces a value this box actually has. */
 export function fillMissingFields<T extends Record<string, unknown>>(mine: T, theirs: T, skip: string[] = []): T {
@@ -374,7 +381,7 @@ interface SplItem extends PrimaryReading {
   sequence?: number;
   startedAt?: unknown;
 }
-interface SplRecord {
+interface SplRecord extends UnreadableItems {
   items?: SplItem[];
   metricKey?: string | null;
   [k: string]: unknown;
@@ -436,7 +443,8 @@ export function mergeSplRecord(mine: SplRecord, theirs: SplRecord): MergedSplRec
   // this returns, and the runs are renumbered and re-read in place.
   const a = structuredClone(mine);
   const b = structuredClone(theirs);
-  const record: SplRecord = fillMissingFields(a, b, ["items"]);
+  const record: SplRecord = fillMissingFields(a, b, ["items", "unreadableItems"]);
+  carryUnreadableItems(record, b, true);
   const items = mergeRunsInTimeOrder(a.items ?? [], b.items ?? []);
   const fromMine = new Set(a.items ?? []);
   const withoutPrimaryReading =
@@ -685,7 +693,7 @@ interface TimelineItemTimeEdit {
   sequence: number;
   [k: string]: unknown;
 }
-interface TimelineRecord {
+interface TimelineRecord extends UnreadableItems {
   items?: TimelineItem[];
   itemTimeEdits?: TimelineItemTimeEdit[];
   [k: string]: unknown;
@@ -716,7 +724,8 @@ export function mergeTimelineRecord(theMine: TimelineRecord, theTheirs: Timeline
   const theirs = structuredClone(theTheirs);
   // itemTimeEdits is set below, not filled: fillMissingFields would adopt the
   // incoming array wholesale and by value.
-  const filled = fillMissingFields(mine, theirs, ["items", "itemTimeEdits"]);
+  const filled = fillMissingFields(mine, theirs, ["items", "itemTimeEdits", "unreadableItems"]);
+  carryUnreadableItems(filled, theirs, true);
   // The merged record's window: this box's, with a gap (an open record's end)
   // filled from the archive's, as every other field is.
   const merged = mergeRunsKeepingCorrections(mine, theirs, { startedAt: filled.startedAt, endedAt: filled.endedAt });
