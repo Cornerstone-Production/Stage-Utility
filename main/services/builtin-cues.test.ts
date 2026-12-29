@@ -23,7 +23,7 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // integration-manager and pvp-service resolve the data directory at import.
@@ -58,7 +58,7 @@ let CONFIGURED = new Set<string>();
 let CONNECTED = new Set<string>();
 let LAYERS: string[] = [];
 let CHANGED = 0;
-let LOG: string[] = [];
+let heard: ReturnType<typeof recordConsole>;
 
 beforeEach((t) => {
   ENABLED = new Set(["obs", "reaper", "pvp"]);
@@ -66,7 +66,7 @@ beforeEach((t) => {
   CONNECTED = new Set(["planning-center"]);
   LAYERS = [];
   CHANGED = 0;
-  LOG = captureConsole(t, "log");
+  heard = recordConsole(t);
   builtinCuesDeps.enabled = () => ENABLED;
   builtinCuesDeps.configured = () => CONFIGURED;
   builtinCuesDeps.connected = () => CONNECTED;
@@ -94,10 +94,8 @@ function stored(name: string, label = `Rule ${name}`): Rule {
 const cueNames = (rules: Rule[]): string[] =>
   rules.map((r) => String(r.trigger.params.name));
 
-/** The count lines said so far. Read through a copy: `assert.deepEqual(LOG, [])`
- *  is an assertion signature, and narrows LOG itself to never[] for the rest of
- *  the test. */
-const offeredLines = (): string[] => [...LOG].filter((l) => l.includes("built-in cues offered"));
+/** The count lines said so far. */
+const offeredLines = (): string[] => heard.text("log").filter((l) => l.includes("built-in cues offered"));
 
 describe("the table", () => {
   test("every action id exists and every state ref parses", () => {
@@ -312,14 +310,15 @@ describe("a stored rule owns its name", () => {
     assert.equal(cueNames(rules).includes("obs_record_on"), false);
     assert.equal(cueNames(rules).includes("obs_record_off"), false, "half a pair was offered");
     assert.ok(cueNames(rules).includes("obs_stream_on"), "the other switches went too");
-    const said = [...LOG].filter((l) => l.includes("not offered"));
+    const said = heard.text("log").filter((l) => l.includes("not offered"));
     assert.deepEqual(said, [
       '[cues] built-in obs_record not offered: rule "REC on" owns obs_record_on',
     ]);
     // Rebuilt on every manifest read; only a CHANGE is worth a line.
-    LOG.length = 0;
+    heard.lines.length = 0;
     builtinCueRules([stored("obs_record_on", "REC on")]);
-    assert.deepEqual(LOG, []);
+    // Every level, not only log: that nothing was said is the point here.
+    assert.deepEqual(heard.text(), []);
   });
 
   test("a former name owns it too", () => {
@@ -345,9 +344,10 @@ describe("the count line", () => {
     assert.deepEqual(offeredLines(), [
       "[cues] 13 built-in cues offered (obs 3, reaper 1, pvp 7, app 2)",
     ]);
-    LOG.length = 0;
+    heard.lines.length = 0;
     builtinCueRules([]);
-    assert.deepEqual(LOG, [], "an unchanged set said something");
+    // Every level, not only log: that nothing was said is the point here.
+    assert.deepEqual(heard.text(), [], "an unchanged set said something");
     ENABLED = new Set(["reaper"]);
     CONFIGURED = new Set();
     CONNECTED = new Set();

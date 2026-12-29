@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-invoke-", { home: true });
@@ -68,10 +68,10 @@ describe("invokeAction — a refusal leaves a line on /log", () => {
   // their own "[baptism] …"/"[cues] …" lines through console.warn/console.log,
   // and this suite must not mistake one of those for the line under test.
   function captureActionWarnings(t: TestContext) {
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
     return {
       get lines() {
-        return warned.filter((l) => l.startsWith("[action]"));
+        return said.text("warn").filter((l) => l.startsWith("[action]"));
       },
     };
   }

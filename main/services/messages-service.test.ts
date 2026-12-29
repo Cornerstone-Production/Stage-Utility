@@ -15,7 +15,7 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { until } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { Output, View } from "../types/views.js";
@@ -45,8 +45,10 @@ addBroadcastListener((channel, payload) => {
   if (channel === MESSAGES_CHANNEL) frames.push(structuredClone(payload as MessagesState));
 });
 
-let lines: string[] = [];
-const logged = (prefix: string) => lines.filter((l) => l.startsWith(prefix));
+let heard: ReturnType<typeof recordConsole>;
+/** What was said at log, warn and error since the test began, or since `heard.lines` was emptied. */
+const lines = (): string[] => heard.text("log", "warn", "error");
+const logged = (prefix: string) => lines().filter((l) => l.startsWith(prefix));
 
 /** Real time, for fs to finish. The mock clock does not move. */
 const pause = (ms = 2) => new Promise<void>((r) => realSetTimeout(r, ms));
@@ -99,7 +101,7 @@ beforeEach(async (t) => {
   });
   [green, stage, booth] = config.groups.map((g) => g.id);
   frames.length = 0;
-  lines = captureConsole(t, "log", "warn", "error");
+  heard = recordConsole(t);
 });
 
 afterEach(() => {
@@ -163,7 +165,7 @@ describe("send", () => {
       assert.equal(frames.length, 0, "a refused send reached the screens");
       assert.equal(onDisk().messages.length, 0, "a refused send reached the file");
       const refused = logged("[messages] refused:");
-      assert.equal(refused.length, 1, `expected one refusal line, got ${JSON.stringify(lines)}`);
+      assert.equal(refused.length, 1, `expected one refusal line, got ${JSON.stringify(lines())}`);
       assert.match(refused[0], reason);
     });
   }
@@ -206,21 +208,21 @@ describe("what a send tells the screens and /log", () => {
   test("a newline in the text cannot forge a log line", async () => {
     const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
     await svc.send({ to: [EVERYONE], text: "ok\n[messages] nightly clear removed 99 message(s)", from: "A" });
-    assert.equal(lines.length, 1, `the log took more than one record: ${JSON.stringify(lines)}`);
-    assert.ok(lines[0].includes("ok\\n[messages]"));
+    assert.equal(lines().length, 1, `the log took more than one record: ${JSON.stringify(lines())}`);
+    assert.ok(lines()[0].includes("ok\\n[messages]"));
   });
 
   test("a sender with a newline is refused, and the refusal is one log record", async () => {
     const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
     await assert.rejects(svc.send({ to: [EVERYONE], text: "ok", from: "A\n[messages] nightly clear removed 99 message(s)" }), /from must be one line/);
     assert.equal(svc.state().messages.length, 0);
-    assert.ok(lines.every((l) => !l.startsWith("[messages] nightly clear")), `a forged record: ${JSON.stringify(lines)}`);
+    assert.ok(lines().every((l) => !l.startsWith("[messages] nightly clear")), `a forged record: ${JSON.stringify(lines())}`);
   });
 
   test("a group is named in the log by its name, not its id", async () => {
     const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
     await svc.send({ to: [booth], text: "x" });
-    assert.match(lines[0], /sent to Booth by/);
+    assert.match(lines()[0], /sent to Booth by/);
   });
 
   test("concurrent sends all land, in order, and each is on disk", async () => {
@@ -273,11 +275,11 @@ describe("clear-alert", () => {
     const plain = await svc.send({ to: [EVERYONE], text: "p" });
     assert.equal(await svc.clearAlert(alert.id), "cleared");
     frames.length = 0;
-    lines.length = 0;
+    heard.lines.length = 0;
     assert.equal(await svc.clearAlert(alert.id), "not-running");
     assert.equal(await svc.clearAlert(plain.id), "not-running");
     assert.equal(frames.length, 0, "a no-op was broadcast");
-    assert.equal(lines.length, 0, "a no-op was logged");
+    assert.equal(lines().length, 0, "a no-op was logged");
   });
 
   test("an alert that ran out is over too", async () => {
@@ -296,18 +298,18 @@ describe("clear-alert", () => {
 
   test("an id nobody issued is said on the log, as a refused reply is", async () => {
     const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
-    lines.length = 0;
+    heard.lines.length = 0;
     assert.equal(await svc.clearAlert("0000000000000000"), "not-found");
-    assert.deepEqual(lines, ["[messages] clear of 0000000000000000 refused: no message has that id (it may have been cleared at midnight)"]);
+    assert.deepEqual(lines(), ["[messages] clear of 0000000000000000 refused: no message has that id (it may have been cleared at midnight)"]);
   });
 
   test("a sender it cannot name is refused, and said on the log", async () => {
     const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
     const m = await svc.send({ to: [EVERYONE], text: "a", alert: true });
-    lines.length = 0;
+    heard.lines.length = 0;
     await assert.rejects(() => svc.clearAlert(m.id, ""), MessageRefused);
     assert.equal(svc.state().alerts.length, 1, "a refused clear ended the alert");
-    assert.equal(logged("[messages] clear refused:").length, 1, `expected one refusal line, got ${JSON.stringify(lines)}`);
+    assert.equal(logged("[messages] clear refused:").length, 1, `expected one refusal line, got ${JSON.stringify(lines())}`);
   });
 });
 
@@ -729,7 +731,7 @@ describe("updateConfig", () => {
     const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
     const sentToIt = await svc.send({ to: [stage], text: "before" });
     frames.length = 0;
-    lines.length = 0;
+    heard.lines.length = 0;
     await svc.updateConfig(keep(green, booth));
     assert.deepEqual(
       stageController.getState().outputs.map((o) => [o.id, o.groups]),
@@ -754,7 +756,7 @@ describe("updateConfig", () => {
         { id: "foh", name: "FOH", viewId: "v1", groups: [booth] },
       ] as Output[],
     };
-    lines.length = 0;
+    heard.lines.length = 0;
     await boot({ lastClearedDate: "2026-10-07", messages: [] });
     assert.deepEqual(
       stageController.getState().outputs.map((o) => [o.id, o.groups]),
@@ -767,7 +769,7 @@ describe("updateConfig", () => {
   });
 
   test("start() with nothing dangling says nothing and writes nothing", async () => {
-    lines.length = 0;
+    heard.lines.length = 0;
     await boot({ lastClearedDate: "2026-10-07", messages: [] });
     assert.deepEqual(logged("[messages] group"), []);
   });
@@ -879,7 +881,7 @@ describe("updateConfig", () => {
         "the failed strip changed what the screens hold",
       );
       fail = false;
-      lines.length = 0;
+      heard.lines.length = 0;
       // The retry the operator makes: Stage is already gone from the config, so
       // this save removes no group, and the screens must still be cleaned.
       await svc.updateConfig(keep(green, booth));

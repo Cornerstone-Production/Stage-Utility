@@ -13,6 +13,7 @@
 import assert from "node:assert/strict";
 import { describe, it, before, after, afterEach } from "node:test";
 import * as http from "node:http";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-prop-macro-opts-", { home: true });
@@ -80,19 +81,6 @@ const items = (json: unknown): Option[] => (json as { items: Option[] }).items;
  *  off" warning into the same window, and that one is not under test here. */
 const macroWarnings = (lines: string[]): string[] =>
   lines.filter((l) => l.includes("macro list unavailable"));
-
-/** Run `fn`, collecting what it wrote to console.warn. The log is the only
- *  place the "configured but off" / "never set up" distinction shows. */
-async function withWarnings<T>(fn: () => Promise<T>): Promise<{ result: T; warnings: string[] }> {
-  const warnings: string[] = [];
-  const real = console.warn;
-  console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
-  try {
-    return { result: await fn(), warnings };
-  } finally {
-    console.warn = real;
-  }
-}
 
 describe("GET /api/automation/propresenter-instances", () => {
   it("lists the primary even with no extras configured", async () => {
@@ -243,7 +231,7 @@ describe("GET /api/automation/propresenter-macros", () => {
     assert.deepEqual((after.json as { unreachable?: string[] }).unreachable, ["Overflow"]);
   });
 
-  it("a ProPresenter that was never set up says NOTHING in the log", async () => {
+  it("a ProPresenter that was never set up says NOTHING in the log", async (t) => {
     // The primary has no host. An instance that does not exist yet is not a
     // failure, and must not be reported unreachable — that would put a warning
     // in the log of every site that does not use ProPresenter, every time
@@ -253,25 +241,25 @@ describe("GET /api/automation/propresenter-macros", () => {
     propresenterService.stop();
     clearMacroCache();
     propresenterManager.apply("Main", []);
-    const r = await withWarnings(() =>
-      callRoute(automationRoutes, "/api/automation/propresenter-macros"),
-    );
-    assert.equal(r.result.status, 200);
-    assert.deepEqual(items(r.result.json), []);
-    assert.deepEqual(macroWarnings(r.warnings), []);
+    const said = recordConsole(t);
+    const r = await callRoute(automationRoutes, "/api/automation/propresenter-macros");
+    assert.equal(r.status, 200);
+    assert.deepEqual(items(r.json), []);
+    // Every level, not only warn: that nothing was said is the point here.
+    assert.deepEqual(macroWarnings(said.text()), []);
   });
 
-  it("an instance that IS set up and unreachable does say so in the log", async () => {
+  it("an instance that IS set up and unreachable does say so in the log", async (t) => {
     // The other half, so the assertion above cannot pass by the warning being
     // unreachable code: a machine that was set up and is off is a real failure
     // and has to leave something for an operator to read.
     primaryAt(DEAD_PORT);
     propresenterManager.apply("Main", []);
-    const r = await withWarnings(() =>
-      callRoute(automationRoutes, "/api/automation/propresenter-macros"),
-    );
-    const said = macroWarnings(r.warnings);
-    assert.equal(said.length, 1, r.warnings.join(" | "));
+    const heard = recordConsole(t);
+    await callRoute(automationRoutes, "/api/automation/propresenter-macros");
+    const warnings = heard.text("warn");
+    const said = macroWarnings(warnings);
+    assert.equal(said.length, 1, warnings.join(" | "));
     assert.match(said[0], /\[propresenter\] macro list unavailable from Main/);
   });
 
