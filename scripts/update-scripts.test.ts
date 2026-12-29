@@ -1080,6 +1080,9 @@ for (const [script, available] of SCRIPT_LIST) {
       // Skipped because nothing changed, on a box an earlier update left without them.
       const none = builds({ held: ["new/servicecue"] }, HELD, { lock: { before: { ...TSX, ...VITE }, installed: { tsx: "4.0.0" } } }, [CI_BUILD, "run build"]);
       assert.match(none.log, /node_modules does not have vite@8\.0\.0, which a build needs - installing the build tools first/);
+      // The new build tool is an optional one, whose absence scripts/build-tools.ts lets pass: the update knows it is needed.
+      const optional = { ...TSX, ...VITE, "node_modules/faster": { version: "1.0.0", dev: true as const, optional: true as const } };
+      builds({ held: ["new/servicecue"] }, HELD, { lock: { before: { ...TSX, ...VITE }, after: optional, installed: { tsx: "4.0.0", vite: "8.0.0" } } }, [CI_BUILD, "run build"]);
     });
 
     // The swap and the put-back both fail, and so does the build: the old folder is only in

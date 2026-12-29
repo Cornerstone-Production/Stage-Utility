@@ -27,7 +27,9 @@
 // scripts/update.sh and scripts/update.ps1 call them, and the update script that runs is the
 // one ALREADY INSTALLED, while this file is the one that came with the release. So every
 // release from here on is called by scripts of older ones, and a change would make every box
-// not yet on it build its pages instead of taking them. Add a new command instead.
+// not yet on it build its pages instead of taking them. Add a new command instead. The same
+// goes for what those scripts do with the result: they need one line on stdout, log its first
+// line, and remove build/.web-build themselves.
 // scripts/fetch-web-build.test.ts holds both.
 //
 // Plain node runs this, before any install: nothing here imports a package.
@@ -60,7 +62,8 @@ const REQUIRED = ["renderer/app.html", "renderer/index.html", "servicecue/deploy
 const WORK = path.join("build", ".web-build");
 /** The same, as a line shows it on every platform. */
 const WORK_SHOWN = "build/.web-build";
-/** Written after the last file of new/: what it holds, so a part of an unpacking is not placed. */
+/** Written after the last file of new/: whose pages it holds and how much, so that part of an
+ *  unpacking, or one a scanner took a file out of since, is not placed. */
 const STAMP = path.join(WORK, "stamp");
 /** How long a rename that fails is tried again: a scanner on Windows can hold a new file for
  *  a moment, and giving up costs a whole build. */
@@ -221,8 +224,14 @@ interface Options {
   renameMs?: number;
 }
 
-/** What new/ is stamped with. */
-const stampFor = (tag: string, commit: string): string => `${tag} ${commit}\n`;
+/** What new/ is stamped with: the release, and the number of files in new/ and their bytes. */
+const stampFor = (tag: string, commit: string, sizes: number[]): string => `${tag} ${commit} ${sizes.length} ${sizes.reduce((sum, n) => sum + n, 0)}\n`;
+
+/** The size of every file in new/ as it is now. */
+function unpackedSizes(root: string): number[] {
+  const files = fs.readdirSync(path.join(root, WORK, "new"), { recursive: true, withFileTypes: true }).filter((e) => e.isFile());
+  return files.map((e) => fs.statSync(path.join(e.parentPath, e.name)).size);
+}
 
 /** Download release `tag`'s pages at `commit`, check them with the key of `installed` and
  *  unpack them into build/.web-build/new, stamped. The pages in use stay as they are.
@@ -265,7 +274,7 @@ export async function takeWebBuild(
       fs.mkdirSync(path.dirname(to), { recursive: true });
       fs.writeFileSync(to, f.bytes, { flag: "wx" });
     }
-    fs.writeFileSync(path.join(root, STAMP), stampFor(tag, commit), { flag: "wx" });
+    fs.writeFileSync(path.join(root, STAMP), stampFor(tag, commit, files.map((f) => f.bytes.length)), { flag: "wx" });
   } catch (err) {
     clear(root);
     throw new Refused(`could not unpack the pages (${code(err)})`);
@@ -284,13 +293,13 @@ export async function takeWebBuild(
  * removes it once a build has succeeded.
  */
 export async function placeWebBuild(tag: string, commit: string, { root = ".", renameMs = RENAME_MS }: Options = {}): Promise<string> {
-  let stamp = "";
+  let whole = false;
   try {
-    stamp = fs.readFileSync(path.join(root, STAMP), "utf8");
+    whole = fs.readFileSync(path.join(root, STAMP), "utf8") === stampFor(tag, commit, unpackedSizes(root));
   } catch {
     // Nothing unpacked, or not to its end: refused below, as another release's is.
   }
-  if (stamp !== stampFor(tag, commit)) throw new Refused(`${WORK_SHOWN} does not hold the pages of ${shown(tag)} at ${shown(commit)}`);
+  if (!whole) throw new Refused(`${WORK_SHOWN} does not hold all the pages of ${shown(tag)} at ${shown(commit)}`);
 
   const undo: [from: string, to: string][] = [];
   const until = performance.now() + renameMs;
@@ -298,7 +307,7 @@ export async function placeWebBuild(tag: string, commit: string, { root = ".", r
     await rename(from, to, until);
     undo.unshift([to, from]);
   };
-  let doing = "";
+  let doing = FOLDERS[0]!;
   try {
     fs.mkdirSync(path.join(root, WORK, "old"), { recursive: true });
     for (const name of FOLDERS) {

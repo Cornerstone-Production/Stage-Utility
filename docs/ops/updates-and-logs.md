@@ -408,7 +408,7 @@ own source, which was verified before the move:
 | The check itself failed to run | `[update] the check of the built pages (scripts/fetch-web-build.ts take) exited N without deciding`, or `… place) …` |
 
 Pages that were checked and could not be swapped in are refused after the install, so the
-log shows two: one without the build tools, then one with them for the build. An old folder
+log can show two: one without the build tools, then one with them for the build. An old folder
 kept in `build/.web-build/old` is put back by the next update before anything else, and
 `build/.web-build` is removed once an update has succeeded, whichever way it got its pages.
 

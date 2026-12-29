@@ -173,6 +173,8 @@ function box(t: TestContext, answers: { archive?: Buffer; line?: string; signatu
   const place = (opts: { tag?: string; commit?: string; renameMs?: number } = {}) => inRoot(() => placeWebBuild(opts.tag ?? TAG, opts.commit ?? SHA, opts));
   return { root, take, place, built, asked: () => net.requests.map((r) => r.url.slice(at.length)) };
 }
+/** The stamp of pages("new"): the release, then how many files and their bytes. */
+const STAMP = `${TAG} ${SHA} 5 ${Object.values(pages("new")).join("").length}\n`;
 const OLD = { renderer: "old", servicecue: "old", beside: ["servicecue.failed"] };
 /** The new pages unpacked beside the old ones, which are still in use. */
 const TAKEN = { ...OLD, beside: [".web-build", "servicecue.failed"] };
@@ -185,7 +187,7 @@ describe("takeWebBuild and placeWebBuild", () => {
     writeTree(path.join(b.root, "build/.web-build"), { "new/renderer/index.html": "stale", "old/renderer/index.html": "stale" });
     assert.equal(await b.take(), "checked the pages v1.2.3 was built with (5 files): web-build.txt is signed by the installed release signing key and names web-build.tar.gz");
     assert.deepEqual(b.built(), TAKEN);
-    assert.equal(fs.readFileSync(path.join(b.root, "build/.web-build/stamp"), "utf8"), `v1.2.3 ${SHA}\n`);
+    assert.equal(fs.readFileSync(path.join(b.root, "build/.web-build/stamp"), "utf8"), STAMP);
     assert.deepEqual(b.asked(), ["web-build.txt", "web-build.txt.sig", "web-build.tar.gz"]);
     assert.equal(await b.place(), "using the pages v1.2.3 was built with");
     assert.deepEqual(b.built(), NEW);
@@ -201,7 +203,7 @@ describe("takeWebBuild and placeWebBuild", () => {
 
   it("places nothing but what is stamped for this tag and commit", async (t) => {
     const b = box(t);
-    const refused = (tag: string, commit: string) => ({ message: `build/.web-build does not hold the pages of ${tag} at ${commit}` });
+    const refused = (tag: string, commit: string) => ({ message: `build/.web-build does not hold all the pages of ${tag} at ${commit}` });
     await assert.rejects(b.place(), refused(TAG, SHA), "nothing taken");
     await b.take();
     await assert.rejects(b.place({ tag: "v1.2.4" }), refused("v1.2.4", SHA));
@@ -212,6 +214,15 @@ describe("takeWebBuild and placeWebBuild", () => {
     await assert.rejects(b.place(), refused(TAG, SHA));
     assert.deepEqual(b.built(), TAKEN);
     fs.renameSync(`${stamp}.away`, stamp);
+    // Whole when it was stamped, and a file gone or cut short since.
+    const page = path.join(b.root, "build/.web-build/new/renderer/app.html");
+    const bytes = fs.readFileSync(page);
+    fs.rmSync(page);
+    await assert.rejects(b.place(), refused(TAG, SHA), "a file is gone");
+    fs.writeFileSync(page, bytes.subarray(1));
+    await assert.rejects(b.place(), refused(TAG, SHA), "a file is cut short");
+    assert.deepEqual(b.built(), TAKEN);
+    fs.writeFileSync(page, bytes);
     await b.place();
     assert.deepEqual(b.built(), NEW);
   });
@@ -348,7 +359,7 @@ describe("take and place, as every installed update script calls them", () => {
   const checkout = (t: TestContext) => {
     const root = scratchDir(t);
     writeTree(path.join(root, "build"), pages("old"));
-    writeTree(path.join(root, "build/.web-build"), { ...Object.fromEntries(Object.entries(pages("new")).map(([n, v]) => [`new/${n}`, v])), stamp: `v1.2.3 ${SHA}\n` });
+    writeTree(path.join(root, "build/.web-build"), { ...Object.fromEntries(Object.entries(pages("new")).map(([n, v]) => [`new/${n}`, v])), stamp: STAMP });
     return root;
   };
   const said = (r: ReturnType<typeof run>) => [r.status, r.stdout.trim().split("\n").length, r.stdout !== ""];
@@ -357,7 +368,7 @@ describe("take and place, as every installed update script calls them", () => {
     const root = checkout(t);
     const taken = spawnSync(process.execPath, ["--no-warnings", "--import", stub(t), SCRIPT, "take", TAG, SHA, installedIn(root)], { cwd: root, encoding: "utf8" });
     assert.deepEqual(said(taken), [0, 1, true], taken.stderr);
-    assert.equal(fs.readFileSync(path.join(root, "build/.web-build/stamp"), "utf8"), `v1.2.3 ${SHA}\n`);
+    assert.equal(fs.readFileSync(path.join(root, "build/.web-build/stamp"), "utf8"), STAMP);
     assert.deepEqual(said(run(["take", TAG, SHA, "none"], root)), [1, 1, true]);
     for (const args of [["take"], ["take", TAG, SHA], ["take", TAG, SHA, SHA, "more"], [TAG, SHA, SHA]]) assert.equal(run(args, root).status, 2, args.join(" "));
   });
