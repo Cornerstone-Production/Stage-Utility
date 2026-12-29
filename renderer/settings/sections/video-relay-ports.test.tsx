@@ -34,9 +34,11 @@ interface RelayOptions {
 
 let options: RelayOptions;
 let holdRead: boolean;
+let failRead: string | null;
 const net = fakeNetwork({
   "GET /api/video/state": () => {
     if (holdRead) return new Promise(() => {});
+    if (failRead) return reply(500, { error: failRead });
     return {
       rev: 1,
       relay: options.running ? { state: "running", version: "1", ports: PORTS } : { state: "off" },
@@ -56,6 +58,7 @@ const net = fakeNetwork({
 beforeEach(() => {
   options = {};
   holdRead = false;
+  failRead = null;
   net.requests.length = 0;
 });
 
@@ -106,13 +109,30 @@ test("a refused save shows the rule inline, rather than swallowing it", async ()
   assert.equal(screen.getAllByRole("alert").length, 1, "the rule is said once, by one alert");
 });
 
-test("the Loading placeholder does not carry the setting id: only the real form does", async () => {
-  // A read that never answers: the panel stays on its placeholder.
+test("the placeholder does not carry the setting id: only the real form does", async () => {
+  // A read that never answers: the panel stays on its placeholder, which is neither
+  // a failure nor the ports.
   holdRead = true;
   const { container } = render(<VideoRelayPortsPanel />);
   await settle();
-  assert.match(container.textContent ?? "", /Loading…/);
+  assert.doesNotMatch(container.textContent ?? "", /Couldn.t load/, "an unanswered read was called a failure");
   assert.equal(container.querySelector("[data-setting-id]"), null, "the placeholder is counted as the ports row");
+});
+
+test("a read that failed says so, with the reason, and Retry asks again and fills the form", async () => {
+  failRead = "relay unreachable";
+  const { container } = render(<VideoRelayPortsPanel />);
+  await eventually(() => assert.match(container.textContent ?? "", /Couldn.t load the video relay ports\./));
+  assert.match(container.textContent ?? "", /relay unreachable/);
+  assert.doesNotMatch(container.textContent ?? "", /Loading/, "the failure was drawn as a read that never ends");
+  assert.equal(container.querySelector("[data-setting-id]"), null);
+  assert.equal(net.sent("GET /api/video/state").length, 1);
+
+  failRead = null;
+  fireEvent.click(within(container).getByRole("button", { name: "Retry" }));
+  await eventually(() => assert.equal(within(container).getByRole("textbox", { name: "RTMP" }).getAttribute("value"), String(PORTS.rtmp)));
+  assert.equal(net.sent("GET /api/video/state").length, 2, "Retry did not read again");
+  assert.deepEqual(net.logs.map((l) => l.tag), ["status-channel"], "the one failure was logged once");
 });
 
 test("Save on a running relay carrying feeds asks first, names the count, and sends nothing until accepted", async () => {

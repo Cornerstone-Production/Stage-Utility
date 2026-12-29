@@ -133,6 +133,15 @@ export interface StatusChannelResult<T> {
   failed: boolean;
 }
 
+/** What useStatusChannel returns: the result, plus what a list that must say it could
+ *  not be read needs. A hook that only passes the result on declares StatusChannelResult. */
+export interface StatusChannelRead<T> extends StatusChannelResult<T> {
+  /** Why the hydrate failed, while `failed` is true. */
+  error: unknown;
+  /** Ask again: opens a fresh window (known and failed reset, the read is sent anew). */
+  retry: () => void;
+}
+
 export function useStatusChannel<T extends object>(
   read: () => Promise<T | null | undefined>,
   pushChannel: string,
@@ -145,7 +154,7 @@ export function useStatusChannel<T extends object>(
     onValue?: (value: T) => void;
     rereadOnReconnect?: boolean;
   } = {},
-): StatusChannelResult<T> {
+): StatusChannelRead<T> {
   // Destructured, not carried as an object: an options literal is a new object
   // every render, and as an effect dependency that re-subscribes and re-hydrates
   // on every one.
@@ -158,8 +167,9 @@ export function useStatusChannel<T extends object>(
   const [value, setValue] = useState<T | null>(null);
   const [known, setKnown] = useState(false);
   const [failed, setFailed] = useState(false);
-  // Bumped when the stream returns, to open a fresh window (see rereadOnReconnect).
-  const [reconnects, setReconnects] = useState(0);
+  const [error, setError] = useState<unknown>(null);
+  // Bumped to open a fresh window: by `retry`, and when the stream returns (see rereadOnReconnect).
+  const [attempt, setAttempt] = useState(0);
   const failedNow = useLatestRef(failed);
 
   // Highest rev applied from a push during THIS hydration window.
@@ -175,9 +185,10 @@ export function useStatusChannel<T extends object>(
   // claim made on a read that had not happened. The two refs below are reset in
   // the effect because only the effect reads them. Every caller memoises `read`,
   // so this does not resync on every render.
-  useResyncOn([enabled, pushChannel, read, clearOnReadFailure, resubscribeKey, reconnects], () => {
+  useResyncOn([enabled, pushChannel, read, clearOnReadFailure, resubscribeKey, attempt], () => {
     setKnown(false);
     setFailed(false);
+    setError(null);
   });
 
   // A channel whose current value the server does not send on connect (patch:updated) misses
@@ -196,7 +207,7 @@ export function useStatusChannel<T extends object>(
       if (timer || !(returned || failedNow.current)) return;
       timer = setTimeout(() => {
         timer = null;
-        setReconnects((n) => n + 1);
+        setAttempt((n) => n + 1);
       }, withJitter(RECONNECT_REREAD_MS));
     });
     return () => {
@@ -224,6 +235,7 @@ export function useStatusChannel<T extends object>(
       onValue.current?.(frame);
       setKnown(true);
       setFailed(false);
+      setError(null);
     });
 
     read()
@@ -235,6 +247,7 @@ export function useStatusChannel<T extends object>(
         if (cancelled) return;
         setKnown(true);
         setFailed(false);
+        setError(null);
         if (!s) return;
         const seen = pushedRev.current;
         const mine = revOf(s);
@@ -286,6 +299,7 @@ export function useStatusChannel<T extends object>(
         // false-leaning null clearOnReadFailure asks for below).
         setKnown(true);
         setFailed(true);
+        setError(err);
         if (clearOnReadFailure) setValue(null);
       });
 
@@ -297,11 +311,12 @@ export function useStatusChannel<T extends object>(
     // useCallback). An unmemoised one would re-subscribe and re-hydrate on every
     // render — wasteful, but not wrong: the ordering rule still holds, because a
     // fresh window resets the counter above.
-  }, [enabled, pushChannel, read, clearOnReadFailure, resubscribeKey, reconnects, onReadFailure, skipReplay, onValue]);
+  }, [enabled, pushChannel, read, clearOnReadFailure, resubscribeKey, attempt, onReadFailure, skipReplay, onValue]);
 
   // A disabled hook neither reads nor subscribes, so what it holds from an
   // earlier enabled window is a snapshot nothing is keeping current. Reporting
   // it would be a claim about the present: unknown is the honest answer.
-  if (!enabled) return { value: null, known: false, failed: false };
-  return { value, known, failed };
+  const retry = () => setAttempt((n) => n + 1);
+  if (!enabled) return { value: null, known: false, failed: false, error: null, retry };
+  return { value, known, failed, error, retry };
 }

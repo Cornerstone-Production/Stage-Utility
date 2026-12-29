@@ -22,6 +22,7 @@ import { cn } from "../../lib/cn";
 import { broughtBy, withTick } from "../../lib/bundle-selection";
 import { contentsOf, feedOutcomes, isOpen, keptOf, linksLeftOff, needsHere, type BatchFile, type ImportRequest, type OpenFile } from "../../lib/import-batch";
 import { Mono } from "../../main/stageplots/mono";
+import { listLoadState, type ListRead } from "../../components/integration-row-list";
 import { counts, Group, Panel, PanelFooter, Row, Rows, TickGroup, TickRow } from "./bundle-rows";
 import { needRows, RebindList } from "./import-result";
 
@@ -223,11 +224,13 @@ function NeedsHere({ list }: { list: UnresolvableRef[] }) {
   );
 }
 
-export function PlanReview({ bundle, serviceTypes, currentServiceTypeId, busy, error, onCancel, onImport }: {
+export function PlanReview({ bundle, serviceTypes, serviceTypesRead, currentServiceTypeId, busy, error, onCancel, onImport }: {
   bundle: ViewBundle & { plan: NonNullable<ViewBundle["plan"]> };
   /** This machine's service types, for the picker. Empty when Planning Center is not
    *  configured, which is also when no plan file can be landed usefully. */
   serviceTypes: ServiceTypeDTO[];
+  /** How reading them is going; a list that is unread or failed is not an empty one. */
+  serviceTypesRead: ListRead | undefined;
   currentServiceTypeId: string | null;
   busy: boolean;
   error: string | null;
@@ -238,7 +241,11 @@ export function PlanReview({ bundle, serviceTypes, currentServiceTypeId, busy, e
   const typeIsHere = serviceTypes.some((t) => t.id === plan.serviceTypeId);
   // The id the file names when this machine has it, else the type the machine is on: a picker
   // that starts on nothing is a Confirm that does something the operator did not choose.
-  const [landUnder, setLandUnder] = useState(typeIsHere ? plan.serviceTypeId : currentServiceTypeId ?? serviceTypes[0]?.id ?? "");
+  // Worked out each render until the operator picks, so types that arrive after Retry
+  // are the default too.
+  const [picked, setLandUnder] = useState<string | null>(null);
+  const landUnder = picked ?? (typeIsHere ? plan.serviceTypeId : currentServiceTypeId ?? serviceTypes[0]?.id ?? "");
+  const typesUnread = serviceTypesRead && listLoadState({ ...serviceTypesRead, noun: "the service types" });
   const [onClash, setOnClash] = useState<"keep" | "replace">("keep");
 
   // Every root, as the import reads them: a plan export has one per view the service type has
@@ -267,20 +274,24 @@ export function PlanReview({ bundle, serviceTypes, currentServiceTypeId, busy, e
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between gap-3">
           <span className="text-footnote text-fg">Import as service type</span>
-          <Select value={landUnder} onValueChange={setLandUnder} disabled={serviceTypes.length === 0}>
-            <SelectTrigger className="w-52">
-              <SelectValue placeholder={serviceTypes.length === 0 ? "No types here" : "Select…"} />
-            </SelectTrigger>
-            <SelectContent>
-              {serviceTypes.map((t) => (
-                <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {typesUnread ?? (
+            <Select value={landUnder} onValueChange={setLandUnder} disabled={serviceTypes.length === 0}>
+              <SelectTrigger className="w-52">
+                <SelectValue placeholder={serviceTypes.length === 0 ? "No types here" : "Select…"} />
+              </SelectTrigger>
+              <SelectContent>
+                {serviceTypes.map((t) => (
+                  <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
         </div>
-        <p className="text-caption2 text-fg-subtle">
-          {typeIsHere ? "The file's type id matches one here." : "No type here has that id; pick one."}
-        </p>
+        {!typesUnread && (
+          <p className="text-caption2 text-fg-subtle">
+            {typeIsHere ? "The file's type id matches one here." : "No type here has that id; pick one."}
+          </p>
+        )}
       </div>
 
       <Group title="Views">

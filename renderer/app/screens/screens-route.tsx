@@ -182,6 +182,7 @@ export function ScreensRoute() {
           stageState={state}
           handlers={s.handlers}
           serviceTypes={s.serviceTypes}
+          serviceTypesRead={s.serviceTypesRead}
           panelOpen={open}
           selected={open ? panel : null}
           onSelect={select}
