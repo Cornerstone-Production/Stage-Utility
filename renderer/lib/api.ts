@@ -459,10 +459,17 @@ const DOWNLOAD_TIMEOUT_MS = 120_000;
  * GET a file the server answers as an attachment: its bytes and the name its
  * Content-Disposition gives (`fallback` when there is none). A refusal throws the
  * same Error any other request does, with the reply's text, rather than navigating
- * to the route and showing its JSON in place of the page.
+ * to the route and showing its JSON in place of the page. `cancel` gives it up early,
+ * rejecting with that signal's reason.
  */
-export async function fetchDownload(path: string, fallback: string): Promise<{ filename: string; blob: Blob }> {
-  const res = await fetchWithin(path, {}, DOWNLOAD_TIMEOUT_MS);
+export async function fetchDownload(path: string, fallback: string, cancel?: AbortSignal): Promise<{ filename: string; blob: Blob }> {
+  // Two signals joined by hand: AbortSignal.any is newer than some browsers this runs in.
+  const either = new AbortController();
+  for (const signal of [AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS), ...(cancel ? [cancel] : [])]) {
+    if (signal.aborted) either.abort(signal.reason);
+    signal.addEventListener("abort", () => either.abort(signal.reason), { once: true });
+  }
+  const res = await fetchWithin(path, { signal: either.signal }, DOWNLOAD_TIMEOUT_MS);
   if (!res.ok) throw httpError(res.status, res.statusText, await errorBody(res));
   const named = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "");
   return { filename: named?.[1] ?? fallback, blob: await res.blob() };

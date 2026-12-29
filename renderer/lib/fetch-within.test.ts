@@ -3,10 +3,10 @@
 // own copy of the same fetch, signal and TimeoutError block; they all go through it now.
 
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 
 import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
-import { fetchWithin, isTimeoutError } from "./api.js";
+import { fetchDownload, fetchWithin, isTimeoutError } from "./api.js";
 
 /** A read that never answers; the network rejects it with the signal's reason when it aborts. */
 const STALLS = () => new Promise<never>(() => {});
@@ -50,5 +50,31 @@ describe("fetchWithin", () => {
       },
     }, t);
     await assert.rejects(fetchWithin("/x", {}, 1000), (e) => e === boom);
+  });
+});
+
+describe("the requests with a longer limit", () => {
+  /** Every limit armed in this test, with the signal its request got. */
+  const limits = (t: TestContext) => {
+    const armed: { ms: number; end: () => void }[] = [];
+    t.mock.method(AbortSignal, "timeout", (ms: number) => {
+      const c = new AbortController();
+      armed.push({ ms, end: () => c.abort(new DOMException("", "TimeoutError")) });
+      return c.signal;
+    });
+    return armed;
+  };
+
+  test("a download is given up by its caller, or at two minutes, whichever is first", { timeout: 3000 }, async (t) => {
+    const armed = limits(t);
+    fakeNetwork({ "GET /file": STALLS }, t);
+    const caller = new AbortController();
+    const given = fetchDownload("/file", "x", caller.signal);
+    caller.abort();
+    await assert.rejects(given, { name: "AbortError" });
+    const slow = fetchDownload("/file", "x", new AbortController().signal);
+    assert.equal(armed.at(-1)!.ms, 120_000);
+    armed.at(-1)!.end();
+    await assert.rejects(slow, isTimeoutError);
   });
 });

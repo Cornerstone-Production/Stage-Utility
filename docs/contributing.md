@@ -820,9 +820,11 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push; a fetch with its timeout armed and read, for a request whose reply is not JSON (`fetchWithin`) | `applyReplyUnlessPushed`, `fetchWithin` |
 | `renderer/lib/app-zone.ts` | Which zone a page answers "what day is it" in | `appZoneOf` |
 | `renderer/lib/brief-source.ts` | A video feed's source as one short line: its address, or its kind and protocol | `briefSource` |
+| `renderer/lib/bundle-selection.ts` | What is ticked in a list of screens and views, and what each tick brings with it (the export picker and the import review) | `broughtBy`, `selectedRoots`, `withTick` |
 | `renderer/lib/clipboard.ts` | Copying to the clipboard | `copyText` (returns whether it worked), `copyWithToast` |
 | `renderer/lib/clock-format.ts` | A time or date of an instant shown in the browser, in the app's zone and hour cycle | `formatClock`, `formatDate`, `formatDateTime` (`viewerZone()` to choose the page's own machine) |
 | `renderer/lib/download.ts` | Saving a file from the browser; a file the server answers as an attachment, fetched so a refusal is a toast (`fetchDownload` in `renderer/lib/api.ts`) | `downloadBlob`, `downloadJson`, `fileSlug` |
+| `renderer/lib/import-batch.ts` | Several picked files as one import: which can be used, what each feed and friendly link becomes, what is left to pick here, sending them in order, and one report over them | `openFiles`, `keptOf`, `feedOutcomes`, `needsHere`, `linksLeftOff`, `sendFiles`, `mergeReports` |
 | `renderer/lib/keyboard-target.ts` | Should a key press run a shortcut? | `isTypingTarget`, `modalOpen`, `isMod` |
 | `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |
 | `renderer/lib/mask-field.ts` | A secret input over a stored credential: empty, the mask as its placeholder, Backspace to clear | `secretInputProps` |
@@ -866,6 +868,7 @@ for one here and in the table above before writing setup.
 | A DOM, with or without React | `installDom`, `installRenderDom`, and `settle` to wait (`renderer/test-dom.ts`) |
 | What the app wraps a page in, and Testing Library | `appProviders` (`renderer/test-fixtures/app-providers.tsx`) |
 | The live stream, with pushes | `FakeEventSource` (`renderer/test-fixtures/fake-event-source.ts`) |
+| A custom view with a layout object for each config given | `layoutView` (`renderer/test-fixtures/layout-view.ts`) |
 | What a ProVideoPlayer widget is handed, live or stale | `pvpView` (`renderer/test-fixtures/pvp-view.ts`) |
 
 - **A base records everything, and a test reads what it needs.** `fakeNetwork` keeps
