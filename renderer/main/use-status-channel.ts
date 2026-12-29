@@ -79,6 +79,12 @@ import { useResyncOn } from "../lib/use-resync-on";
  *   the strength of a read that just failed. Empty is the honest reading of "we
  *   do not know" there, and it fails toward "go and look at the screen".
  *
+ * @param options.skipReplay  do not apply a replayed frame: for a caller whose
+ *   value is only true as it is sent (a clip's time left). Nothing is drawn until
+ *   the read or a live frame answers.
+ * @param options.onValue  told each value as it is applied, in the order frames
+ *   arrive, for a caller that keeps something beside `value` in step with it.
+ *
  * @returns `value`, exactly as before, plus `known` — whether ANY answer, a
  *   read (success or failure) or a push (replayed or live), has landed yet for
  *   THIS mount. `value === null` is not that fact: it is also the settled
@@ -122,7 +128,13 @@ export function useStatusChannel<T extends object>(
   read: () => Promise<T | null | undefined>,
   pushChannel: string,
   enabled = true,
-  options: { clearOnReadFailure?: boolean; resubscribeKey?: number; onReadFailure?: (err: unknown) => void } = {},
+  options: {
+    clearOnReadFailure?: boolean;
+    resubscribeKey?: number;
+    onReadFailure?: (err: unknown) => void;
+    skipReplay?: boolean;
+    onValue?: (value: T) => void;
+  } = {},
 ): StatusChannelResult<T> {
   // Destructured, not carried as an object: an options literal is a new object
   // every render, and as an effect dependency that re-subscribes and re-hydrates
@@ -130,6 +142,8 @@ export function useStatusChannel<T extends object>(
   const clearOnReadFailure = options.clearOnReadFailure ?? false;
   const resubscribeKey = options.resubscribeKey;
   const onReadFailure = useLatestRef(options.onReadFailure);
+  const skipReplay = options.skipReplay ?? false;
+  const onValue = useLatestRef(options.onValue);
   const [value, setValue] = useState<T | null>(null);
   const [known, setKnown] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -162,11 +176,13 @@ export function useStatusChannel<T extends object>(
     // Subscribe FIRST, so a push that lands while the read is in flight is seen
     // rather than silently lost between the two.
     const off = onNotification(pushChannel, (p, replayed) => {
+      if (replayed && skipReplay) return;
       const frame = p as T;
       const rev = revOf(frame);
       if (rev !== null) pushedRev.current = Math.max(pushedRev.current ?? rev, rev);
       if (!replayed) pushedLive.current = true;
       setValue(frame);
+      onValue.current?.(frame);
       setKnown(true);
       setFailed(false);
     });
@@ -192,6 +208,7 @@ export function useStatusChannel<T extends object>(
           return;
         }
         setValue(s);
+        onValue.current?.(s);
       })
       .catch((err: unknown) => {
         // ── What a caller can and cannot learn from this ────────────────────
@@ -239,7 +256,7 @@ export function useStatusChannel<T extends object>(
     // useCallback). An unmemoised one would re-subscribe and re-hydrate on every
     // render — wasteful, but not wrong: the ordering rule still holds, because a
     // fresh window resets the counter above.
-  }, [enabled, pushChannel, read, clearOnReadFailure, resubscribeKey, onReadFailure]);
+  }, [enabled, pushChannel, read, clearOnReadFailure, resubscribeKey, onReadFailure, skipReplay, onValue]);
 
   // A disabled hook neither reads nor subscribes, so what it holds from an
   // earlier enabled window is a snapshot nothing is keeping current. Reporting

@@ -13,7 +13,10 @@
 // thumbnail, preview or frame endpoint at all.
 
 import { fmtDuration } from "./pco-timer";
-import { computePvpProgress, computeStillProgress, pvpMeterKey, pvpUnavailableReason, stillOnScreenSec } from "./pvp-progress";
+import {
+  computePvpProgress, computeStillProgress, pvpMeterKey, pvpUnavailableReason, STALE_INK, STALE_REASON, stillOnScreenSec,
+} from "./pvp-progress";
+import { stillKnown, type PvpClip, type PvpView } from "./pvp-clip-clock";
 import { PvpCountdownOnly } from "./pvp-countdown-only";
 import { pvpNowLayout, pvpWarnColor, pvpWarnTone } from "./pvp-now-config";
 import { Readout } from "./readout";
@@ -183,7 +186,7 @@ export function pinnedLayer(layers: readonly PvpLayerDTO[], layerName: string | 
   return want ? findPvpLayer(layers, want).kind : "unpinned";
 }
 
-export type PvpNowBadge = "playing" | "paused" | "still" | "ended" | "empty" | "not found" | "duplicate";
+export type PvpNowBadge = "playing" | "stale" | "paused" | "still" | "ended" | "empty" | "not found" | "duplicate";
 
 /**
  * The state word for a layer ALONE — no progress object needed, because
@@ -227,7 +230,7 @@ export function nowBadge(
  *  their own — nothing is happening, and a colour would say otherwise. */
 export function badgeColor(badge: PvpNowBadge): string {
   if (badge === "playing") return "var(--color-live-11)";
-  if (badge === "paused") return "var(--color-warn-11)";
+  if (badge === "paused" || badge === "stale") return "var(--color-warn-11)";
   return "var(--color-fg-subtle)";
 }
 
@@ -271,29 +274,64 @@ export function nowEmptyReason(status: PvpStatusDTO | null, layerName: string | 
   return "Nothing on screen";
 }
 
-export function PvpNowObject({
-  config,
-  status,
-  now,
-  align,
-  uniform = false,
-}: {
+/** The mark of a reading that cannot be trusted, as a Button wears it: a dashed amber
+ *  ring. The one sign Countdown only has room for. */
+function StaleRing() {
+  return (
+    <span
+      data-pvp-stale
+      aria-hidden="true"
+      style={{
+        position: "absolute",
+        inset: 4,
+        border: "2px dashed var(--amber-9)",
+        borderRadius: "inherit",
+        pointerEvents: "none",
+      }}
+    />
+  );
+}
+
+export function PvpNowObject(props: PvpNowProps) {
+  const { view, config } = props;
+  const chosen = chooseNowLayer(view?.layers ?? [], config.layerName);
+  const layer = view && chosen && stillKnown(view, chosen) ? chosen : null;
+  const clip = layer ? view?.clips.get(layer.uuid) : undefined;
+  return (
+    <>
+      <PvpNowReading {...props} layer={layer} clip={clip} />
+      {clip?.stale ? <StaleRing /> : null}
+    </>
+  );
+}
+
+interface PvpNowProps {
   config: PvpNowConfig;
-  status: PvpStatusDTO | null;
+  view: PvpView | null;
+  /** The server's clock, for a still. A clip's time is in `view`. */
   now: number;
   align?: LayoutHAlign | null;
   /** Size the value as though the composition had every line — for Home's grid
    *  of same-height tiles. */
   uniform?: boolean;
-}) {
-  const layers = status?.layers ?? [];
-  const layer = chooseNowLayer(layers, config.layerName);
+}
+
+function PvpNowReading({
+  config,
+  view,
+  now,
+  align,
+  uniform = false,
+  layer,
+  clip,
+}: PvpNowProps & { layer: PvpLayerDTO | null; clip: PvpClip | undefined }) {
+  const status = view?.status ?? null;
   // "not found" and "duplicate" are verdicts about PVP's live layer list, so
   // they need one. With no usable snapshot (not configured, offline, nothing
   // heard yet) the tile says "empty" and the sub-line says why; claiming the
   // layer does not exist when we cannot see any layers would send the operator
   // to fix a layout that is fine.
-  const pin = pvpUnavailableReason(status) !== null ? "found" : pinnedLayer(layers, config.layerName);
+  const pin = pvpUnavailableReason(status) !== null ? "found" : pinnedLayer(status?.layers ?? [], config.layerName);
   // The widget's own hold wins over the PVP card's default — an operator who
   // set one on this specific tile did so to disagree with the card, and a
   // fallback that ignored it would make the override a control that does
@@ -301,20 +339,21 @@ export function PvpNowObject({
   // never asked to count a still down should not go looking for a hold at all.
   const stillHoldSec = config.countStills ? (config.stillHoldSec ?? status?.imageDurationSec ?? null) : null;
   const progress =
-    (layer ? computePvpProgress(layer, status?.sampledAt ?? null, now) : null) ??
+    (layer ? computePvpProgress(layer, clip) : null) ??
     (layer ? computeStillProgress(layer, now, stillHoldSec) : null);
   // A still NOT opted into the countdown, but whose arrival PVP has told us —
   // the full mode's "on screen m:ss" line reads this. Never set at the same
   // time as `progress`: a still that IS counting down already has its value
   // slot, and a second clock beside it would answer the same question twice.
   const onScreenSec = !progress && layer ? stillOnScreenSec(layer, now) : null;
-  const badge = nowBadge(layer, pin);
+  const stale = clip?.stale ?? null;
+  const badge = stale ? "stale" : nowBadge(layer, pin);
   const layout = pvpNowLayout(config);
   const compact = layout === "compact";
-  // The warning colour of the TIME, which is the countdown and only the
+  // The colour of the TIME: dimmed while it is held, else its warning, which is the countdown and only the
   // countdown: a cue name standing where the time would be (a still not being
   // counted) is not a clock running out, so it takes no tone.
-  const warnColor = progress ? pvpWarnColor(pvpWarnTone(progress.remainingSec, config)) : null;
+  const ink = stale ? STALE_INK : progress ? pvpWarnColor(pvpWarnTone(progress.remainingSec, config)) : null;
   const meter = progress && (config.showProgress ?? true) ? progress.fraction : null;
   const label = config.nowLabel ?? DEFAULT_PVP_NOW_LABEL;
   // The pinned-layer name, once, since both the caption and the compact value's
@@ -334,7 +373,7 @@ export function PvpNowObject({
     return (
       <PvpCountdownOnly
         time={remainingSec != null ? fmtDuration(remainingSec) : null}
-        color={ended ? pvpWarnColor(pvpWarnTone(0, config)) : warnColor}
+        color={ended ? pvpWarnColor(pvpWarnTone(0, config)) : ink}
         meter={ended && (config.showProgress ?? true) ? 1 : meter}
         meterKey={pvpMeterKey(layer)}
         align={align}
@@ -383,12 +422,12 @@ export function PvpNowObject({
         // lines, not three or four, whenever content is up.
         value={valueText}
         mono={!!progress}
-        valueColor={warnColor}
+        valueColor={ink}
         // NEVER dimmed here: whatever is showing (a countdown, a cue name, a
         // file name) is real content, unlike the empty/not-found dash above.
         meter={meter}
         meterKey={pvpMeterKey(layer)}
-        meterColor={warnColor}
+        meterColor={ink}
         align={align}
         uniform={uniform}
       />
@@ -427,7 +466,9 @@ export function PvpNowObject({
   // gains "on screen", and the counting-up time takes the subEnd slot the
   // countdown case uses for its own duration — the same slot, a different
   // number, never both at once.
-  const sub = progress
+  const sub = stale
+    ? STALE_REASON[stale]
+    : progress
     ? layer?.mediaName ?? "Playing"
     : onScreenSec != null
       ? `${layer?.mediaName ?? layer?.name} on screen`
@@ -441,14 +482,14 @@ export function PvpNowObject({
       captionEnd={<Badge badge={badge} />}
       value={value}
       mono={!!progress}
-      valueColor={warnColor}
+      valueColor={ink}
       sub={sub}
       subEnd={progress ? fmtDuration(progress.durationSec) : onScreenSec != null ? fmtDuration(onScreenSec) : null}
       meter={meter}
       // Which clip the fraction above is a fraction of, so the rule can tell a
       // second of a clip playing from a cut to a different one.
       meterKey={pvpMeterKey(layer)}
-      meterColor={warnColor}
+      meterColor={ink}
       footer={next}
       align={align}
       uniform={uniform}

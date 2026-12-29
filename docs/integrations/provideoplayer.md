@@ -19,16 +19,27 @@ its **Network API** over HTTP:
   one request (~11 KB for eleven layers).
 - The poll runs ~1 s while a display or an automation rule is using the
   `pvp:status` channel, drops to ~5 s when nothing is, and backs off
-  exponentially while PVP is unreachable.
+  exponentially while PVP is unreachable. A display that opens during the 5 s
+  wait is read for at once.
 - Changing the host or port in Settings takes effect on the next poll, and a
   reply still arriving from the machine you switched away from is discarded —
   neither its layers nor a failure it reports reaches a display or the log. The
   new machine starts with its own playlist tree and its own log lines: a
   playlist failure or a duplicated layer name the old machine already reported
   is said again if the new one has it too.
-- It broadcasts **on change**, not on poll: the time codes are excluded from the
-  comparison and the client ticks the progress bar itself from an anchor. With a
-  video rolling that is around five frames per thirty seconds rather than thirty.
+- `pvp:status` is broadcast **on change**, not on poll: the time codes are excluded
+  from the comparison. With a video rolling that is around five frames per thirty
+  seconds rather than thirty.
+- While a clip plays and a page is showing its countdown, each poll also sends
+  that page the time PVP reported, on `pvp:time`. A page with no countdown, or a
+  workspace with nothing playing, gets none of them.
+- **A countdown shows the time PVP last reported**, counted down for no more than
+  the wait until the next report. The display's own clock has no part in it. A
+  clip whose time stands still, such as one held on its last frame, stands still
+  on the display, and the number goes up only when PVP's own time does: a seek, a
+  loop or a restart.
+- When reports stop, the number holds and is marked **stale**: see
+  [Stale](../reference/widgets.md#stale).
 - The bar advances *smoothly* on one reading a second: it is drawn with a
   one-second CSS transition, so the browser fills in the frames between two
   values the app already had. It snaps instead of sliding whenever the change is
@@ -242,7 +253,11 @@ Under `[pvp]` on `/log`:
 - `[pvp] polling <host>:<port>` when the integration starts (never the token)
 - `[pvp] <host>:<port> unreachable (…) — backing off quietly`, once per outage; the card
   reads *Can't reach …* and every layer widget goes to its offline state until a poll
-  answers
+  answers. A clip that was playing is held, marked stale, until it would have ended
+- `[pvp] no clip time has reached this page for 5 s: its countdown is held and marked
+  stale`, from a display, and `[pvp] clip times are reaching this page again after N s`
+  when they return. ProVideoPlayer is answering or its outage has a line of its own, so
+  look at the network between that display and the server
 - `[pvp] playlist tree unavailable (…) — the next-cue line will stay blank` and
   `[pvp] playlist refresh failed (…) — the next-cue line may be stale`, when the
   playlist read fails; layers keep updating

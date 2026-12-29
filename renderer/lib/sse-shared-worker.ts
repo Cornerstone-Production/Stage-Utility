@@ -179,8 +179,7 @@ const reporter = createSubscribeReporter(
       // Without it, a request that hangs holds back every later report.
       signal: AbortSignal.timeout(SUBSCRIBE_REPORT_TIMEOUT_MS),
     }),
-  // Filtering is an optimization — a failed report just means the old filter (or
-  // send-all) stays until the next report.
+  // The old filter (or send-all) stays until the reporter sends it again.
   (err) => console.warn("[sse-worker] subscribe report failed", err),
 );
 

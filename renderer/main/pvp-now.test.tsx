@@ -31,6 +31,7 @@ import {
   pvpNowLabel, stripExtension, PVP_NOW_CAPTION, type PvpNowConfig,
 } from "./pvp-now.js";
 import type { PvpLayerDTO, PvpStatusDTO } from "@main/types/pvp";
+import { pvpView } from "../test-fixtures/pvp-view.js";
 
 const T = "2026-08-30T12:00:00.000Z";
 const AT = Date.parse(T);
@@ -61,7 +62,7 @@ const status = (layers: PvpLayerDTO[], over: Partial<PvpStatusDTO> = {}): PvpSta
 const draw = (
   s: PvpStatusDTO | null,
   config: PvpNowConfig = {},
-): string => renderToStaticMarkup(<PvpNowObject config={config} status={s} now={AT} />);
+): string => renderToStaticMarkup(<PvpNowObject config={config} view={s && pvpView(s)} now={AT} />);
 
 describe("which layer it reads", () => {
   const three = [layer({ uuid: "a", name: "Top", ...EMPTY }), layer({ uuid: "b", name: "Middle" }), layer({ uuid: "c", name: "Bottom" })];
@@ -472,5 +473,42 @@ describe("a pinned layer", () => {
     const html = draw(status([layer({ name: "Graphics" })]), { layerName: "Graphics" });
     assert.ok(html.includes("PVP · Graphics"), html);
     assert.ok(!html.includes(PVP_NOW_CAPTION), html);
+  });
+});
+
+describe("a held time says it is held, in every layout", () => {
+  // 10 s left with the warning on, so a held time in the warning's red would show.
+  const config = { warnNearEnd: true, warnAmberSec: 30, warnRedSec: 15 } satisfies PvpNowConfig;
+  const held = (over: PvpNowConfig, cause: "pvp" | "server", layers = [layer()]): string =>
+    renderToStaticMarkup(<PvpNowObject config={{ ...config, ...over }} view={pvpView(status(layers), cause)} now={AT} />);
+
+  for (const layout of ["full", "compact", "countdown"] as const) {
+    test(`${layout}: the number stays, dimmed and out of its warning color, inside the dashed ring`, () => {
+      const live = draw(status([layer()]), { ...config, layout });
+      assert.ok(live.includes("--color-danger-11") && !live.includes("data-pvp-stale"), live);
+      for (const cause of ["pvp", "server"] as const) {
+        const html = held({ layout }, cause);
+        assert.ok(html.includes("0:10"), html);
+        assert.ok(html.includes("data-pvp-stale") && html.includes("60%, transparent"), html);
+        assert.ok(!html.includes("--color-danger-11"), `a held time kept its warning color:\n${html}`);
+        if (layout !== "countdown") assert.ok(html.includes(">stale<") && !html.includes(">playing<"), html);
+      }
+    });
+  }
+
+  test("Full says which of the two it is waiting for", () => {
+    assert.ok(held({}, "pvp").includes("No answer from PVP"));
+    assert.ok(held({}, "server").includes("No server updates"));
+  });
+
+  test("with ProVideoPlayer down, a layer with no held clip is offline as before", () => {
+    const pinned = held({ layerName: "Lower" }, "pvp", [layer(), layer({ uuid: "l2", name: "Lower", ...STILL })]);
+    assert.ok(pinned.includes("ProVideoPlayer offline") && !pinned.includes("slide.png"), pinned);
+    assert.ok(!pinned.includes("data-pvp-stale"), pinned);
+  });
+
+  test("an unpinned tile whose first layer is not held does not move to the next one", () => {
+    const html = held({}, "pvp", [layer({ uuid: "l0", name: "Top", ...STILL }), layer()]);
+    assert.ok(html.includes("ProVideoPlayer offline") && !html.includes("0:10"), html);
   });
 });
