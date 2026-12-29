@@ -26,27 +26,21 @@ interface Copy {
  */
 export function startPreview(video: HTMLVideoElement, at: ResiPlaybackDTO, { name, channels, onPhase }: { name: string; channels: number; onPhase: (p: PreviewPhase) => void }): () => void {
   let over = false;
-  let attempt = 0;
-  let current: Copy | null = null;
-  let deadline: ReturnType<typeof setTimeout> | undefined;
-  let onPlaying: (() => void) | null = null;
-
-  const release = async (): Promise<void> => {
-    clearTimeout(deadline);
-    if (onPlaying) video.removeEventListener("playing", onPlaying);
-    const was = current;
-    current = null;
-    await was?.stop();
-  };
+  let end = async (): Promise<void> => {};
 
   async function play(copy: "dash" | "hls"): Promise<void> {
-    const mine = ++attempt;
-    const url = at[copy];
-    let failed = false;
+    const attempt = new AbortController();
+    const { signal } = attempt;
+    let current: Copy | null = null;
+    // Everything this copy has: the other one starts, or the preview ends, only after it.
+    end = async () => {
+      attempt.abort();
+      clearTimeout(deadline);
+      await current?.stop();
+    };
     const fail = (why: string): void => {
-      if (failed || over || mine !== attempt) return;
-      failed = true;
-      void release().then(() => {
+      if (signal.aborted) return;
+      void end().then(() => {
         if (over) return;
         const next = copy === "dash" && at.hls;
         logToServer("resi", `preview of ${name}: the ${copy === "dash" ? "DASH" : "HLS"} copy would not play (${why})${next ? ", playing the backup copy" : ""}`);
@@ -54,38 +48,37 @@ export function startPreview(video: HTMLVideoElement, at: ResiPlaybackDTO, { nam
         else onPhase({ phase: "blocked" });
       });
     };
+    const deadline = setTimeout(() => fail(`no picture after ${START_WITHIN_MS / 1000} s`), START_WITHIN_MS);
+    const url = at[copy];
     if (!url) return fail("Resi gave no address for it");
 
     onPhase({ phase: "starting" });
-    deadline = setTimeout(() => fail(`no picture after ${START_WITHIN_MS / 1000} s`), START_WITHIN_MS);
-    onPlaying = () => {
-      clearTimeout(deadline);
-      if (!over && mine === attempt && !failed) onPhase({ phase: "playing", copy, carried: () => current?.carried() ?? null });
-    };
-    video.addEventListener("playing", onPlaying, { once: true });
+    video.addEventListener(
+      "playing",
+      () => {
+        clearTimeout(deadline);
+        onPhase({ phase: "playing", copy, carried: () => current?.carried() ?? null });
+      },
+      { once: true, signal },
+    );
+    // The only word of a failure from a browser that plays HLS by itself.
+    video.addEventListener("error", () => fail("the browser stopped it"), { signal });
     try {
-      const started = copy === "dash" ? await dash(url, fail) : await hls(url, fail);
-      // Stopped, or already failed, while it was starting: nothing else holds this one.
-      if (over || failed) return void (await started.stop());
-      current = started;
-      await video.play();
+      if (copy === "dash") {
+        await startDash(url, video, { channels, signal, onFatal: fail, onPlayer: (s) => (current = { carried: s.channels, stop: s.stop }) });
+      } else {
+        const s = await startHls(url, video, { onFatal: fail, signal, audioChannels: channels });
+        current = { carried: s.audioChannels, stop: s.stop };
+      }
+      if (!signal.aborted) await video.play();
     } catch (err) {
       fail(errorMessage(err));
     }
   }
 
-  async function dash(url: string, fail: (why: string) => void): Promise<Copy> {
-    const s = await startDash(url, video, channels, fail);
-    return { carried: s.channels, stop: s.stop };
-  }
-  async function hls(url: string, fail: (why: string) => void): Promise<Copy> {
-    const s = await startHls(url, video, { onFatal: fail, audioChannels: channels });
-    return { carried: s.audioChannels, stop: s.stop };
-  }
-
   void play(at.dash && dashHere() ? "dash" : "hls");
   return () => {
     over = true;
-    void release();
+    void end();
   };
 }

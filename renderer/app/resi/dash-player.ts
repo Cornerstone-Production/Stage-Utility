@@ -36,32 +36,37 @@ const codeOf = (err: unknown): string => {
   return typeof code === "number" ? `Shaka error ${code}` : "Shaka failed";
 };
 
-/** Rejects, or calls `onFatal` once it has started, when this cannot be played. */
-export async function startDash(url: string, video: HTMLVideoElement, channels: number, onFatal: (why: string) => void): Promise<DashSession> {
+/**
+ * Resolves once the manifest has loaded; rejects, or calls `onFatal` after that, when it
+ * cannot be played. `onPlayer` is given the player as soon as there is one, which is well
+ * before: a slow manifest is still being asked for, and still holds the element, until it
+ * is stopped. `signal` says the attempt ended while Shaka itself was downloading.
+ */
+export async function startDash(
+  url: string,
+  video: HTMLVideoElement,
+  { channels, signal, onPlayer, onFatal }: { channels: number; signal: AbortSignal; onPlayer: (s: DashSession) => void; onFatal: (why: string) => void },
+): Promise<void> {
   const shaka = await loadShaka();
+  if (signal.aborted) return;
   if (!shaka.Player.isBrowserSupported()) throw new Error("this browser is not one Shaka supports");
   const player = new shaka.Player();
   const { CRITICAL } = shaka.util.Error.Severity;
+  onPlayer({
+    channels: () => player.getVariantTracks().find((t) => t.active)?.channelsCount ?? null,
+    stop: () => player.destroy(),
+  });
+  // As well as load()'s own rejection: it stays pending when what fails is the first segment.
+  player.addEventListener("error", (e) => {
+    const { detail } = e as unknown as { detail: { severity?: number } };
+    if (detail.severity === CRITICAL) onFatal(codeOf(detail));
+  });
   try {
     await player.attach(video);
     // Its default is the stereo copy of a stream that has both.
     player.configure({ preferredAudio: [{ channelCount: channels }], streaming: { bufferBehind: 10 } });
-    await new Promise<void>((resolve, reject) => {
-      // Told by the event as well as by load(), which stays pending when what fails is the first segment.
-      player.addEventListener("error", (e) => {
-        const { detail } = e as unknown as { detail: { severity?: number } };
-        if (detail.severity !== CRITICAL) return;
-        reject(new Error(codeOf(detail)));
-        onFatal(codeOf(detail));
-      });
-      player.load(url).then(() => resolve(), (err: unknown) => reject(new Error(codeOf(err))));
-    });
+    await player.load(url);
   } catch (err) {
-    await player.destroy();
-    throw err;
+    throw new Error(codeOf(err), { cause: err });
   }
-  return {
-    channels: () => player.getVariantTracks().find((t) => t.active)?.channelsCount ?? null,
-    stop: () => player.destroy(),
-  };
 }

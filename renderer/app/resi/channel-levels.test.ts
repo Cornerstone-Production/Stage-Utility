@@ -5,6 +5,7 @@ import { strict as assert } from "node:assert";
 import { mock, test } from "node:test";
 
 import { fakeNetwork } from "../../../main/services/fixtures/fake-network.js";
+import { fakeAudioContext } from "../../test-fixtures/fake-audio-context.js";
 import { attachChannels, channelsHanded, EVERY_MS, SILENT_READS } from "./channel-levels.js";
 
 const net = fakeNetwork({});
@@ -45,22 +46,29 @@ test("a browser that will not hand the sound over leaves the picture playing, an
 
 /** A graph whose every channel gives `level`, on a picture that is moving. */
 function playing(level: number) {
-  const node = () => ({ connect() {}, disconnect() {}, start() {} });
-  const gives = { level };
-  const ctx = {
-    state: "running",
-    sampleRate: 48_000,
-    createMediaElementSource: node,
-    createChannelSplitter: node,
-    createGain: node,
-    createBuffer: () => ({ getChannelData: () => new Float32Array(1) }),
-    createBufferSource: node,
-    createAnalyser: () => ({ getFloatTimeDomainData: (into: Float32Array) => into.fill(gives.level) }),
-  };
+  const ctx = fakeAudioContext();
+  ctx.level = level;
   const video = { muted: true, paused: false, readyState: 4 };
   const levels = attachChannels(ctx as unknown as AudioContext, video as unknown as HTMLVideoElement, 2)!;
-  return { ctx, video, gives, levels, reads: (n: number) => mock.timers.tick(n * EVERY_MS) };
+  return { ctx, video, levels, reads: (n: number) => mock.timers.tick(n * EVERY_MS) };
 }
+
+test("levels are handed over in dB, from an unmuted picture, and stopping lets go of everything", (t) => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  t.after(() => mock.timers.reset());
+  const p = playing(0.1);
+  const seen: number[][] = [];
+  p.levels.listen((db) => seen.push(db.map(Math.round)));
+  assert.equal(p.video.muted, false, "a muted picture gives silence");
+  p.reads(2);
+  assert.deepEqual(seen, [[-20, -20], [-20, -20]]);
+  assert.ok(p.ctx.running > 0);
+  p.levels.stop();
+  p.reads(5);
+  assert.equal(seen.length, 2, "it went on reading");
+  assert.deepEqual([p.ctx.running, p.ctx.sources], [0, 0], "nodes were left running");
+  assert.equal(p.ctx.heardAloud, false, "the sound was sent to the speakers");
+});
 
 test("nothing but zeros since it started is said, once there has been enough of it", (t) => {
   mock.timers.enable({ apis: ["setInterval"] });
@@ -72,9 +80,9 @@ test("nothing but zeros since it started is said, once there has been enough of 
   assert.equal(p.levels.unheard(), "silent");
   assert.equal(p.levels.handed(), null, "a browser that gave nothing was counted");
   // One sound settles it: a quiet moment later is a quiet moment.
-  p.gives.level = 0.01;
+  p.ctx.level = 0.01;
   p.reads(1);
-  p.gives.level = 0;
+  p.ctx.level = 0;
   p.reads(SILENT_READS * 2);
   assert.equal(p.levels.unheard(), null);
   p.levels.stop();

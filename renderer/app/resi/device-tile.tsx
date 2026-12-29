@@ -8,24 +8,13 @@ import { Pill } from "./parts";
 import { PreviewVideo, type Preview } from "./preview-video";
 import { clock, isRunning, stateOf } from "./resi-text";
 
-function Note({ children, quiet }: { children: React.ReactNode; quiet?: boolean }) {
-  return <span className={cn("p-2 text-center text-[14px] leading-5", quiet && "text-fg-muted")}>{children}</span>;
-}
-
 /** What the screen says in place of a picture, or null where there is one or one is on its way. */
-function screenNote(device: ResiDevice, connected: boolean, playing: boolean, preview: Preview | null): React.ReactNode {
-  if (!connected || device.state === "unknown") return <Note>Resi unreachable</Note>;
-  if (device.state === "stopped-reporting") return <Note>No picture while it is not reporting</Note>;
-  if (!isRunning(device)) return <Note>{device.kind === "encoder" ? "Off air" : stateOf(device).label}</Note>;
-  if (!playing) return <Note quiet>Preview stopped</Note>;
-  if (preview?.phase !== "blocked") return null;
-  return (
-    <Note>
-      Preview unavailable
-      <br />
-      <span className="text-caption1 text-fg-muted">Resi would not play the stream here</span>
-    </Note>
-  );
+function screenNote(device: ResiDevice, connected: boolean, playing: boolean, preview: Preview | null): { text: string; detail?: string; quiet?: boolean } | null {
+  if (!connected || device.state === "unknown") return { text: "Resi unreachable" };
+  if (device.state === "stopped-reporting") return { text: "No picture while it is not reporting" };
+  if (!isRunning(device)) return { text: stateOf(device).label };
+  if (!playing) return { text: "Preview stopped", quiet: true };
+  return preview?.phase === "blocked" ? { text: "Preview unavailable", detail: "Resi would not play the stream here" } : null;
 }
 
 export function DeviceTile({
@@ -55,6 +44,7 @@ export function DeviceTile({
   const { label, tone } = stateOf(device);
   const startedAt = device.kind === "encoder" ? device.startedAt : null;
   const note = screenNote(device, connected, playing, preview);
+  const starting = !note && preview?.phase !== "playing";
   // A new broadcast is a new stream at a new address.
   const stream = device.kind === "encoder" ? device.startedAt : device.event;
   return (
@@ -63,20 +53,27 @@ export function DeviceTile({
         type="button"
         onClick={onLarge}
         aria-label={`${device.name}, ${label}, ${large ? "show all" : "make it large"}`}
+        // Its label stands in for what it holds, so what the screen says is given as well.
+        aria-description={note ? [note.text, note.detail].filter(Boolean).join(". ") : starting ? "Starting" : undefined}
         className={cn(
           "relative grid aspect-video w-full place-items-center overflow-hidden rounded-lg border kiosk-surface p-0 font-medium text-fg",
           "focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-focus",
           connected && device.problems.length ? "border-danger-9" : "border-line-strong hover:border-fg-subtle",
         )}
       >
-        {note}
+        {note && (
+          <span className={cn("p-2 text-center text-[14px] leading-5", note.quiet && "text-fg-muted")}>
+            {note.text}
+            {note.detail && <span className="block text-caption1 text-fg-muted">{note.detail}</span>}
+          </span>
+        )}
         {/* Kept when blocked: a preview is tried again only when somebody starts it again. */}
         {connected && playing && isRunning(device) && (
           <span className={cn("absolute inset-0", preview?.phase === "blocked" && "hidden")}>
             <PreviewVideo key={stream ?? ""} device={device} context={context} onPreview={onPreview} />
           </span>
         )}
-        {!note && preview?.phase !== "playing" && <Loader2Icon aria-label="Starting" className="relative size-5 animate-spin text-fg-subtle" />}
+        {starting && <Loader2Icon aria-hidden="true" className="relative size-5 animate-spin text-fg-subtle" />}
       </button>
       <div className="flex flex-wrap items-center gap-2.5">
         <span className="grid min-w-0">
@@ -92,7 +89,7 @@ export function DeviceTile({
           onClick={onLarge}
           aria-pressed={large}
           aria-label={large ? "Show all" : `Make ${device.name} large`}
-          className="touch-target-y rounded-[7px] px-1.5 py-1 text-fg-muted hover:bg-fill-hover focus-visible:outline-2 focus-visible:outline-focus aria-pressed:bg-fill aria-pressed:text-accent-text"
+          className="touch-target-y rounded-[7px] px-1.5 py-1 text-fg-muted hover:bg-fill-hover focus-visible:outline-2 focus-visible:outline-focus aria-pressed:bg-fill aria-pressed:text-accent-soft-fg"
         >
           <Maximize2Icon aria-hidden="true" className="size-[18px]" />
         </button>

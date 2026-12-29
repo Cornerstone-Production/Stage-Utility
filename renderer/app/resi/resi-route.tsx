@@ -15,6 +15,7 @@ import type { ResiDevice, ResiDeviceKind, ResiDevicesDTO, ResiHistoryDTO } from 
 import { PageTabBar, type TabMark } from "../../components/page-tabs";
 import { Button, EmptyState } from "../../components/ui";
 import { invoke } from "../../lib/api";
+import { formatAge } from "../../lib/age-label";
 import { cn } from "../../lib/cn";
 import { logToServer } from "../../lib/client-log";
 import { useServerNow } from "../../lib/server-clock";
@@ -26,7 +27,7 @@ import { DeviceColumn, HISTORY_MINUTES } from "./device-column";
 import { DeviceTile } from "./device-tile";
 import { AlertLine, CARD, Num, Pill } from "./parts";
 import type { Preview } from "./preview-video";
-import { isRunning, problemText } from "./resi-text";
+import { isRunning, problemAge, problemText } from "./resi-text";
 
 const TABS = [
   { id: "encoders", name: "Encoders" },
@@ -52,11 +53,6 @@ export function ResiTabRoute() {
   const { tab } = useParams({ strict: false }) as { tab?: string };
   const shown = TABS.find((t) => t.id === tab)?.id ?? "encoders";
   return <ResiPage tab={shown} onTab={(next) => void router.navigate({ to: `/resi/${next}` } as never)} />;
-}
-
-function age(updatedAt: string, now: number): string {
-  const sec = Math.max(0, Math.floor((now - Date.parse(updatedAt)) / 1000));
-  return sec < 60 ? `${sec} s` : `${Math.floor(sec / 60)} min`;
 }
 
 export function ResiPage({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }) {
@@ -102,7 +98,7 @@ export function ResiPage({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }
             connected && value?.updatedAt && (
               <Pill tone="live">
                 <span>
-                  Updated <Num>{age(value.updatedAt, now)}</Num> ago
+                  Updated <Num>{formatAge((now - Date.parse(value.updatedAt)) / 1000, { seconds: true, ago: true })}</Num>
                 </span>
               </Pill>
             )
@@ -130,7 +126,12 @@ export function ResiPage({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }
             alerts.map(({ device, problem }) => (
               <AlertLine key={`${device.kind}:${device.id}:${problem.kind}`} tone={problem.kind === "stopped-reporting" ? "warn" : "fault"}>
                 <strong className="mr-1.5 font-semibold">{device.name}</strong>
-                <Num>{problemText(problem, now)}</Num>
+                <Num>{problemText(problem)}</Num>
+                {/* Not read out: this is a live region, and it would be again every minute. */}
+                <span aria-hidden="true">
+                  {" "}
+                  <Num>{problemAge(problem, now) ?? ""}</Num>
+                </span>
               </AlertLine>
             ))
           )}
