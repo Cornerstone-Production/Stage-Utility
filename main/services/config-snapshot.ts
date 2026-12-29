@@ -1058,8 +1058,8 @@ class ConfigSnapshotService {
 
   private async applyNow(bundle: unknown, opts: RestoreOptions): Promise<string[]> {
     this.validate(bundle);
-    // The start's first Planning Center refresh saves the plan it chose, and the live
-    // poller starts after it whatever a restore paused.
+    // The start's first Planning Center refresh saves the plan it chose, and has the live
+    // poller read it, whatever a restore paused.
     if ((await import("./stage-controller.js")).stageController.firstRefreshRunning) {
       const message = "The server has just started and is still reading Planning Center; nothing was changed. Try the restore again in a minute.";
       console.warn(`[config-snapshot] restore refused: ${message}`);

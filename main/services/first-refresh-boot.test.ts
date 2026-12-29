@@ -81,10 +81,12 @@ it("a start with saved names serves them while Planning Center never answers, ta
       const get = async (p: string) => (await fetch(url(p))).json() as Promise<any>;
       assert.equal((await get("/api/state")).slotsByView["display-1"][0].displayName, "A. Person");
 
+      const bundle = await get("/api/config/export");
+      assert.doesNotMatch(JSON.stringify(bundle), /last-roster|A\. Person/, "a backup carries the names");
       const restore = await fetch(url("/api/config/import"), {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ bundle: await get("/api/config/export"), override: true }),
+        body: JSON.stringify({ bundle, override: true }),
       });
       assert.equal(restore.status, 409);
       assert.match(((await restore.json()) as { error: string }).error, /still reading Planning Center; nothing was changed\. Try the restore again in a minute/);

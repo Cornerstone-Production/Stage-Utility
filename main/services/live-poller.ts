@@ -110,8 +110,10 @@ class LivePoller {
   /** Bumped by start() and stop(). A tick that started under another one is
    *  stale: see LiveTick's "superseded". */
   private generation = 0;
-  /** The start's first read: until it answers nobody knows whether a service is live. */
-  private firstRead: "waiting" | "failed" | "answered" = "waiting";
+  /** The plan the start's first answer was for: until it, nobody knows if a service is live. */
+  private answeredFor: Parameters<typeof isReadFor>[1] | null = null;
+  /** The start's first refresh, which may choose another plan, is over. */
+  private planSettled = false;
   private readonly firstAnswerListeners: (() => void)[] = [];
   private lastSig: string | null = null;
   private lastBroadcastAt = 0;
@@ -199,19 +201,37 @@ class LivePoller {
     };
   }
 
-  /** Nothing has been read since the start, and a read will say: "none" is not yet true. */
-  get liveUnknown(): boolean {
-    return this.firstRead === "waiting" && !["off", "no-plan"].includes(stageController.liveFeedState());
+  /** start(), unless the followed plan is being read: a second start drops a read that is out. */
+  ensureReading(): void {
+    const read = !this.answeredFor || isReadFor(this.answeredFor, stageController.getState());
+    if (!this.running || !read || stageController.liveFeedState() !== "reading") this.start();
   }
 
-  /** Called once, when the first good read has been shown and recorded. */
+  /** The start's first refresh is over: a plan it chose is read now, not at the next tick. */
+  firstRefreshDone(): void {
+    this.ensureReading();
+    if (!this.answered) this.answeredFor = null;
+    this.planSettled = true;
+  }
+
+  /** Once the plan is settled one answer is enough: a later switch is the state's own news. */
+  private get answered(): boolean {
+    return this.answeredFor !== null && (this.planSettled || isReadFor(this.answeredFor, stageController.getState()));
+  }
+
+  /** The followed plan is unread since the start, and a read will say: "none" is not yet true. */
+  get liveUnknown(): boolean {
+    return !this.answered && stageController.liveFeedState() === "reading";
+  }
+
+  /** Called when the first good read is recorded, and again if the first refresh changes the plan. */
   onFirstAnswer(listener: () => void): void {
     this.firstAnswerListeners.push(listener);
   }
 
-  private noteAnswered(): void {
-    if (this.firstRead === "answered") return;
-    this.firstRead = "answered";
+  private noteAnswered(readFor: Parameters<typeof isReadFor>[1]): void {
+    if (this.answered || !isReadFor(readFor, stageController.getState())) return;
+    this.answeredFor = readFor;
     for (const listener of this.firstAnswerListeners) listener();
   }
 
@@ -282,10 +302,6 @@ class LivePoller {
       reading = await stageController.fetchLiveReading();
     } catch (err) {
       if (generation !== this.generation) return this.superseded();
-      if (this.firstRead === "waiting") {
-        this.firstRead = "failed";
-        console.warn("[live-poller] the first live read since the start failed; screens connected before it keep the reading they had until one succeeds");
-      }
       // Bad credentials are usually a CONFIGURATION fault: every retry fails the
       // same way and asking again every 4s writes one line per tick until the
       // log holds nothing else. So back off hard — but do NOT stop.
@@ -303,7 +319,8 @@ class LivePoller {
       // Saving credentials still restarts the poller, so the fast path is intact;
       // this is only the floor under it.
       const auth = err instanceof PcoAuthError;
-      const message = auth ? `${errorMessage(err)} — retrying every 5 minutes` : errorMessage(err);
+      const first = this.answered ? "" : "; nothing read since the start, so screens connected before this keep the live state they had until a read succeeds";
+      const message = `${errorMessage(err)}${auth ? " — retrying every 5 minutes" : ""}${first}`;
       const decision = this.errors.fail(message, Date.now());
       if (decision.line) console.error(decision.line);
       return auth ? "auth-failed" : "failed";
@@ -388,8 +405,8 @@ class LivePoller {
       // Start the baptism timer from the plan, when it has been told how.
       void this.fireAndLog("baptism-timer", baptismTimerService.onLiveTick(live, reading));
       // After the recorders, so an open recording is resumed before it is told.
-      if (!left && this.firstRead !== "answered") void Promise.all(recorded).then(() => this.noteAnswered());
-    } else this.noteAnswered();
+      if (!this.answered) void Promise.all(recorded).then(() => this.noteAnswered(reading));
+    } else this.noteAnswered(stageController.getState());
 
     // Auto mode: roll to the next event once the current one ended (+1h grace).
     if (left) return false;

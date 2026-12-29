@@ -32,7 +32,7 @@ const { splRecorder } = await import("./spl-recorder.js");
 const { stageController } = await import("./stage-controller.js");
 
 const LIVE = ["pco:live", "spl:history", "attendance:history", "service-timeline:history"];
-const poller = livePoller as unknown as { firstRead: string };
+const poller = livePoller as unknown as { answeredFor: unknown; planSettled: boolean };
 const ctl = stageController as unknown as { state: Record<string, unknown>; lastLive: unknown; liveStale: boolean };
 const server = new RemoteServer();
 before(() => server.start());
@@ -47,17 +47,27 @@ addBroadcastListener((channel) => void (LIVE.includes(channel) && bus.push(chann
 
 /** How Planning Center answers the read that is out. */
 let answer: { resolve(live: unknown): void; reject(err: Error): void };
+/** The plans read, in order. */
+const asked: string[] = [];
+const follow = (planId: string): void => {
+  ctl.state = { ...ctl.state, planId };
+  (stageController as unknown as { dropLiveOfLeftPlan(): void }).dropLiveOfLeftPlan();
+};
 
 beforeEach((context) => {
   const t = context as import("node:test").TestContext;
   livePoller.stop();
-  poller.firstRead = "waiting";
+  poller.answeredFor = null;
+  poller.planSettled = false;
   setPcoAccount(pcoHttp, "app", "secret");
   ctl.state = { ...ctl.state, planMode: "manual", serviceTypeId: "100", planId: "200" };
   ctl.lastLive = null;
   ctl.liveStale = false;
-  bus.length = heard.lines.length = 0;
-  t.mock.method(pcoLive, "getLive", () => new Promise((resolve, reject) => (answer = { resolve, reject })));
+  bus.length = heard.lines.length = asked.length = 0;
+  t.mock.method(pcoLive, "getLive", (_type: string, planId: string) => {
+    asked.push(planId);
+    return new Promise((resolve, reject) => (answer = { resolve, reject }));
+  });
 });
 
 interface Client {
@@ -106,7 +116,7 @@ test("nothing is said of a live service until the first answer, which every clie
   for (const channel of LIVE.slice(1)) assert.deepEqual(told[channel], [null], channel);
   assert.deepEqual(Object.keys(byChannel((await poll("p-1", `&since=${first.seq}`)).frames)).sort(), [...LIVE].sort());
   assert.deepEqual(bus, ["pco:live"], "a screen's catching up was broadcast as a change");
-  assert.deepEqual(heard.text("warn").filter((l) => l.startsWith("[live-poller]")), []);
+  assert.deepEqual(heard.text("error").filter((l) => l.startsWith("[live-poller]")), []);
   s.close();
 });
 
@@ -144,7 +154,7 @@ test("a first read that fails ends the hold, said once: who was connected keeps 
   livePoller.start();
   const early = await stream();
   answer.reject(new Error("Planning Center did not answer"));
-  const failed = (): string[] => heard.text("warn").filter((l) => /^\[live-poller\] the first live read since the start failed/.test(l));
+  const failed = (): string[] => heard.text("error").filter((l) => /^\[live-poller\] fetch error: Planning Center did not answer; nothing read since the start, so screens/.test(l));
   await until(() => failed().length === 1, "the failure was not said");
   assert.deepEqual(early.got(), {}, "a failed read was told as no service");
   const later = await stream();
@@ -157,4 +167,57 @@ test("a first read that fails ends the hold, said once: who was connected keeps 
   await until(() => LIVE.every((channel) => channel in early.got()), "the first good answer never reached the screen");
   assert.equal(failed().length, 1);
   for (const s of [early, later]) s.close();
+});
+
+test("another plan chosen by the first refresh is unknown until it is read, at once, and then told", async () => {
+  livePoller.start();
+  answer.resolve(makeLive());
+  await until(() => poller.answeredFor !== null, "the restored plan was never answered for");
+
+  follow("210");
+  const s = await stream();
+  assert.deepEqual(s.got(), {}, "a screen was told the plan just chosen has no service before it was read");
+  livePoller.firstRefreshDone();
+  assert.deepEqual(asked, ["200", "210"], "the plan chosen waits for the idle cadence");
+  answer.resolve(makeLive());
+  // The same reading as the plan left had, so the poller has no change to broadcast.
+  await until(() => LIVE.every((channel) => channel in s.got()), "the plan chosen was never told");
+
+  // A switch after the start is told as it always was.
+  follow("220");
+  const later = await stream();
+  assert.deepEqual(later.got(), NONE);
+  for (const c of [s, later]) c.close();
+});
+
+test("the end of the first refresh and the boot's credential check keep a read that is out, and one that failed is asked again", async () => {
+  livePoller.start();
+  livePoller.ensureReading();
+  livePoller.firstRefreshDone();
+  assert.deepEqual(asked, ["200"], "the first read was dropped for a second");
+
+  answer.reject(new Error("Planning Center did not answer"));
+  await until(() => ctl.liveStale, "the failure never landed");
+  livePoller.ensureReading();
+  assert.deepEqual(asked, ["200", "200"]);
+});
+
+test("a recording is told once it is resumed, not as none while its recorder reads the disk", async (t) => {
+  let resumed = (): void => {};
+  let current: unknown = null;
+  t.mock.method(splRecorder, "getCurrent", () => current);
+  t.mock.method(splRecorder, "onLiveTick", () => new Promise<void>((resolve) => (resumed = resolve)));
+  livePoller.start();
+  const s = await stream();
+  answer.resolve(makeLive());
+  await until(() => stageController.getLastLive() !== null, "the reading never landed");
+  const meanwhile = await stream();
+  assert.equal("spl:history" in meanwhile.got(), false, "told there is no recording while one was being resumed");
+  current = { serviceKey: "k", endedAt: null };
+  resumed();
+  await until(() => "spl:history" in s.got() && "spl:history" in meanwhile.got(), "the recording was never told");
+  for (const c of [s, meanwhile]) {
+    assert.deepEqual(c.got()["spl:history"], [current]);
+    c.close();
+  }
 });

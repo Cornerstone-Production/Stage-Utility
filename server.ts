@@ -208,10 +208,8 @@ exitOnSignals(async () => {
 const shown = await stageController.restoreRoster();
 if (shown) {
   await remoteServer.start();
-  // The live state is read at once too: the plan followed is the one it was read for
-  // before the restart, and a refresh that changes it does so under a running poller,
-  // as every later one does.
-  livePoller.start();
+  // The live state too: it was read for this plan before the restart.
+  if (!leaving) livePoller.start();
 }
 if (stageController.getState().pcoConfigured) await stageController.firstRefresh();
 // A stop that arrived meanwhile is under way: nothing it stopped is started again.
@@ -220,8 +218,8 @@ await remoteServer.start();
 await deviceManager.start();
 
 // Start the PCO Services Live poller (dashboard countdown). Self-idles when no
-// plan is selected / PCO isn't configured. Once: a second start drops a read that is out.
-if (!shown) livePoller.start();
+// plan is selected / PCO isn't configured. If already started, reads a plan the refresh chose.
+livePoller.firstRefreshDone();
 
 // Push ServiceCue out to the public page, if the operator switched that on. This waits
 // for the settings and the token, which are files, and for no request: a page that is
