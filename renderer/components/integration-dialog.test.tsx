@@ -127,6 +127,30 @@ describe("every dialog", () => {
   });
 });
 
+describe("the dialog header", () => {
+  // jsdom loads no stylesheet and measures nothing, so this holds the classes that make the
+  // phone layout, not the layout: a long connection message squeezed the description to a word a
+  // line at 390px when the badge and switch shared its row. Driven in a browser at 390 and 1280 wide.
+  const cls = (el: Element | null | undefined) => (el?.getAttribute("class") ?? "").split(/\s+/);
+
+  test("below sm it is title, then badge and switch, then the description; from sm up one row", async (t) => {
+    const content = await open(t, "obs");
+    const title = content.querySelector("h2")!;
+    const description = document.getElementById(content.getAttribute("aria-describedby") ?? "");
+    const wrapper = title.parentElement;
+    const header = wrapper?.parentElement;
+    const badgeRow = content.querySelector('[aria-label="Enable OBS Studio"]')?.parentElement;
+    assert.ok(header && wrapper && description && badgeRow, "the header's parts were not found");
+    assert.deepEqual([cls(header).includes("flex-col"), cls(header).includes("sm:flex-row")], [true, true], "a column on a phone, a row from sm");
+    assert.equal(cls(wrapper).includes("max-sm:contents"), true, "title and description are the header's own children on a phone, so the badge row can sit between them");
+    assert.equal(cls(title).includes("max-sm:pr-6"), true, "the title keeps clear of the corner X");
+    assert.equal(cls(badgeRow).includes("max-sm:order-1"), true, "the badge row comes after the title");
+    assert.equal(cls(description).includes("max-sm:order-2"), true, "the description comes last");
+    assert.deepEqual([cls(badgeRow).includes("sm:ml-auto"), cls(badgeRow).includes("sm:mr-6")], [true, true], "from sm the badge row is at the right, clear of the X");
+    assert.equal(cls(badgeRow).includes("mr-6"), false, "no right margin below sm: the row is under the X, not beside it");
+  });
+});
+
 describe("the dialog footer", () => {
   // The video card's bespoke panel replaces the form with "Open Video
   // feeds". An <a href> IS the navigation mechanism, so asserting the real,
