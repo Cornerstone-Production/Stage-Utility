@@ -197,7 +197,8 @@ An active service type Planning Center no longer lists (deleted or hidden there)
 saved. **Active Service Types** lists it, on, by its id and "(not in Planning Center)";
 turning it off removes it, and if it was the only one on, every type is active again. The
 Manual picker marks a chosen type the same way. Neither says so until Planning Center has
-answered with its list.
+answered with its list. A chosen type that is only switched off under **Active Service
+Types** stays in the picker by its name and "(inactive)", until another is picked.
 
 The **Pre-service countdown** option picks what the countdown counts to: *Plan
 start* (matches PCO's green timer, service time minus pre-service items above a

@@ -7,6 +7,9 @@ import type { MultiSelectOption } from "../../components/ui";
 /** Appended to a stored choice Planning Center no longer offers. */
 export const NOT_OFFERED = "(not in Planning Center)";
 
+/** Appended to a saved service type that is not among the Plan page's active ones. */
+export const INACTIVE = "(inactive)";
+
 /**
  * What PCO offers, plus any stored choice it no longer does, marked.
  *
@@ -41,4 +44,14 @@ export function goneTypes(saved: readonly string[], listed: readonly { id: strin
   return [...new Set(saved)]
     .filter((id) => !listed.some((t) => t.id === id))
     .map((id) => ({ id, name: `${id} ${NOT_OFFERED}` }));
+}
+
+/**
+ * The saved service types Planning Center lists and the Plan page has switched off, each by
+ * its name and marked. An empty `allowed` is every type active. A picker narrowed to the
+ * active types adds these, so a saved one is not drawn as missing.
+ */
+export function inactiveTypes(saved: readonly string[], listed: readonly { id: string; name: string }[], allowed: readonly string[]): { id: string; name: string }[] {
+  if (allowed.length === 0) return [];
+  return listed.filter((t) => saved.includes(t.id) && !allowed.includes(t.id)).map((t) => ({ id: t.id, name: `${t.name} ${INACTIVE}` }));
 }

@@ -21,7 +21,7 @@ import type { SectionProps } from "../types";
 import { ChecklistSources } from "./checklist-sources";
 import { ExportPlanDialog } from "./export-plan-dialog";
 import { useSentValue } from "../../lib/use-sent-pair";
-import { goneTypes } from "./pco-options";
+import { goneTypes, inactiveTypes } from "./pco-options";
 import { nextAllowedTypes } from "./plan-allowed-types";
 import { listLoadState } from "../../components/integration-row-list";
 
@@ -47,7 +47,9 @@ export function PlanSection({
   // Only an answer can say a saved type is gone from Planning Center.
   const listedTypes = serviceTypesRead?.hasRows ? serviceTypes : null;
   const goneAllowed = goneTypes(allowed, listedTypes);
-  const goneChosen = goneTypes(stageState.serviceTypeId ? [stageState.serviceTypeId] : [], listedTypes);
+  const chosen = stageState.serviceTypeId ? [stageState.serviceTypeId] : [];
+  // The chosen type, when it is not one the picker offers: switched off below, or gone.
+  const chosenUnoffered = [...inactiveTypes(chosen, serviceTypes, allowed), ...goneTypes(chosen, listedTypes)];
   const plansUnread = plansRead && listLoadState({ ...plansRead, noun: "the plans" });
 
   // Toggle which service types are "active" — the ones auto plan mode follows and
@@ -108,7 +110,7 @@ export function PlanSection({
                     />
                   </SelectTrigger>
                   <SelectContent>
-                    {[...visibleServiceTypes, ...goneChosen].map((st) => (
+                    {[...visibleServiceTypes, ...chosenUnoffered].map((st) => (
                       <SelectItem key={st.id} value={st.id}>
                         {st.name}
                       </SelectItem>
