@@ -237,7 +237,8 @@ export function PlotTabs({
                     {drafted?.has(p.id) && <DraftDot />}
                   </TabButton>
                 )}
-                {isSelected && renaming !== p.id && (
+                {/* Stays mounted while the tab is renamed: Enter or Escape hands focus back to this very trigger, and a new one would have a new id. */}
+                {isSelected && (
                   <DropdownMenu.Root>
                     <DropdownMenu.Trigger asChild>
                       <button type="button" className={cn(iconButton, "size-6")} aria-label="Plot actions">
