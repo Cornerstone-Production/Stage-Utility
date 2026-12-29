@@ -290,7 +290,7 @@ export function ParamField({
   const offers = (v: string): boolean => options.some((o) => o.value === v);
   const staleNote = (text: string) => <span className="block pt-0.5 text-caption2 text-amber-11">{text}</span>;
   const staleValue =
-    spec.optionsFrom && options.length > 0 && String(value ?? "").trim() !== "" && !offers(String(value))
+    spec.optionsFrom && !source?.missingLabel && options.length > 0 && String(value ?? "").trim() !== "" && !offers(String(value))
       ? "No longer offered by the target list: saved as it is. The target may be off."
       : null;
   const shown = attempted ? (issue ?? null) : null;
@@ -366,6 +366,9 @@ export function ParamField({
             {options.map((o) => (
               <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
             ))}
+            {current && !offers(current) && source?.missingLabel && (
+              <SelectItem value={current}>{source.missingLabel(current)}</SelectItem>
+            )}
           </SelectContent>
         </Select>
         {fieldIssue ?? (staleValue ? staleNote(staleValue) : notice)}

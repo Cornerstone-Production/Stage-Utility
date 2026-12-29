@@ -29,6 +29,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useServiceTypes } from "../../app/queries";
 import { useStageState } from "../../main/use-stage-state";
 import { messagingConfigQuery } from "../../lib/messaging-config";
+import { goneTypes } from "./pco-options";
 
 /** One runtime option source's name — the closed set ParamDef declares. */
 export type OptionSourceKey = NonNullable<ParamDef["optionsFrom"]>;
@@ -58,6 +59,9 @@ export interface OptionSource {
   options: Option[];
   /** Shown under every field this source feeds. Absent when the list is whole. */
   notice?: string;
+  /** What a stored value the options lack reads as, from a source that can say why it is
+   *  missing. Without one the select says only "not found". */
+  missingLabel?: (value: string) => string;
 }
 
 /** Every source, answered. Exhaustive by type — see the header. */
@@ -147,6 +151,9 @@ export function buildOptionSources(a: OptionSourceAnswers): OptionSources {
         a.pcoConfigured === false
           ? "Planning Center is not set up, so there are no service types to offer."
           : undefined,
+      // The bare id until the list has been read: only an answer can say a type is gone.
+      missingLabel: (id) =>
+        goneTypes([id], a.pcoConfigured && Array.isArray(a.serviceTypes) ? a.serviceTypes : null)[0]?.name ?? id,
     },
     // The VALUE is the OUTPUT ID, not the name on the card: display-presence.ts
     // keys its connected set by output id and `display.connected` matches

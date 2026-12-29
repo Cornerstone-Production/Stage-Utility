@@ -1,10 +1,17 @@
-// The Plan page's two pickers, over the hook that reads them (useStageSettings).
+// The Plan page's two pickers and its Active Service Types card, over the hook that
+// reads them (useStageSettings).
 //
 // A list that could not be READ is not an empty one: "No types found" and "No plans
 // found" are said only after an answer that was empty. Before the first answer the
 // picker is a spinner, after a failure it says "Couldn't load …" with the reason and a
 // Retry that asks again, and a refresh that fails leaves the rows already drawn.
 // Planning Center switched off is not a failure: the pickers say what they always did.
+//
+// A saved service type Planning Center no longer lists had no row on the card, so it could
+// not be turned off, and with it the only one saved Auto followed nothing with every row
+// off and no reason on the page. "(not in Planning Center)" is a claim: only a list that
+// has been read makes it. The card itself was drawn only over a list, so a failed read took
+// it off the page, Export plan… with it, without a word.
 //
 // NOT unit-tested here, and driven in a browser instead: how the failure block sits
 // beside the label (jsdom loads no stylesheet).
@@ -67,6 +74,7 @@ const net = fakeNetwork({
   "GET /api/pco/checklist-sources": { categories: [], teams: [] },
   "GET /api/service-types": () => answer(types, TYPES, "types unreachable"),
   "GET /api/plans?serviceTypeId": () => answer(plans, PLANS, "plans unreachable"),
+  "POST /api/allowed-service-types": (req) => (state = { ...state, allowedServiceTypeIds: (req.body as { ids: string[] }).ids }),
 });
 
 /** What the network had seen when the test began: the base keeps every test's requests. */
@@ -90,9 +98,11 @@ async function mountPlan(over: Partial<StageState> = {}) {
   await mountInAct(render, React.createElement(PlanRoute));
 }
 
+/** Presses the first button of that name: a failed service type read is said at the picker and
+ *  on the card, each with a Retry. */
 async function click(name: string) {
   await act(async () => {
-    screen.getByRole("button", { name }).click();
+    screen.getAllByRole("button", { name })[0]!.click();
   });
 }
 
@@ -215,4 +225,93 @@ describe("the plan picker", () => {
     assert.match(text(), /No plans found/);
     assert.equal(reads("GET /api/plans?serviceTypeId"), 0);
   });
+});
+
+describe("the Active Service Types card", () => {
+  const GONE = "99 (not in Planning Center)";
+  /** The card's switches as the operator reads them, "label: on or off". */
+  const switches = () =>
+    screen.queryAllByRole("switch", { name: /^Activate / }).map((s) => `${s.getAttribute("aria-label")!.slice("Activate ".length)}: ${s.getAttribute("aria-checked") === "true" ? "on" : "off"}`);
+  /** Every list the card has saved in this test. */
+  const saves = () => net.sent("POST /api/allowed-service-types").slice(savedBefore).map((r) => (r.body as { ids: string[] }).ids);
+  let savedBefore = 0;
+  beforeEach(() => void (savedBefore = net.sent("POST /api/allowed-service-types").length));
+
+  async function toggle(name: string) {
+    await act(async () => screen.getByRole("switch", { name: `Activate ${name}` }).click());
+  }
+
+  test("a saved type Planning Center no longer lists is a row that is on, and turning it off saves the list without it", async () => {
+    await mountPlan({ planMode: "auto", allowedServiceTypeIds: ["st-1", "99"] });
+    await eventually(() => assert.deepEqual(switches(), ["Sunday: on", `${GONE}: on`]));
+    await toggle(GONE);
+    await eventually(() => assert.deepEqual(saves(), [["st-1"]]));
+    await eventually(() => assert.deepEqual(switches(), ["Sunday: on"]));
+  });
+
+  test("when it is the only one saved, it is the one row that is on, and turning it off makes every type active", async () => {
+    await mountPlan({ planMode: "auto", allowedServiceTypeIds: ["99"] });
+    await eventually(() => assert.deepEqual(switches(), [`${GONE}: on`]));
+    assert.match(text(), /Inactive service types.*2 hidden/);
+    await toggle(GONE);
+    await eventually(() => assert.deepEqual(saves(), [[]]));
+    await eventually(() => assert.deepEqual(switches(), ["Sunday: on", "Youth: on"]));
+  });
+
+  test("turning another type off keeps it", async () => {
+    await mountPlan({ planMode: "auto", allowedServiceTypeIds: ["st-1", "99"] });
+    await eventually(() => assert.equal(switches().length, 2));
+    await toggle("Sunday");
+    await eventually(() => assert.deepEqual(saves(), [["99"]]));
+  });
+
+  test("an answer that lists no types still shows the saved one", async () => {
+    types = "empty";
+    await mountPlan({ planMode: "auto", allowedServiceTypeIds: ["99"] });
+    await eventually(() => assert.deepEqual(switches(), [`${GONE}: on`]));
+  });
+
+  test("before the answer, after a failed one, and with Planning Center off, no saved type is called gone", async () => {
+    types = "held";
+    await mountPlan({ planMode: "auto", allowedServiceTypeIds: ["99"] });
+    await act(settle);
+    assert.doesNotMatch(text(), /not in Planning Center/, "called gone while the list was loading");
+
+    types = "fail";
+    await act(async () => void client().resetQueries({ queryKey: ["stage:listServiceTypes"] }));
+    await eventually(() => assert.match(text(), /Couldn.t load the service types/));
+    assert.doesNotMatch(text(), /not in Planning Center/, "called gone after a failed read");
+
+    types = "rows";
+    await click("Retry");
+    await eventually(() => assert.match(text(), /not in Planning Center/));
+    await act(async () => {
+      state = { ...state, pcoConfigured: false };
+      client().setQueryData(["stage:getState"], state);
+    });
+    await eventually(() => assert.doesNotMatch(text(), /not in Planning Center/, "called gone with Planning Center off"));
+  });
+
+  test("a failed read is said on the card, in place of Export; Retry brings both back", async () => {
+    types = "fail";
+    await mountPlan({ planMode: "auto" });
+    await eventually(() => assert.match(text(), /Active Service Types.*Couldn.t load the service types\.types unreachable/));
+    assert.equal(screen.queryAllByRole("button", { name: "Export plan…" }).length, 0, "Export was offered with no types to export");
+    types = "rows";
+    await click("Retry");
+    await eventually(() => assert.deepEqual(switches(), ["Sunday: on", "Youth: on"]));
+    assert.equal(screen.queryAllByRole("button", { name: "Export plan…" }).length, 1);
+  });
+
+  test("Planning Center not set up, draws no card", async () => {
+    await mountPlan({ planMode: "auto", pcoConfigured: false, allowedServiceTypeIds: ["99"] });
+    await act(settle);
+    assert.doesNotMatch(text(), /Active Service Types/);
+  });
+});
+
+test("the Manual picker marks a chosen type Planning Center no longer lists, once the list is read", async () => {
+  const shown = () => [...document.querySelectorAll("select")].flatMap((s) => [...s.selectedOptions].map((o) => o.textContent));
+  await mountPlan({ serviceTypeId: "99" });
+  await eventually(() => assert.equal(shown()[0], "99 (not in Planning Center)"));
 });
