@@ -9,6 +9,7 @@ import { logToServer } from "../../lib/client-log";
 import { useResyncOn } from "../../lib/use-resync-on";
 import { Button } from "./button";
 import { ErrorNote } from "./error-note";
+import { useReturnFocus } from "./return-focus";
 
 // ── Low-level Radix primitives (re-exported for advanced use) ─────────────────
 
@@ -40,34 +41,6 @@ export const DialogOverlay = React.forwardRef<
   />
 ));
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
-
-/**
- * Closing a dialog gives keyboard focus back to what had it when the dialog opened.
- *
- * Radix gives it to the dialog's own Trigger only, so one opened by plain state left
- * focus on the page body. Nothing to do when the opener has gone (a menu's item):
- * Radix's own answer stands. A caller that prevents the default keeps focus as it left it.
- */
-function useReturnFocus(callers?: (e: Event) => void) {
-  const opener = React.useRef<Element | null>(null);
-  return {
-    marker: <Opener openerRef={opener} />,
-    onCloseAutoFocus: (e: Event) => {
-      callers?.(e);
-      if (e.defaultPrevented || !(opener.current instanceof HTMLElement) || !opener.current.isConnected || opener.current === document.body) return;
-      e.preventDefault();
-      opener.current.focus();
-    },
-  };
-}
-
-/** Drawn inside the dialog, so it first renders as the dialog opens: before a field's
- *  `autoFocus` takes focus, which Radix's onOpenAutoFocus is too late for. */
-function Opener({ openerRef }: { openerRef: React.RefObject<Element | null> }) {
-  const [opener] = React.useState(() => document.activeElement);
-  React.useLayoutEffect(() => { openerRef.current = opener; }, [openerRef, opener]);
-  return null;
-}
 
 export const DialogContent = React.forwardRef<
   React.ComponentRef<typeof DialogPrimitive.Content>,
