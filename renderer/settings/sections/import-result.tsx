@@ -151,6 +151,23 @@ export function ImportResult({ report, nameOfType, onClose }: {
         </h3>
       </header>
       <div className="flex flex-col gap-3 px-4 py-3">
+        {/* What is left to do first, then what landed. */}
+        {report.images.failed.length > 0 && (
+          <Group title="Images that could not be written">
+            {report.images.failed.map((f) => <Row key={f} label={f} warn />)}
+          </Group>
+        )}
+
+        {report.skipped.length > 0 && (
+          <Group title="Skipped">
+            {report.skipped.map((k, i) => <Row key={i} label={k} warn />)}
+          </Group>
+        )}
+
+        {report.rebind.length > 0 && (
+          <RebindList list={report.rebind} onOpen={(u) => router.navigate({ to: `/screens/${u.viewId}/edit` as never })} />
+        )}
+
         {report.plan && (
           <Group title="Service type">
             <Row
@@ -205,22 +222,6 @@ export function ImportResult({ report, nameOfType, onClose }: {
               <Row key={t.id} label={`${t.kind.toUpperCase()} target "${t.name}"`} sub="already here — yours was kept, untouched" />
             ))}
           </Group>
-        )}
-
-        {report.images.failed.length > 0 && (
-          <Group title="Images that could not be written">
-            {report.images.failed.map((f) => <Row key={f} label={f} warn />)}
-          </Group>
-        )}
-
-        {report.skipped.length > 0 && (
-          <Group title="Skipped">
-            {report.skipped.map((k, i) => <Row key={i} label={k} warn />)}
-          </Group>
-        )}
-
-        {report.rebind.length > 0 && (
-          <RebindList list={report.rebind} onOpen={(u) => router.navigate({ to: `/screens/${u.viewId}/edit` as never })} />
         )}
       </div>
       {seconds !== null && (

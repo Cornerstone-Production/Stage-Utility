@@ -483,6 +483,7 @@ describe("a needs row never leads with an id", () => {
     const m = mount(plainFile());
     await importIt(m);
     const rows = [...document.querySelectorAll("section .text-footnote")].map((e) => e.textContent);
+    assert.equal(rows[0], "Video, in Mic Board", "what is left to do comes before what was added");
     assert.ok(rows.includes("Video, in Mic Board"), rows.join(" | "));
     assert.ok(rows.includes("Embedded screen, in Mic Board"), rows.join(" | "));
     assert.ok(rows.includes("SPL meter, in Wall"), rows.join(" | "));
