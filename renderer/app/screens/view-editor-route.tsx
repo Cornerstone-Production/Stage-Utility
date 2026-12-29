@@ -85,6 +85,7 @@ export function ViewEditorRoute() {
           startEditing
           stageState={s.stageState}
           layoutTemplates={s.layoutTemplates}
+          layoutTemplatesRead={s.layoutTemplatesRead}
           canDelete={views.length > 1}
           handlers={s.handlers}
         />

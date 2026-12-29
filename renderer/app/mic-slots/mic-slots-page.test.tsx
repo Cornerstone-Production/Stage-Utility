@@ -23,7 +23,7 @@ import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply, type FakeRequest } from "../../../main/services/fixtures/fake-network.js";
-import { installRenderDom, isPlumbing, mountInAct, settle as sharedSettle, resetClientCaches } from "../../test-dom.js";
+import { eventually, installRenderDom, isPlumbing, mountInAct, settle as sharedSettle, resetClientCaches } from "../../test-dom.js";
 import { idleReads } from "../../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
@@ -111,6 +111,8 @@ let goneBoards = new Set<string>();
 /** Each board's saved revision, "board|default" or "board|plan"; a save carrying an older one is a 409. */
 let revs: Record<string, number> = {};
 const revOf = (boardId: string, side: "default" | "plan") => `r${revs[`${boardId}|${side}`] ?? 0}`;
+/** Set: GET /api/integrations/wireless/channels fails. */
+let failChannels = false;
 /** What GET /api/integrations/wireless/statuses answers. */
 let wirelessStatuses: unknown[] = [];
 /** What GET /api/integrations/wireless/chargers answers. */
@@ -230,7 +232,7 @@ const routes: Record<string, (req: FakeRequest) => unknown> = {
     presets = presets.map((x) => (x.id === id ? { ...x, ...(req.body as Partial<SlotPreset>) } : x));
     return presets;
   },
-  "GET /api/integrations/wireless/channels": () => idle["GET /api/integrations/wireless/channels"],
+  "GET /api/integrations/wireless/channels": () => (failChannels ? reply(503, { error: "restarting" }) : idle["GET /api/integrations/wireless/channels"]),
   "GET /api/integrations/wireless/statuses": () => wirelessStatuses,
   "GET /api/integrations/wireless/chargers": () => chargerBays,
   "POST /api/views/resolve-slots": (req) =>
@@ -328,6 +330,7 @@ beforeEach(async () => {
   nextReorder = [];
   holdPresetsRead = null;
   failPresetsRead = null;
+  failChannels = false;
   wirelessStatuses = [];
   chargerBays = [];
   withWidgets = false;
@@ -974,6 +977,20 @@ describe("prep from Planning Center", () => {
       await new Promise((r) => setTimeout(r, 320));
     });
     assert.equal(prep(), "Not a vocal position | Brings their own");
+  });
+
+  test("wireless channels that could not be read are said, and a bound mic is not called not found", async () => {
+    failChannels = true;
+    layouts["b-left"] = [{ ...board("a")[0]!, deviceBinding: { providerId: "wireless", channelId: "rx:3" } } as Slot];
+    await mount();
+    await click(card("a"));
+    await settle();
+    const text = () => document.querySelector("[data-mic-inspector]")?.textContent ?? "";
+    await eventually(() => assert.ok(text().includes("Couldn’t load the wireless channels."), "the inspector does not say it"));
+    assert.equal(/not found/.test(text()), false);
+    failChannels = false;
+    await click(within(document.querySelector("[data-mic-inspector]") as HTMLElement).getByRole("button", { name: "Retry" }));
+    await eventually(() => assert.equal(text().includes("Couldn’t load the wireless channels."), false));
   });
 
   test("no tag reads 'no tag', a bound IEM pack is house buds, and neither is no pack", async () => {

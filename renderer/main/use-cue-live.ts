@@ -6,9 +6,11 @@
 // Not useStatusChannel: that hook expects every push to be a whole new value,
 // and this channel pushes one pair at a time.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { invoke, onNotification } from "../lib/api";
+import { logReadFailure } from "../lib/client-log";
+import { readInTurn, useStreamReturn } from "../lib/use-stream-return";
 import type { CueManifest, ManifestButton, ManifestSwitch } from "@main/services/cue-manifest";
 import type { CuesEvent } from "@main/services/cue-live";
 import type { CueStateName } from "@main/services/cue-states";
@@ -78,9 +80,14 @@ function fromManifest(manifest: CueManifest): CuesLive {
 export function useCueLiveStatus(enabled: boolean): { value: CuesLive | null; known: boolean } {
   const [live, setLive] = useState<CuesLive | null>(null);
   const [known, setKnown] = useState(false);
+  // Whether the last read failed, and how to read again: for the stream's return.
+  const failed = useRef(false);
+  const readAgain = useRef<() => void>(() => {});
+  useStreamReturn(enabled, failed, () => readAgain.current());
 
   useEffect(() => {
     if (!enabled) return;
+    failed.current = false;
     let alive = true;
     // The latest read sent; an earlier one answering after it carries the
     // manifest that one replaced, and is dropped.
@@ -89,29 +96,40 @@ export function useCueLiveStatus(enabled: boolean): { value: CuesLive | null; kn
     // than whatever that read answers with, so they are folded onto its
     // snapshot when it lands.
     let heard: CuesEvent[] | null = null;
-    const read = () => {
+    const read = (send: () => Promise<CueManifest> = () => invoke<CueManifest>("cues:manifest")) => {
       const mine = ++latest;
       heard ??= [];
-      return invoke<CueManifest>("cues:manifest")
+      return send()
         .then((m) => {
           if (!alive || mine !== latest) return;
           const during = heard ?? [];
           heard = null;
+          failed.current = false;
           setKnown(true);
           if (!m) return;
           setLive(() => during.reduce((live, e) => applyCueEvent(live, e), fromManifest(m)));
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           /* Not swallowed: `known` goes true with no manifest, so every cue
              button on the page renders "Unbound" and fires nothing, which is
              the failure, said on the screen the operator is looking at. The
-             next manifest event or a remount re-reads. */
+             next manifest event, the stream's return or a remount re-reads.
+             Over a manifest already drawn the buttons keep what they had, so
+             that failure is said on /log. */
           if (!alive || mine !== latest) return;
           heard = null;
+          failed.current = true;
+          logReadFailure("cues", "the Buttons and their states", err);
           setKnown(true);
         });
     };
     void read();
+    // Whatever was heard before the drop is older than this answer, and laying it
+    // over the answer would undo a change made while the stream was down.
+    readAgain.current = () => {
+      heard = [];
+      void read(() => readInTurn("cues:manifest", () => invoke<CueManifest>("cues:manifest")));
+    };
     const off = onNotification("cues:all", (payload) => {
       const e = payload as CuesEvent;
       if (e.type !== "manifest") heard?.push(e);

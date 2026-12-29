@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
-import { getStreamStatus, onNotification, onStreamStatusChange } from "../lib/api";
+import { onNotification } from "../lib/api";
 import { logReadFailure } from "../lib/client-log";
-import { withJitter } from "../lib/retry-delay";
 import { useLatestRef } from "../lib/use-latest-ref";
 import { useResyncOn } from "../lib/use-resync-on";
+import { useStreamReturn } from "../lib/use-stream-return";
 
 /**
  * Hydrate a change-driven status channel and keep it live, without the older
@@ -68,8 +68,8 @@ import { useResyncOn } from "../lib/use-resync-on";
  *   input, not a `void rev` inside `read`: the React Compiler drops that and
  *   hoists `read`, so nothing would ever re-run this.
  * @param options.rereadOnReconnect  open a fresh window, re-subscribe and re-read, when the
- *   stream returns after a drop or after a failed read, a jittered moment later (at most
- *   RECONNECT_REREAD_MS). For a channel the server's connect-time snapshot does not carry, whose
+ *   stream returns after a drop or after a failed read, a jittered moment later
+ *   (useStreamReturn). For a channel the server's connect-time snapshot does not carry, whose
  *   pushes sent while the stream was down are otherwise lost. The value on screen stays.
  * @param options.onReadFailure  told why a hydrate failed, INSTEAD of the generic
  *   [status-channel] /log line: for a caller that says it in its own words
@@ -116,10 +116,6 @@ function revOf(frame: unknown): number | null {
   const rev = (frame as { rev?: unknown } | null)?.rev;
   return typeof rev === "number" ? rev : null;
 }
-
-/** How long after the stream returns a window reads again, at most; a wall of displays that
- *  lost it together reads over the half of this before. */
-const RECONNECT_REREAD_MS = 2000;
 
 export interface StatusChannelResult<T> {
   value: T | null;
@@ -192,29 +188,9 @@ export function useStatusChannel<T extends object>(
   });
 
   // A channel whose current value the server does not send on connect (patch:updated) misses
-  // whatever was saved while the stream was down, so when the stream comes back from a drop, or
-  // after a read that failed, the window opens afresh and reads again. Once per return: the one
-  // timer is not a poll. What is on screen stays, as for any window.
-  useEffect(() => {
-    if (!enabled || !rereadOnReconnect) return;
-    // Whether the stream has been up before: its first connect is not a return.
-    let wasUp = getStreamStatus().up || getStreamStatus().downSince !== null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const off = onStreamStatusChange(() => {
-      if (!getStreamStatus().up) return;
-      const returned = wasUp;
-      wasUp = true;
-      if (timer || !(returned || failedNow.current)) return;
-      timer = setTimeout(() => {
-        timer = null;
-        setAttempt((n) => n + 1);
-      }, withJitter(RECONNECT_REREAD_MS));
-    });
-    return () => {
-      off();
-      if (timer) clearTimeout(timer);
-    };
-  }, [enabled, rereadOnReconnect, failedNow]);
+  // whatever was saved while the stream was down, so the window opens afresh and reads again when
+  // it returns. What is on screen stays, as for any window.
+  useStreamReturn(enabled && rereadOnReconnect, failedNow, () => setAttempt((n) => n + 1));
 
   useEffect(() => {
     if (!enabled) return;

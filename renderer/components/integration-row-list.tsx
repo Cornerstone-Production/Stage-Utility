@@ -15,11 +15,16 @@ import { errorMessage } from "@main/services/errors";
 import { Button, Separator } from "./ui";
 import { logFailure } from "../lib/report-failure";
 
+/** Did a list's read finish with an error and nothing to draw? */
+export function listFailed(o: { loading: boolean; error: unknown; hasRows: boolean }): boolean {
+  return !!o.error && !o.loading && !o.hasRows;
+}
+
 /** What a list draws instead of its rows while they cannot be drawn: a spinner while
  *  the read is in flight, the reason and a Retry when it failed, nothing otherwise.
  *  The error wins over the spinner only once the read has finished. */
 export function listLoadState(o: { loading: boolean; error: unknown; hasRows: boolean; onRetry: () => void; noun: string }): ReactNode {
-  if (o.error && !o.loading && !o.hasRows) {
+  if (listFailed(o)) {
     return (
       <div className="flex flex-col items-start gap-2 py-3">
         <span className="flex items-center gap-1.5 text-body text-red-10">
