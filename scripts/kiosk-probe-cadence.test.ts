@@ -50,7 +50,7 @@ function bootShell(installer: string, tool: "nc" | "socat"): Boot {
   const dir = scratchDir();
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin);
-  writeShim(bin, 
+  writeShim(bin,
     tool,
     [
       `cat >> "${dir}/probes"; echo >> "${dir}/probes"`,

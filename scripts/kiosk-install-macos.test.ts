@@ -873,7 +873,7 @@ describe("fetching, verifying and swapping the app", { skip: !has("zip") && "zip
     const tree = path.join(scratch, "prepared");
     fs.mkdirSync(path.join(tree, "StageUtilityOutput.app", "Contents", "MacOS"), { recursive: true });
     fs.writeFileSync(path.join(tree, "StageUtilityOutput.app", "Contents", "Info.plist"), "<plist><dict>\n<key>CFBundleIdentifier</key>\n<string>com.stageutility.output</string>\n</dict></plist>");
-    fs.writeFileSync(path.join(tree, "StageUtilityOutput.app", "Contents", "MacOS", "StageUtilityOutput"), "#!/bin/sh\n", { mode: 0o4755 });
+    writeShim(path.join(tree, "StageUtilityOutput.app", "Contents", "MacOS"), "StageUtilityOutput", "#!/bin/sh\n");
     fs.chmodSync(path.join(tree, "StageUtilityOutput.app", "Contents", "MacOS", "StageUtilityOutput"), 0o4755);
     publish(stageServer, "/kiosk", zipA);
     const r = await install(`detect_arch; fetch_helper; unpack_zip() { cp -Rp "${tree}/." "$2/"; }; stage_app; find "$STAGING" -perm -4000 | wc -l | tr -d ' '`);

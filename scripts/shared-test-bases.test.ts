@@ -6,9 +6,10 @@
 // wrong or missing route could not turn them red. Eighty-two wrote out a History record's
 // identity, many of them cast past the type that would have named a missing field. About
 // four hundred took the console over at the levels each had thought of, and a line at any
-// other was seen by nobody. Thirty moved Date.now by hand, and some never put it back. BASES below is one entry per base: what doing its job by hand
-// looks like, the module to use instead, and the files that still do. A file not on the
-// list fails, and so does a line no longer needed.
+// other was seen by nobody. Thirty moved Date.now by hand, and some never put it back.
+// BASES below is one entry per base: what doing its job by hand looks like, the module to
+// use instead, and the files that still do. A file not on the list fails, and so does a
+// line no longer needed.
 //
 // It reads the syntax tree, so a comment or a string naming the shape neither trips it
 // nor satisfies it. It follows a name declared as the global (`const g = globalThis as
@@ -349,7 +350,6 @@ const BASES: Base[] = [
       "main/services/video/audio-listen-integration.test.ts",
       "scripts/beta-release-wait-workflow.test.ts",
       "scripts/changed-files-test-helpers.ts",
-      "scripts/kiosk-install-macos.test.ts",
       "scripts/lint-shell.test.ts",
       "scripts/release-tag-commit-workflow.test.ts",
       "scripts/release-tag-test-helpers.ts",
