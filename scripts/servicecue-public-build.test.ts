@@ -21,9 +21,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { JSDOM } from "jsdom";
@@ -40,13 +39,13 @@ import {
   viewerBuildFromHtml,
   viewerBuildTag,
 } from "../main/types/servicecue-publish.js";
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { viewerBuild } from "../publish/servicecue/src/build.js";
 import { STATIC_HEADERS_FILE, staticHeaders } from "../publish/servicecue/src/headers.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-const OUT = fs.mkdtempSync(path.join(os.tmpdir(), "servicecue-build-"));
-after(() => fs.rmSync(OUT, { recursive: true, force: true }));
+const OUT = scratchDir();
 
 const built = await build({
   root: ROOT,

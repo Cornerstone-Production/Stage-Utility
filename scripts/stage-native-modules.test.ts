@@ -3,13 +3,13 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import * as http from "node:http";
-import * as os from "node:os";
 import * as path from "node:path";
 import { gzipSync } from "node:zlib";
 import { describe, test } from "node:test";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import { download, integrityProblem, nativePackages, specialEntries, unpackInto, unsafeEntries, type LockEntry } from "./stage-native-modules.ts";
 
 const lock = (JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8")) as { packages: Record<string, LockEntry> }).packages;
@@ -95,29 +95,20 @@ describe("unpacking a tarball from memory", () => {
     ]);
   });
 
-  test("a good tarball unpacks into its folder, package/ dropped", () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), "unpack-good-"));
-    try {
-      unpackInto(tgzWith("package/index.js", "module.exports = 1;\n"), path.join(dir, "pkg"));
-      assert.equal(readFileSync(path.join(dir, "pkg", "index.js"), "utf8"), "module.exports = 1;\n");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+  test("a good tarball unpacks into its folder, package/ dropped", (t) => {
+    const dir = scratchDir(t);
+    unpackInto(tgzWith("package/index.js", "module.exports = 1;\n"), path.join(dir, "pkg"));
+    assert.equal(readFileSync(path.join(dir, "pkg", "index.js"), "utf8"), "module.exports = 1;\n");
   });
 
-  test("an entry that is a link, a device or a fifo is refused, and nothing is written", () => {
+  test("an entry that is a link, a device or a fifo is refused, and nothing is written", (t) => {
     // Each name is safe on its own; a symlink to /etc followed by a file under it is what would escape.
     for (const [typeflag, linkname] of [["2", "/etc"], ["1", "package/index.js"], ["3", ""], ["6", ""]]) {
-      const dir = mkdtempSync(path.join(os.tmpdir(), "unpack-link-"));
-      try {
-        const target = path.join(dir, "pkg");
-        const tgz = tgzWith("package/lib", "", typeflag, linkname);
-        assert.deepEqual(specialEntries(tgz), [`package/lib (type ${typeflag})`]);
-        assert.throws(() => unpackInto(tgz, target), /not files or folders: package\/lib/);
-        assert.equal(existsSync(target), false, `type ${typeflag}: something was unpacked before the refusal`);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+      const target = path.join(scratchDir(t), "pkg");
+      const tgz = tgzWith("package/lib", "", typeflag, linkname);
+      assert.deepEqual(specialEntries(tgz), [`package/lib (type ${typeflag})`]);
+      assert.throws(() => unpackInto(tgz, target), /not files or folders: package\/lib/);
+      assert.equal(existsSync(target), false, `type ${typeflag}: something was unpacked before the refusal`);
     }
   });
 
@@ -143,15 +134,11 @@ describe("unpacking a tarball from memory", () => {
     }
   });
 
-  test("a tarball with an entry outside its folder is refused, and nothing is written", () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), "unpack-evil-"));
-    try {
-      const target = path.join(dir, "a", "b", "pkg");
-      assert.throws(() => unpackInto(tgzWith("package/../../evil.txt", "owned\n"), target), /outside its folder/);
-      assert.equal(existsSync(path.join(dir, "a", "evil.txt")), false, "the entry escaped");
-      assert.equal(existsSync(target), false, "something was unpacked before the refusal");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+  test("a tarball with an entry outside its folder is refused, and nothing is written", (t) => {
+    const dir = scratchDir(t);
+    const target = path.join(dir, "a", "b", "pkg");
+    assert.throws(() => unpackInto(tgzWith("package/../../evil.txt", "owned\n"), target), /outside its folder/);
+    assert.equal(existsSync(path.join(dir, "a", "evil.txt")), false, "the entry escaped");
+    assert.equal(existsSync(target), false, "something was unpacked before the refusal");
   });
 });
