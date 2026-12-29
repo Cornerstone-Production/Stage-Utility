@@ -18,7 +18,7 @@
 import { strict as assert } from "node:assert";
 import { afterEach, test, type TestContext } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { within } from "../fixtures/within.js";
 import { FakeSupervisor } from "../fixtures/fake-supervisor.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
@@ -144,7 +144,7 @@ test("a status change starts the process facts afresh, keeps B-frames marks, and
   const { relay, control } = controlledRelay();
   const supervisor = new FakeSupervisor();
   attach(relay, supervisor);
-  const lines = captureConsole(t, "log", "warn");
+  const said = recordConsole(t);
 
   // Fill every fact of the first process.
   assert.equal(await videoService.reconcileRelay(), true); // given every feed, and has answered
@@ -154,7 +154,7 @@ test("a status change starts the process facts afresh, keeps B-frames marks, and
   assert.equal("refuse" in videoService.relayTarget(dial, "whep"), false, "sanity: the first process was given the feed");
   closeForBFrames(supervisor, marked, "aa000001");
   await backgroundIdle();
-  assert.equal(bframesLines(lines, "Lifetime marked cam").length, 1, "sanity: the mark is bound and announced");
+  assert.equal(bframesLines(said.text("log", "warn"), "Lifetime marked cam").length, 1, "sanity: the mark is bound and announced");
   videoService.markRequested(dial);
   t.mock.timers.tick(PULL_START_TIMEOUT_MS);
   await pollOnce();
@@ -174,14 +174,14 @@ test("a status change starts the process facts afresh, keeps B-frames marks, and
   assert.equal(await askedInACheck("Lifetime dial cam"), true, "a request made to the old process kept the camera check off the feed");
   control.reconcileFails = true;
   assert.equal(await videoService.reconcileRelay(), false);
-  assert.equal(lines.filter((l) => RECONCILE_FAILED.test(l)).length, 0, "the new process was taken as having answered, so its first boot-time reconcile failure was logged");
+  assert.equal(said.text("log", "warn").filter((l) => RECONCILE_FAILED.test(l)).length, 0, "the new process was taken as having answered, so its first boot-time reconcile failure was logged");
   control.reconcileFails = false;
 
   control.paths = [notReady(dial), ready(marked, "T1")];
   await pollOnce();
   assert.equal((await statusOf(dial))?.state, "standby", "a request made to the old process counted against the new one");
   assert.equal((await statusOf(marked))?.state, "delayed", "a bound B-frames mark is kept through a respawn");
-  assert.equal(bframesLines(lines, "Lifetime marked cam").length, 1, "the kept mark is not announced again");
+  assert.equal(bframesLines(said.text("log", "warn"), "Lifetime marked cam").length, 1, "the kept mark is not announced again");
 
   // Into running, the last paths are kept: a B-frames close binds at once.
   control.paths = [ready(kept, "T2"), ready(dropped, "T3")];
@@ -190,14 +190,14 @@ test("a status change starts the process facts afresh, keeps B-frames marks, and
   await backgroundIdle();
   closeForBFrames(supervisor, kept, "aa000002");
   await backgroundIdle();
-  assert.equal(bframesLines(lines, "Lifetime kept cam").length, 1, "a respawn into running dropped the last paths");
+  assert.equal(bframesLines(said.text("log", "warn"), "Lifetime kept cam").length, 1, "a respawn into running dropped the last paths");
 
   // Into anything else, they are dropped: the same close waits for a ready poll.
   respawn(supervisor, "starting");
   await backgroundIdle();
   closeForBFrames(supervisor, dropped, "aa000003");
   await backgroundIdle();
-  assert.equal(bframesLines(lines, "Lifetime dropped cam").length, 0, "a status that is not running kept the last paths");
+  assert.equal(bframesLines(said.text("log", "warn"), "Lifetime dropped cam").length, 0, "a status that is not running kept the last paths");
 });
 
 test("a detach starts both the process facts and the attachment's facts afresh", async (t) => {
@@ -208,7 +208,7 @@ test("a detach starts both the process facts and the attachment's facts afresh",
   const first = controlledRelay();
   const supervisor1 = new FakeSupervisor();
   attach(first.relay, supervisor1);
-  const lines = captureConsole(t, "log", "warn");
+  const said = recordConsole(t);
 
   // Fill every fact of the first attachment, and of its process.
   assert.equal(await videoService.reconcileRelay(), true);
@@ -218,15 +218,15 @@ test("a detach starts both the process facts and the attachment's facts afresh",
   closeForBFrames(supervisor1, marked, "bb000001");
   closeForBFrames(supervisor1, pending, "bb000002");
   await backgroundIdle();
-  assert.equal(bframesLines(lines, "Detach marked cam").length, 1, "sanity: one mark bound");
-  assert.equal(bframesLines(lines, "Detach pending cam").length, 0, "sanity: the other pending");
+  assert.equal(bframesLines(said.text("log", "warn"), "Detach marked cam").length, 1, "sanity: one mark bound");
+  assert.equal(bframesLines(said.text("log", "warn"), "Detach pending cam").length, 0, "sanity: the other pending");
   videoService.markRequested(dial);
   t.mock.timers.tick(PULL_START_TIMEOUT_MS);
   await pollOnce();
   assert.equal((await statusOf(dial))?.state, "offline", "sanity: the dial ran out");
   first.control.reconcileFails = true;
   assert.equal(await videoService.reconcileRelay(), false);
-  assert.equal(lines.filter((l) => RECONCILE_FAILED.test(l)).length, 1, "sanity: the first relay's reconcile outage is open");
+  assert.equal(said.text("log", "warn").filter((l) => RECONCILE_FAILED.test(l)).length, 1, "sanity: the first relay's reconcile outage is open");
   first.control.pollFails = true;
   await pollOnce();
   assert.equal((await videoService.state()).relay.state, "failing", "sanity: the first relay stopped answering");
@@ -248,20 +248,20 @@ test("a detach starts both the process facts and the attachment's facts afresh",
   assert.deepEqual(videoService.relayTarget(dial, "whep"), NOT_GIVEN, "the next relay was taken as given feeds only the old one had");
   assert.equal(await askedInACheck("Detach dial cam"), true, "a request made to the old relay kept the camera check off the feed");
   assert.equal(await videoService.reconcileRelay(), false);
-  assert.equal(lines.filter((l) => RECONCILE_FAILED.test(l)).length, 1, "the next relay was taken as having answered, so its boot-time reconcile failure was logged");
+  assert.equal(said.text("log", "warn").filter((l) => RECONCILE_FAILED.test(l)).length, 1, "the next relay was taken as having answered, so its boot-time reconcile failure was logged");
   t.mock.timers.tick(RELAY_BOOT_GRACE_MS);
   assert.equal(await videoService.reconcileRelay(), false);
-  assert.equal(lines.filter((l) => RECONCILE_FAILED.test(l)).length, 2, "the next relay's first reconcile failure was swallowed as a repeat of the old relay's");
+  assert.equal(said.text("log", "warn").filter((l) => RECONCILE_FAILED.test(l)).length, 2, "the next relay's first reconcile failure was swallowed as a repeat of the old relay's");
 
   second.control.paths = [notReady(dial), ready(marked, "T1"), ready(pending, "T2")];
   await pollOnce();
   assert.equal((await statusOf(dial))?.state, "standby", "a request made to the old relay counted against the next one");
   assert.equal((await statusOf(marked))?.state, "live", "a bound B-frames mark outlived its relay");
   assert.equal((await statusOf(pending))?.state, "live", "a pending B-frames mark bound to the next relay's session");
-  assert.equal(bframesLines(lines, "Detach pending cam").length, 0, "a pending mark from the old relay was announced");
+  assert.equal(bframesLines(said.text("log", "warn"), "Detach pending cam").length, 0, "a pending mark from the old relay was announced");
   closeForBFrames(supervisor2, marked, "bb000003");
   await backgroundIdle();
-  assert.equal(bframesLines(lines, "Detach marked cam").length, 2, "the next relay's B-frames close was taken as already announced");
+  assert.equal(bframesLines(said.text("log", "warn"), "Detach marked cam").length, 2, "the next relay's B-frames close was taken as already announced");
 
   // The last paths, on their own: a ready path, a detach, and a B-frames close
   // on the next relay before it is polled waits for a ready poll of its own.
@@ -272,7 +272,7 @@ test("a detach starts both the process facts and the attachment's facts afresh",
   attach(controlledRelay().relay, supervisor3);
   closeForBFrames(supervisor3, dial, "bb000004");
   await backgroundIdle();
-  assert.equal(bframesLines(lines, "Detach dial cam").length, 0, "the old relay's last paths outlived it, so a mark bound to a session never seen");
+  assert.equal(bframesLines(said.text("log", "warn"), "Detach dial cam").length, 0, "the old relay's last paths outlived it, so a mark bound to a session never seen");
 });
 
 test("a feed removed and added again under the same id carries nothing from its first life", async (t) => {
@@ -284,9 +284,9 @@ test("a feed removed and added again under the same id carries nothing from its 
   // No reconcile succeeds, so nothing polls between the remove and the re-add:
   // what the feed reads then is what the service kept, not a fresh answer.
   control.reconcileFails = true;
-  const lines = captureConsole(t, "log", "warn");
-  const liveLines = () => lines.filter((l) => l.startsWith(`[video] ${name} is live`));
-  const dialLines = () => lines.filter((l) => l.startsWith(`[video] ${name}: nothing from`));
+  const said = recordConsole(t);
+  const liveLines = () => said.text("log", "warn").filter((l) => l.startsWith(`[video] ${name} is live`));
+  const dialLines = () => said.text("log", "warn").filter((l) => l.startsWith(`[video] ${name}: nothing from`));
 
   // First life, the picture side: live, seen, a bound mark, a proxy outage.
   let id = await pullFeed(name);
@@ -309,7 +309,7 @@ test("a feed removed and added again under the same id carries nothing from its 
   assert.equal(liveLines().length, 2, "the re-added feed going live was taken as no change");
   closeForBFrames(supervisor, id, "cc000002");
   await backgroundIdle();
-  assert.equal(bframesLines(lines, name).length, 2, "the re-added feed's B-frames close was taken as already announced");
+  assert.equal(bframesLines(said.text("log", "warn"), name).length, 2, "the re-added feed's B-frames close was taken as already announced");
 
   // First life, the dial side: a request run out, a dial outage open, a mark pending.
   await videoService.removeFeed(id);
@@ -339,5 +339,5 @@ test("a feed removed and added again under the same id carries nothing from its 
   control.paths = [ready(id, "T9")];
   await pollOnce();
   assert.equal((await statusOf(id))?.state, "live", "the first life's pending B-frames mark bound to the re-added feed");
-  assert.equal(bframesLines(lines, name).length, 2, "the first life's pending mark was announced on the re-added feed");
+  assert.equal(bframesLines(said.text("log", "warn"), name).length, 2, "the first life's pending mark was announced on the re-added feed");
 });

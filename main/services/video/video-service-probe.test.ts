@@ -6,7 +6,7 @@
 import { strict as assert } from "node:assert";
 import { beforeEach, test, type TestContext } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { fakeRelay } from "../fixtures/fake-relay.js";
 import { within } from "../fixtures/within.js";
 import { FakeSupervisor } from "../fixtures/fake-supervisor.js";
@@ -124,7 +124,7 @@ const QUERY_SECRETS = ["token=tok-9f3a1c", "password=pw 4 spaces here", "key=k-7
 for (const secretParam of QUERY_SECRETS) {
   const secret = secretParam.slice(secretParam.indexOf("=") + 1);
   test(`a failing probe's log line hides ?${secretParam.split("=")[0]}= in the address`, async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
     const id = await addPull("Query cam", `rtsp://192.0.2.70:554/BOX?mode=live&${secretParam}&fps=30`);
     const r = rig();
@@ -132,7 +132,7 @@ for (const secretParam of QUERY_SECRETS) {
     try {
       await r.watch(true);
       await r.tick();
-      const line = lines.find((l) => l.includes("Query cam"));
+      const line = said.text("log", "warn", "error").find((l) => l.includes("Query cam"));
       assert.ok(line, "the failure was logged");
       assert.equal(line.includes(secret), false, `a credential reached the log: ${line}`);
       assert.match(line, /rtsp:\/\/192\.0\.2\.70:554\/BOX\?mode=live&\w+=<redacted>&fps=30/, "the readable parameters stay");
@@ -143,7 +143,7 @@ for (const secretParam of QUERY_SECRETS) {
   });
 
   test(`the relay's dial timeout hides ?${secretParam.split("=")[0]}= in the address`, async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
     const id = await addPull("Dial query cam", `rtsp://192.0.2.71:554/BOX?mode=live&${secretParam}&fps=30`);
     const r = rig();
@@ -154,7 +154,7 @@ for (const secretParam of QUERY_SECRETS) {
       videoService.markRequested(id);
       t.mock.timers.tick(PULL_START_TIMEOUT_MS + 1000);
       await poll();
-      const line = lines.find((l) => l.includes("Dial query cam"));
+      const line = said.text("log", "warn", "error").find((l) => l.includes("Dial query cam"));
       assert.ok(line, "the dial failure was logged");
       assert.equal(line.includes(secret), false, `a credential reached the log: ${line}`);
       assert.match(line, /nothing from rtsp:\/\/192\.0\.2\.71:554\/BOX\?mode=live&\w+=<redacted>&fps=30 within/);
@@ -169,7 +169,7 @@ for (const secretParam of QUERY_SECRETS) {
 const NO_ANSWER = "No answer from 192.0.2.59 for this path · check the address and path";
 
 test("a camera that does not answer is one warning for the whole outage, naming the address with no login, and no log line ever carries the password", async (t: TestContext) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const id = await addPull("Box cam", "rtsp://192.0.2.59:554/BOX");
   const r = rig();
@@ -179,10 +179,11 @@ test("a camera that does not answer is one warning for the whole outage, naming 
     for (let i = 0; i < 4; i++) await r.tick();
     assert.ok(r.asked.length >= 5, "five rounds ran");
     assert.deepEqual(
-      lines.filter((l) => l.includes("Box cam")),
+      said.text("log", "warn", "error").filter((l) => l.includes("Box cam")),
       [`[video] Box cam: ${NO_ANSWER} (rtsp://192.0.2.59:554/BOX)`],
     );
-    assert.equal(lines.some((l) => l.includes(PASSWORD)), false, "a password reached the log");
+    // The password is absent at every level, so every level is read.
+    assert.equal(said.text().some((l) => l.includes(PASSWORD)), false, "a password reached the log");
   } finally {
     r.restore();
     await videoService.removeFeed(id);
@@ -190,7 +191,7 @@ test("a camera that does not answer is one warning for the whole outage, naming 
 });
 
 test("an address typed with a login in it is logged without it", async (t: TestContext) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   // parseFeedInput refuses userinfo, so seed the store as a restored file might.
   const { videoFeedsStore } = await import("./feed-store.js");
@@ -202,8 +203,9 @@ test("an address typed with a login in it is logged without it", async (t: TestC
   r.answer = { state: "failed", reason: "192.0.2.60 is not reachable" };
   try {
     await r.watch(true);
-    assert.deepEqual(lines.filter((l) => l.includes("Legacy cam")), ["[video] Legacy cam: 192.0.2.60 is not reachable (rtsp://192.0.2.60:554/BOX)"]);
-    assert.equal(lines.some((l) => l.includes(PASSWORD)), false);
+    assert.deepEqual(said.text("log", "warn", "error").filter((l) => l.includes("Legacy cam")), ["[video] Legacy cam: 192.0.2.60 is not reachable (rtsp://192.0.2.60:554/BOX)"]);
+    // The password is absent at every level, so every level is read.
+    assert.equal(said.text().some((l) => l.includes(PASSWORD)), false);
   } finally {
     r.restore();
     await videoService.removeFeed("legacy-cam");
@@ -211,14 +213,14 @@ test("an address typed with a login in it is logged without it", async (t: TestC
 });
 
 test("a feed name carrying a newline cannot forge a log line from a probe failure", async (t: TestContext) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const id = await addPull("Evil\n[video] forged entry", "rtsp://192.0.2.61:554/BOX");
   const r = rig();
   r.answer = { state: "failed", reason: "192.0.2.61 is not reachable" };
   try {
     await r.watch(true);
-    const mine = lines.filter((l) => l.includes("192.0.2.61"));
+    const mine = said.text("log", "warn", "error").filter((l) => l.includes("192.0.2.61"));
     assert.equal(mine.length, 1);
     assert.equal(/[\r\n]/.test(mine[0]!), false, "the line holds a raw newline");
     assert.ok(mine[0]!.includes("\\n"), "the newline is escaped, so it stays visible");
@@ -229,7 +231,7 @@ test("a feed name carrying a newline cannot forge a log line from a probe failur
 });
 
 test("a probe failure then the relay's dial failing on the same feed is ONE line, not two", async (t: TestContext) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const id = await addPull("Both cam", "rtsp://192.0.2.62:554/BOX");
   const r = rig();
@@ -242,8 +244,8 @@ test("a probe failure then the relay's dial failing on the same feed is ONE line
     videoService.markRequested(id);
     t.mock.timers.tick(PULL_START_TIMEOUT_MS + 1000);
     await poll(); // the dial has now run out: reportDial() fails the same key
-    assert.equal(lines.filter((l) => l.includes("Both cam")).length, 1, `two lines for one outage: ${JSON.stringify(lines.filter((l) => l.includes("Both cam")))}`);
-    assert.match(lines.find((l) => l.includes("Both cam"))!, /No answer from 192\.0\.2\.62/, "the probe, which found it first, is the one that spoke");
+    assert.equal(said.text("log", "warn", "error").filter((l) => l.includes("Both cam")).length, 1, `two lines for one outage: ${JSON.stringify(said.text("log", "warn", "error").filter((l) => l.includes("Both cam")))}`);
+    assert.match(said.text("log", "warn", "error").find((l) => l.includes("Both cam"))!, /No answer from 192\.0\.2\.62/, "the probe, which found it first, is the one that spoke");
   } finally {
     r.restore();
     await videoService.detachRelay();
@@ -252,7 +254,7 @@ test("a probe failure then the relay's dial failing on the same feed is ONE line
 });
 
 test("the relay's dial failing first, then a probe failure on the same feed, is still ONE line", async (t: TestContext) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const id = await addPull("Dial first cam", "rtsp://192.0.2.63:554/BOX");
   const r = rig();
@@ -264,12 +266,12 @@ test("the relay's dial failing first, then a probe failure on the same feed, is 
     videoService.markRequested(id);
     t.mock.timers.tick(PULL_START_TIMEOUT_MS + 1000);
     await poll();
-    assert.equal(lines.filter((l) => l.includes("Dial first cam")).length, 1);
-    assert.match(lines.find((l) => l.includes("Dial first cam"))!, /nothing from rtsp:\/\/192\.0\.2\.63:554\/BOX within 10 s/);
+    assert.equal(said.text("log", "warn", "error").filter((l) => l.includes("Dial first cam")).length, 1);
+    assert.match(said.text("log", "warn", "error").find((l) => l.includes("Dial first cam"))!, /nothing from rtsp:\/\/192\.0\.2\.63:554\/BOX within 10 s/);
 
     await r.watch(true);
     await r.tick();
-    assert.equal(lines.filter((l) => l.includes("Dial first cam")).length, 1, "the probe repeats what the dial already said");
+    assert.equal(said.text("log", "warn", "error").filter((l) => l.includes("Dial first cam")).length, 1, "the probe repeats what the dial already said");
   } finally {
     r.restore();
     await videoService.detachRelay();
@@ -278,7 +280,7 @@ test("the relay's dial failing first, then a probe failure on the same feed, is 
 });
 
 test("a camera that comes back says so once, after the answer has held for the settle window", async (t: TestContext) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const id = await addPull("Flaky cam", "rtsp://192.0.2.64:554/BOX");
   const r = rig();
@@ -287,17 +289,18 @@ test("a camera that comes back says so once, after the answer has held for the s
     await r.watch(true);
     r.answer = { state: "ready" };
     await r.tick();
-    assert.equal(lines.filter((l) => l.includes("answering again")).length, 0, "one good answer is not a recovery yet");
+    // Said at no level, so every level is read.
+    assert.equal(said.text().filter((l) => l.includes("answering again")).length, 0, "one good answer is not a recovery yet");
     for (let ms = 0; ms <= DEFAULT_SETTLE_MS + 15_000; ms += 15_000) {
       t.mock.timers.tick(15_000);
       await r.tick();
     }
-    assert.equal(lines.filter((l) => l.includes("Flaky cam") && l.includes("the device is answering again")).length, 1);
+    assert.equal(said.text("log", "warn", "error").filter((l) => l.includes("Flaky cam") && l.includes("the device is answering again")).length, 1);
     for (let i = 0; i < 3; i++) {
       t.mock.timers.tick(15_000);
       await r.tick();
     }
-    assert.equal(lines.filter((l) => l.includes("answering again")).length, 1, "and not again on later answers");
+    assert.equal(said.text("log", "warn", "error").filter((l) => l.includes("answering again")).length, 1, "and not again on later answers");
   } finally {
     r.restore();
     await videoService.removeFeed(id);
@@ -305,14 +308,15 @@ test("a camera that comes back says so once, after the answer has held for the s
 });
 
 test("a camera that answers all along writes nothing", async (t: TestContext) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
   const id = await addPull("Quiet cam", "rtsp://192.0.2.65:554/BOX");
   const r = rig();
   r.answer = { state: "ready", codec: "H264", width: 1920, height: 1080 };
   try {
     await r.watch(true);
     for (let i = 0; i < 3; i++) await r.tick();
-    assert.deepEqual(lines.filter((l) => l.includes("Quiet cam")), []);
+    // Said at no level, so every level is read.
+    assert.deepEqual(said.text().filter((l) => l.includes("Quiet cam")), []);
   } finally {
     r.restore();
     await videoService.removeFeed(id);
@@ -437,7 +441,7 @@ test("a feed the relay was asked for a moment ago is not probed; once the reques
 });
 
 test("a round that cannot read the feeds warns once, and says so once when checking works again", async (t: TestContext) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const id = await addPull("Round cam", "rtsp://192.0.2.82:554/BOX");
   const r = rig();
@@ -449,14 +453,14 @@ test("a round that cannot read the feeds warns once, and says so once when check
   try {
     await r.watch(true);
     for (let i = 0; i < 3; i++) await r.tick();
-    assert.deepEqual(lines.filter((l) => l.includes("could not check the pulled feeds")), ["[video] could not check the pulled feeds: disk on fire"]);
+    assert.deepEqual(said.text("log", "warn", "error").filter((l) => l.includes("could not check the pulled feeds")), ["[video] could not check the pulled feeds: disk on fire"]);
 
     videoFeedsStore.load = realLoad;
     for (let ms = 0; ms <= DEFAULT_SETTLE_MS + 15_000; ms += 15_000) {
       t.mock.timers.tick(15_000);
       await r.tick();
     }
-    assert.deepEqual(lines.filter((l) => l.includes("checking the pulled feeds is working again")), [
+    assert.deepEqual(said.text("log", "warn", "error").filter((l) => l.includes("checking the pulled feeds is working again")), [
       "[video] checking the pulled feeds is working again after 4 failed attempts (2 min)",
     ]);
   } finally {
