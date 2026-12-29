@@ -509,7 +509,9 @@ replace it, it downloads `kiosk-windows.ps1` to a temporary file in
 the release's [signature](#signed-updates) of it, `kiosk-windows.ps1.sig`, against the
 key the installer left beside the updater, checks that it parses, and moves it over
 `kiosk.ps1`. Nothing restarts: the new launcher
-runs at the next sign-in, or the next time the browser exits. Before it downloads
+runs at the next sign-in, or the next time the browser exits. The launcher is the one
+the running server started with: an update's new one is offered once the server has
+restarted, with the signature that belongs to it. Before it downloads
 anything it checks that only SYSTEM and Administrators own or can write the state
 folder and `kiosk.ps1`, and that nothing in the folder is a link or owned by
 another account (the same the installer refuses to keep), and after the move it gives `kiosk.ps1` the folder's ACL

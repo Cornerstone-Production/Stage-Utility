@@ -57,10 +57,17 @@ function announceSoon(): void {
 /** Where every kiosk script this route serves lives. */
 const kioskScript = (name: string): string => path.join(APP_ROOT, "scripts", "kiosk", name);
 
+/** The Windows launcher this server came with, read once as it starts. An update moves the
+ *  files minutes before the restart (hours, when a service holds it), and the signature
+ *  served is the running version's: the new launcher offered with it is one every Windows
+ *  kiosk refuses, and does not try again until someone presses Try again. */
+const windowsLauncher = readFile(kioskScript("kiosk-windows.ps1"));
+windowsLauncher.catch(() => undefined); // each request for it answers its own failure
+
 /** The SHA-256 of the Windows launcher as served, byte for byte: what a Windows
  *  kiosk compares its own copy against. */
 async function windowsLauncherDigest(): Promise<string> {
-  return crypto.createHash("sha256").update(await readFile(kioskScript("kiosk-windows.ps1"))).digest("hex");
+  return crypto.createHash("sha256").update(await windowsLauncher).digest("hex");
 }
 
 type LauncherCheck = "verified" | "mismatch" | "unchecked";
@@ -81,7 +88,7 @@ const launcherChecks = new Map<string, LauncherCheck>();
 async function checkLauncherSignature(sigFile: string): Promise<LauncherCheck> {
   let id = "";
   try {
-    const [sig, launcher] = await Promise.all([readFile(sigFile), readFile(kioskScript("kiosk-windows.ps1"))]);
+    const [sig, launcher] = await Promise.all([readFile(sigFile), windowsLauncher]);
     id = `${crypto.createHash("sha256").update(sig).digest("hex")}:${crypto.createHash("sha256").update(launcher).digest("hex")}`;
     const known = launcherChecks.get(id);
     if (known) return known;
@@ -202,7 +209,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     }
     let body: string;
     try {
-      body = await readFile(kioskScript(name), "utf8");
+      body = name === "kiosk-windows.ps1" ? (await windowsLauncher).toString("utf8") : await readFile(kioskScript(name), "utf8");
     } catch {
       error(res, "installer not found in this build", 404);
       return;
