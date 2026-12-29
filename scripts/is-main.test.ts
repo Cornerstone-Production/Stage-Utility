@@ -67,7 +67,7 @@ describe("every script that runs itself asks it", () => {
   test("and runs when started by its own path, which is the decision isMain makes", () => {
     // Real runs: each of these printed nothing, or did nothing, when the check was false.
     const manifest = spawnSync(process.execPath, [path.join(SCRIPTS, "manifest-changed.ts"), "HEAD", "HEAD"], { encoding: "utf8" });
-    assert.equal(manifest.stdout, '{"deps":false,"manifest":false}');
+    assert.equal(manifest.stdout, '{"deps":false,"manifest":false,"runtime":false}');
     const inputs = spawnSync(process.execPath, [path.join(SCRIPTS, "build-inputs.ts")], { input: "renderer/x.ts\n", encoding: "utf8" });
     assert.equal(inputs.stdout, "true");
   });

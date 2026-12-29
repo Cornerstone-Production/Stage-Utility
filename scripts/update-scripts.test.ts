@@ -26,13 +26,15 @@ import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, describe, test } from "node:test";
+import { after, afterEach, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { gzipSync } from "node:zlib";
 
 import { killIfStillOurs, ownProcess, pidOrThrow, type OwnedProcess } from "../main/services/fixtures/own-process.ts";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
 import { FIRST_SIGNED } from "./update-gate.ts";
+import { type Entry, lineFor, packedPages, pages, tar } from "./web-build-test-helpers.ts";
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), "update-scripts-"));
@@ -57,6 +59,10 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const DOWNLOAD = `${GITHUB_RELEASE_DOWNLOAD}/`;
 
+/** The two installs: with the build tools when the pages are built here, without when they came built. */
+const CI_BUILD = "ci --include=dev --no-audit --no-fund";
+const CI_RUN = "ci --omit=dev --no-audit --no-fund";
+
 const pwsh = spawnSync("pwsh", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"], { encoding: "utf8" }).status === 0;
 const pwshRequired = process.env.UPDATE_REQUIRE_PWSH === "1";
 if (pwshRequired && !pwsh) throw new Error("UPDATE_REQUIRE_PWSH=1 but pwsh is not installed");
@@ -72,8 +78,8 @@ const write = (root: string, file: string, text: string) => {
   fs.writeFileSync(path.join(root, file), text);
 };
 
-/** A stand-in for npm: records its arguments, one call per line, and succeeds, unless
- *  they are the line in `npm-fails`, which it fails as a dropped connection or a broken
+/** A stand-in for npm: records its arguments, one call per line, and the pages the server
+ *  would serve meanwhile (`pages-at-npm`), and succeeds, unless they are the line in `npm-fails`, which it fails as a dropped connection or a broken
  *  build would. */
 function stubBin(dir: string): string {
   const bin = path.join(dir, "bin");
@@ -81,7 +87,7 @@ function stubBin(dir: string): string {
   const fails = path.join(dir, "npm-fails");
   fs.writeFileSync(
     path.join(bin, "npm"),
-    `#!/bin/sh\necho "$@" >> "${path.join(dir, "npm-calls")}"\n[ -z "$STAGE_UPDATE_EXIT_TOKEN" ] || echo "the update's token reached npm" >> "${path.join(dir, "npm-calls")}"\nif [ -f "${fails}" ] && [ "$*" = "$(cat "${fails}")" ]; then exit 1; fi\n`,
+    `#!/bin/sh\necho "$@" >> "${path.join(dir, "npm-calls")}"\ncat "$STAGE_UPDATE_PROGRESS" >> "${path.join(dir, "steps")}"\necho "$(cat build/renderer/index.html)$(cat build/servicecue/deploy.json)" >> "${path.join(dir, "pages-at-npm")}"\n[ -z "$STAGE_UPDATE_EXIT_TOKEN" ] || echo "the update's token reached npm" >> "${path.join(dir, "npm-calls")}"\nif [ -f "${fails}" ] && [ "$*" = "$(cat "${fails}")" ]; then exit 1; fi\n`,
     { mode: 0o755 },
   );
   return bin;
@@ -105,7 +111,15 @@ function refusingBin(): string {
  *  `assets/<tag>/<name>` or a 404. `assets/.unreachable` makes GitHub fail as an outage
  *  would (a refused connection). Every https request is recorded in `fetch-calls`, with
  *  how it was asked to treat a redirect and whether it carried a timeout; one to any other
- *  host is answered 200 and empty, so a download steered there would show. */
+ *  host is answered 200 and empty, so a download steered there would show.
+ *
+ *  A body named in `assets/.stall` never ends, and every time limit is then a hundredth of
+ *  what it was asked to be, so a test sees one pass. `assets/.die` stops the script part way
+ *  through a swap of the pages: "<n> script" kills the node making the nth rename just
+ *  before it, and "<n> run <pid>" the update script above it too, up to but not including
+ *  <pid>, the test. Every one of those is a process this test started. A rename from a path
+ *  holding a line of `assets/.held` fails, as one of a file a scanner holds does, and the
+ *  clock then runs a hundred times faster, so giving up on it takes one pass too. */
 function stubFetch(dir: string): string {
   const assets = path.join(dir, "assets");
   fs.mkdirSync(assets, { recursive: true });
@@ -114,11 +128,46 @@ function stubFetch(dir: string): string {
     file,
     `import fs from "node:fs";
 import { execFileSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 const assets = ${JSON.stringify(assets)};
 const calls = ${JSON.stringify(path.join(dir, "fetch-calls"))};
 const DOWNLOAD = ${JSON.stringify(DOWNLOAD)};
 const ASSET = "https://release-assets.githubusercontent.com/";
 const real = globalThis.fetch;
+const stall = fs.existsSync(assets + "/.stall") ? fs.readFileSync(assets + "/.stall", "utf8") : null;
+if (stall !== null) {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  AbortSignal.timeout = (ms) => timeout(Math.ceil(ms / 100));
+}
+if (fs.existsSync(assets + "/.die")) {
+  const [nth, what, test] = fs.readFileSync(assets + "/.die", "utf8").split(" ");
+  const rename = fs.renameSync;
+  let n = 0;
+  fs.renameSync = (from, to) => {
+    if (++n === Number(nth)) {
+      const above = [];
+      for (let p = process.ppid; what === "run" && p !== Number(test); p = Number(execFileSync("ps", ["-o", "ppid=", "-p", String(p)], { encoding: "utf8" }))) {
+        if (!(p > 1)) throw new Error("the test is not above this process");
+        above.push(p);
+      }
+      for (const p of above.reverse()) process.kill(p, "SIGKILL");
+      process.kill(process.pid, "SIGKILL");
+    }
+    return rename(from, to);
+  };
+  syncBuiltinESMExports();
+}
+if (fs.existsSync(assets + "/.held")) {
+  const held = fs.readFileSync(assets + "/.held", "utf8").split("\\n");
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (held.some((h) => String(from).split("\\\\").join("/").endsWith(h))) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+    return rename(from, to);
+  };
+  syncBuiltinESMExports();
+  const now = performance.now.bind(performance);
+  performance.now = () => now() * 100;
+}
 globalThis.fetch = async (input, init) => {
   const url = String(input);
   if (!url.startsWith("https://")) return real(input, init);
@@ -139,6 +188,13 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.startsWith(ASSET)) {
     const rest = url.slice(ASSET.length).replace(/\\?.*/, "");
+    // The step the update says it is at while the pages download.
+    if (rest.endsWith("/web-build.tar.gz")) fs.appendFileSync(${JSON.stringify(path.join(dir, "steps"))}, fs.readFileSync(process.env.STAGE_UPDATE_PROGRESS));
+    if (stall !== null && rest.endsWith("/" + stall)) {
+      // A real download holds its socket open, and node with it.
+      const open = setInterval(() => {}, 1000);
+      return new Response(new ReadableStream({ start: (c) => (c.enqueue(new Uint8Array(1)), init.signal.addEventListener("abort", () => (clearInterval(open), c.error(init.signal.reason)))) }));
+    }
     return fs.existsSync(assets + "/" + rest) ? new Response(fs.readFileSync(assets + "/" + rest)) : new Response("", { status: 404 });
   }
   return new Response("", { status: 200 });
@@ -362,15 +418,28 @@ function gonePid(): number {
   return pid;
 }
 
+/** What each runAsync call in the running test ended with, for a test that fails: a script
+ *  that crashed says why on stderr, and prints nothing for the test to compare. */
+const ran: string[] = [];
+afterEach((t) => {
+  if (t && "passed" in t && !t.passed && ran.length > 0) console.error(`what ${JSON.stringify(t.name)} ran:\n${ran.join("\n")}`);
+  ran.length = 0;
+});
+
 /** Run a command to completion without blocking this process, so several can
  *  wait out a timeout at once. Resolves with its trimmed stdout. */
 function runAsync(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const p = spawn(command, args, { env });
     let out = "";
+    let err = "";
     p.stdout.on("data", (d) => (out += String(d)));
-    p.stderr.resume();
-    p.on("close", () => resolve(out.trim()));
+    p.stderr.on("data", (d) => (err += String(d)));
+    p.on("error", reject);
+    p.on("close", (status, signal) => {
+      ran.push(`${command}: exit status ${status}, signal ${signal}, stdout ${JSON.stringify(out.trim())}, stderr:\n${err.trim() || "(empty)"}`);
+      resolve(out.trim());
+    });
   });
 }
 
@@ -385,7 +454,7 @@ interface Case {
   noBuiltRecord?: boolean;
   /** This npm call fails on the first run, which must then fail; the second run, with npm
    *  working again and nothing new on origin, is the one returned. */
-  failOnce?: "ci --include=dev" | "run build";
+  failOnce?: string;
   /** `npm run build` fails on the one run, as a broken build does. */
   buildFails?: boolean;
   /** Origin is gone when the run fetches, as an offline box finds it: the fetch fails. */
@@ -412,6 +481,9 @@ interface Case {
   installed?: string;
   /** The update's commit replaces the release signing key with another one. */
   keySwapped?: boolean;
+  /** The update's commit replaces the release signing key, and the release is still signed
+   *  with the one before it, as a rotation signs the release that brings the new key. */
+  newKeyInTree?: boolean;
   /** Before the run, the checkout takes the new key by hand, as docs/ops/distribution.md
    *  says a box stranded by a key rotation does (run it as a track switch, too). */
   trustNewKey?: boolean;
@@ -444,8 +516,45 @@ interface Case {
   restart?: { url: string; serverPid?: number } | { start: (repo: string) => { url: string; serverPid: number } };
   /** The version the update commit sets in package.json. */
   bump?: string;
+  /** The pages the release was built with. None by default, as a release from before they were published. */
+  webBuild?: WebBuild;
+  /** package-lock.json's packages, before and after the update, and what node_modules holds. */
+  lock?: { before: Packages; after?: Packages; installed: Record<string, string> };
+  /** `npm ci --omit=dev` fails on the one run. */
+  installFails?: boolean;
+  /** After the failed run, the release no longer has its web-build.txt. */
+  pagesGoneAfterFailure?: boolean;
+  /** build/.web-build is there before the run, holding pages stamped for this very release. */
+  leftUnpacked?: boolean;
+  /** The first run is killed part way through the swap, before the nth rename, the update
+   *  script with it; the second run is the one returned. */
+  killedAtRename?: number;
+  /** The release's tree has no scripts/fetch-web-build.ts: an older one. */
+  noFetcher?: boolean;
   /** The restart-pending marker's path is in a directory that does not exist, so no write to it can succeed. */
   markerUnwritable?: boolean;
+}
+
+type Packages = Record<string, { version: string; dev?: true }>;
+
+/** What a release publishes for a git install to take. Whole and signed unless it says otherwise. */
+interface WebBuild {
+  /** This asset is not published. */
+  missing?: "web-build.tar.gz" | "web-build.txt" | "web-build.txt.sig";
+  /** The line, when not the one for the tag at the update's commit and the archive. */
+  line?: (tag: string, commit: string, archive: Buffer) => string;
+  /** The line is signed by a key other than the one the install had before the update. */
+  key?: "other";
+  /** The archive that is signed and served, when not the packed pages. */
+  archive?: () => Buffer;
+  /** Served in place of the archive the line names. */
+  swapped?: () => Buffer;
+  /** This body never ends. */
+  stall?: "web-build.tar.gz" | "web-build.txt";
+  /** The node swapping the pages in is killed just before this rename. */
+  diesAtRename?: number;
+  /** These paths under build/.web-build cannot be renamed. With failOnce, on the first run only. */
+  held?: string[];
 }
 
 interface Release {
@@ -469,7 +578,7 @@ interface Release {
 function runUpdate(
   script: "update.sh" | "update.ps1",
   given: Case,
-): { calls: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; liveLog: string; head: string; before: string; second: string; log: string; unchanged: boolean; untried: boolean; status: number | null; readme: string; serverPid: number; restartPending: boolean } {
+): { calls: string[]; steps: string[]; built: Record<"renderer" | "servicecue", string>; besidePages: string[]; live: Record<string, string>; pagesAtNpm: string[]; keptByFailure: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; liveLog: string; head: string; before: string; second: string; log: string; unchanged: boolean; untried: boolean; status: number | null; readme: string; serverPid: number; restartPending: boolean } {
   const c: Case = given.tip ? given : { tag: { name: NEXT, pushed: true }, ...given };
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
@@ -487,7 +596,7 @@ function runUpdate(
   }
 
   // What the scripts call from the checkout, and a manifest that never changes.
-  for (const f of ["manifest-changed.ts", "build-inputs.ts", "is-main.ts"]) write(repo, `scripts/${f}`, fs.readFileSync(path.join(SCRIPTS, f), "utf8"));
+  for (const f of ["manifest-changed.ts", "build-inputs.ts", "build-tools.ts", "fetch-web-build.ts", "is-main.ts"]) write(repo, `scripts/${f}`, fs.readFileSync(path.join(SCRIPTS, f), "utf8"));
   if (c.brokenHelpers) {
     write(repo, "scripts/manifest-changed.ts", "process.exit(3);\n");
     write(repo, "scripts/build-inputs.ts", "process.exit(4);\n");
@@ -499,7 +608,9 @@ function runUpdate(
   if (c.brokenGate !== undefined) write(repo, "scripts/update-gate.ts", `${c.brokenGateSays ? `console.log(${JSON.stringify(c.brokenGateSays)}); ` : ""}process.exit(${c.brokenGate});\n`);
   if (c.brokenVerifier !== undefined) write(repo, "scripts/verify-release.ts", `process.exit(${c.brokenVerifier});\n`);
   write(repo, "package.json", `{"name":"x","version":"${c.installed ?? (c.tag ? INSTALLED : TIP_INSTALL)}","scripts":{}}\n`);
-  write(repo, "package-lock.json", '{"name":"x","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"x","version":"1.0.0"}}}\n');
+  const lockfile = (packages: Packages = {}) => `${JSON.stringify({ name: "x", version: "1.0.0", lockfileVersion: 3, packages: { "": { name: "x", version: "1.0.0" }, ...packages } })}\n`;
+  write(repo, "package-lock.json", lockfile(c.lock?.before));
+  write(repo, ".gitignore", "build\nnode_modules\n");
   write(repo, "README.md", "first\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "first");
@@ -512,16 +623,19 @@ function runUpdate(
 
   // The checkout has been built before, on the commit it is on.
   const before = git(repo, "rev-parse", "HEAD").trim();
-  fs.mkdirSync(path.join(repo, "build/renderer"), { recursive: true });
+  write(repo, "build/renderer/index.html", "<display old>");
+  for (const [name, version] of Object.entries(c.lock?.installed ?? {})) write(repo, `node_modules/${name}/package.json`, JSON.stringify({ version }));
   if (!c.noBuiltRecord) write(repo, "build/.built-rev", `${before}\n`);
-  if (c.hasBundle !== false) write(repo, "build/servicecue/deploy.json", "{}");
+  if (c.hasBundle !== false) write(repo, "build/servicecue/deploy.json", '{"build":"old"}');
   if (c.marker) write(repo, "build/servicecue.failed", `${c.marker === "this-commit" ? before : "0".repeat(40)}\nthe reason\n`);
 
   // The update lands: a second commit on origin, from another clone.
   const other = path.join(dir, "other");
   git(dir, "clone", "-q", origin, other);
   for (const f of c.changes) write(other, f, `changed ${f}\n`);
-  if (c.keySwapped) write(other, "scripts/kiosk/release-signing.pub.pem", OTHER_KEY.publicPem);
+  if (c.keySwapped || c.newKeyInTree) write(other, "scripts/kiosk/release-signing.pub.pem", OTHER_KEY.publicPem);
+  if (c.lock?.after) write(other, "package-lock.json", lockfile(c.lock.after));
+  if (c.noFetcher) fs.rmSync(path.join(other, "scripts/fetch-web-build.ts"));
   if (c.bump) write(other, "package.json", `{"name":"x","version":"${c.bump}","scripts":{}}\n`);
   git(other, "add", "-A");
   git(other, "commit", "-q", "-m", "second");
@@ -539,6 +653,10 @@ function runUpdate(
     git(other, "push", "-q", "origin", c.tag.name);
   }
 
+  if (c.leftUnpacked) {
+    for (const [name, text] of Object.entries(pages("evil"))) write(repo, `build/.web-build/new/${name}`, text);
+    write(repo, "build/.web-build/stamp", `${c.tag?.name} ${second}\n`);
+  }
   if (c.aheadOfOrigin) {
     git(repo, "pull", "-q", "--ff-only", "origin", "main");
     write(repo, "local.txt", "local\n");
@@ -560,6 +678,18 @@ function runUpdate(
       fs.writeFileSync(path.join(assets, c.tag.name, "release-commit.txt.sig"), sig);
     }
     if (rel.unreachable) write(assets, ".unreachable", "");
+    if (c.webBuild) {
+      const web = c.webBuild;
+      const archive = web.archive?.() ?? packedPages(dir, pages("new"));
+      const line = web.line?.(c.tag.name, second, archive) ?? lineFor(c.tag.name, second, archive);
+      const files = { "web-build.txt": line, "web-build.txt.sig": (web.key === "other" ? OTHER_KEY : KEY).sign(line), "web-build.tar.gz": web.swapped?.() ?? archive };
+      fs.mkdirSync(path.join(assets, c.tag.name), { recursive: true });
+      for (const [name, bytes] of Object.entries(files)) if (name !== web.missing) fs.writeFileSync(path.join(assets, c.tag.name, name), bytes);
+      if (web.stall) write(assets, ".stall", web.stall);
+      if (web.held) write(assets, ".held", web.held.map((h) => `build/.web-build/${h}`).join("\n"));
+      if (web.diesAtRename) write(assets, ".die", `${web.diesAtRename} script`);
+      if (c.killedAtRename) write(assets, ".die", `${c.killedAtRename} run ${process.pid}`);
+    }
     if (c.tagMovedDuringVerify) {
       // A commit nothing signed, already in the checkout (an earlier fetch brought it).
       git(other, "checkout", "-q", "-b", "unsigned");
@@ -604,12 +734,15 @@ function runUpdate(
     git(repo, "commit", "-q", "-m", "Trust the new release signing key", "scripts/kiosk/release-signing.pub.pem");
   }
   const calls = path.join(dir, "npm-calls");
+  const kept = path.join(repo, "build/.web-build/old");
+  let keptByFailure: string[] = [];
   let status: number | null = null;
+  const start = () =>
+    script === "update.sh"
+      ? spawnSync("bash", [path.join(SCRIPTS, "update.sh")], { env, encoding: "utf8" })
+      : spawnSync("pwsh", ["-NoProfile", "-File", path.join(SCRIPTS, "update.ps1")], { env, encoding: "utf8" });
   const runOnce = (fails: boolean) => {
-    const run =
-      script === "update.sh"
-        ? spawnSync("bash", [path.join(SCRIPTS, "update.sh")], { env, encoding: "utf8" })
-        : spawnSync("pwsh", ["-NoProfile", "-File", path.join(SCRIPTS, "update.ps1")], { env, encoding: "utf8" });
+    const run = start();
     const log = fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "";
     status = run.status;
     if (fails) assert.notEqual(run.status, 0, `${script} must fail: ${log}`);
@@ -624,20 +757,45 @@ function runUpdate(
     assert.equal(git(repo, "rev-parse", "HEAD").trim(), second, "the failed run has moved the checkout to the new commit, as a real one does");
     fs.rmSync(path.join(dir, "npm-fails"));
     fs.rmSync(calls, { force: true });
+    fs.rmSync(path.join(dir, "pages-at-npm"), { force: true });
+    fs.rmSync(path.join(dir, "assets", ".held"), { force: true });
+    keptByFailure = fs.existsSync(kept) ? fs.readdirSync(kept) : [];
+    if (c.pagesGoneAfterFailure && c.tag) fs.rmSync(path.join(dir, "assets", c.tag.name, "web-build.txt"));
     if (c.revertAfterFailure) {
       git(other, "revert", "--no-edit", "HEAD");
       git(other, "push", "-q", "origin", "main");
     }
     if (c.resignAfterFailure && c.tag) fs.writeFileSync(path.join(dir, "assets", c.tag.name, "release-commit.txt.sig"), OTHER_KEY.sign(manifest));
   }
+  if (c.killedAtRename) {
+    assert.equal(start().signal, "SIGKILL", "the first run is killed part way");
+    assert.ok(!fs.existsSync(path.join(dir, "result.json")), "a run that was killed has no result");
+    assert.ok(!fs.existsSync(path.join(repo, "build/.built-rev")), "a run killed between the two swaps left a record of a finished build");
+    assert.ok(fs.existsSync(path.join(repo, "build/.web-build")), "it left the folder it was working in");
+    assert.ok(!fs.existsSync(calls), "nothing was installed or built yet");
+    fs.rmSync(path.join(dir, "assets", ".die"));
+  }
   if (c.buildFails) fs.writeFileSync(path.join(dir, "npm-fails"), "run build\n");
+  if (c.installFails) fs.writeFileSync(path.join(dir, "npm-fails"), `${CI_RUN}\n`);
   if (c.originGone) fs.renameSync(origin, `${origin}.gone`);
   const result = runOnce(c.fails === true);
   const serverPid = Number((env as Record<string, string | undefined>).STAGE_UPDATE_SERVER_PID ?? 0);
   const marker = path.join(repo, "build/servicecue.failed");
   const builtRev = path.join(repo, "build/.built-rev");
   const fetchCalls = path.join(dir, "fetch-calls");
+  const steps = path.join(dir, "steps");
+  const buildDir = path.join(repo, "build");
+  /** Which build a page is from: "old", "new", "evil", or "gone". */
+  const mark = (file: string) => (fs.existsSync(path.join(buildDir, file)) ? (/old|new|evil/.exec(fs.readFileSync(path.join(buildDir, file), "utf8"))?.[0] ?? "?") : "gone");
   return {
+    // The step the update said it was at, at each npm call and at the pages' download.
+    steps: fs.existsSync(steps) ? [...fs.readFileSync(steps, "utf8").matchAll(/"step":"(\w+)"/g)].map((m) => m[1]!) : [],
+    built: { renderer: mark("renderer/index.html"), servicecue: mark("servicecue/deploy.json") },
+    // Every file of the pages in use, and what the server would have served at each npm call.
+    live: Object.fromEntries(["renderer", "servicecue"].flatMap((f) => (fs.existsSync(path.join(buildDir, f)) ? fs.readdirSync(path.join(buildDir, f), { recursive: true, encoding: "utf8" }).map((n) => path.join(f, n)) : [])).filter((n) => fs.statSync(path.join(buildDir, n)).isFile()).map((n) => [n, fs.readFileSync(path.join(buildDir, n), "utf8")])),
+    pagesAtNpm: fs.existsSync(path.join(dir, "pages-at-npm")) ? fs.readFileSync(path.join(dir, "pages-at-npm"), "utf8").trim().split("\n") : [],
+    keptByFailure,
+    besidePages: fs.readdirSync(buildDir).filter((n) => n !== "renderer" && n !== "servicecue").sort(),
     calls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [],
     fetchCalls: fs.existsSync(fetchCalls) ? fs.readFileSync(fetchCalls, "utf8").trim().split("\n") : [],
     ancestor,
@@ -683,7 +841,7 @@ for (const [script, available] of SCRIPT_LIST) {
     });
 
     test("a checkout with no page bundle and no failure marker reinstalls and builds even for docs", () => {
-      assert.deepEqual(runUpdate(script, { changes: ["docs/ops/x.md"], hasBundle: false }).calls, ["ci --include=dev", "run build"]);
+      assert.deepEqual(runUpdate(script, { changes: ["docs/ops/x.md"], hasBundle: false }).calls, [CI_BUILD, "run build"]);
     });
 
     test("a missing bundle that the last build failed to make, on this commit, is not retried for docs, and the marker follows the commit", () => {
@@ -697,12 +855,12 @@ for (const [script, available] of SCRIPT_LIST) {
     });
 
     test("a marker from an older commit is not trusted: the bundle is retried", () => {
-      assert.deepEqual(runUpdate(script, { changes: ["docs/ops/x.md"], hasBundle: false, marker: "older-commit" }).calls, ["ci --include=dev", "run build"]);
+      assert.deepEqual(runUpdate(script, { changes: ["docs/ops/x.md"], hasBundle: false, marker: "older-commit" }).calls, [CI_BUILD, "run build"]);
     });
 
     test("a change helper that exits without answering reinstalls and builds, even for docs, and the log says which", () => {
       const r = runUpdate(script, { changes: ["docs/ops/x.md"], brokenHelpers: true });
-      assert.deepEqual(r.calls, ["ci --include=dev", "run build"]);
+      assert.deepEqual(r.calls, [CI_BUILD, "run build"]);
       // manifest-changed failing already forces the build, so only the log can show build-inputs was heard.
       assert.match(r.log, /\[update\] manifest-changed\.ts exited 3 - reinstalling and rebuilding/);
       assert.match(r.log, /\[update\] build-inputs\.ts exited 4 - rebuilding/);
@@ -710,18 +868,18 @@ for (const [script, available] of SCRIPT_LIST) {
 
     test("a checkout with no record of its last finished build reinstalls and builds, even for docs", () => {
       const r = runUpdate(script, { changes: ["docs/ops/x.md"], noBuiltRecord: true });
-      assert.deepEqual(r.calls, ["ci --include=dev", "run build"]);
+      assert.deepEqual(r.calls, [CI_BUILD, "run build"]);
       assert.match(r.log, /\[update\] no record of a finished install and build \(build\/\.built-rev\) - reinstalling and rebuilding/);
     });
 
     // The failed run has already moved HEAD to the new commit, so a retry that judged from
     // HEAD would find nothing changed, skip the work and report success on an unbuilt tree.
     test("a retry after a failed npm ci reinstalls and builds", () => {
-      assert.deepEqual(runUpdate(script, { changes: ["package-lock.json"], failOnce: "ci --include=dev" }).calls, ["ci --include=dev", "run build"]);
+      assert.deepEqual(runUpdate(script, { changes: ["package-lock.json"], failOnce: CI_BUILD }).calls, [CI_BUILD, "run build"]);
     });
 
     test("a retry after a failed build reinstalls and builds", () => {
-      assert.deepEqual(runUpdate(script, { changes: ["renderer/app/x.tsx"], failOnce: "run build" }).calls, ["ci --include=dev", "run build"]);
+      assert.deepEqual(runUpdate(script, { changes: ["renderer/app/x.tsx"], failOnce: "run build" }).calls, [CI_BUILD, "run build"]);
     });
 
     // The failed run left the checkout on the release, so the retry's move is no move at
@@ -744,9 +902,241 @@ for (const [script, available] of SCRIPT_LIST) {
     // matches the last finished build's would find nothing to install, if that record survived.
     test("a retry after a failed npm ci reinstalls, even onto a commit that undoes the update", () => {
       // A retry that lands on another commit: the tip, followed by hand with the override.
-      const r = runUpdate(script, { changes: ["package-lock.json"], failOnce: "ci --include=dev", revertAfterFailure: true, tip: true, allowUnsigned: true });
+      const r = runUpdate(script, { changes: ["package-lock.json"], failOnce: CI_BUILD, revertAfterFailure: true, tip: true, allowUnsigned: true });
       assert.notEqual(r.head, r.second, "the retry landed on the revert");
-      assert.deepEqual(r.calls, ["ci --include=dev", "run build"]);
+      assert.deepEqual(r.calls, [CI_BUILD, "run build"]);
+    });
+
+    // ---- the pages the release was built with, taken instead of built ----
+
+    const page = { changes: ["renderer/app/x.tsx"], tag: { name: NEXT, pushed: true } };
+    const NEW = { renderer: "new", servicecue: "new" };
+    const OLD = { renderer: "old", servicecue: "old" };
+    /** The pages in use before the update, whole, and as the stand-in npm records them. */
+    const OLD_LIVE = { "renderer/index.html": "<display old>", "servicecue/deploy.json": '{"build":"old"}' };
+    const OLD_AT_NPM = '<display old>{"build":"old"}';
+    const VITE = { "node_modules/vite": { version: "8.0.0", dev: true as const } };
+    const TSX = { "node_modules/tsx": { version: "4.0.0" } };
+
+    test("a release's own pages are taken, checked, and nothing is built", () => {
+      const r = runUpdate(script, { ...page, webBuild: {} });
+      assert.deepEqual(r.calls, []);
+      assert.deepEqual(r.built, NEW);
+      assert.deepEqual(r.besidePages, [".built-rev"], "nothing it worked with is left");
+      assert.equal(r.builtRev, r.second);
+      assert.deepEqual(r.steps, ["pages"], "a download is not said to be a build");
+      assert.match(r.log, new RegExp(`^\\[update\\] checked the pages ${esc(NEXT)} was built with \\(5 files\\): web-build\\.txt is signed by the installed release signing key and names web-build\\.tar\\.gz$`, "m"));
+      assert.match(r.log, new RegExp(`^\\[update\\] using the pages ${esc(NEXT)} was built with$`, "m"));
+      assert.doesNotMatch(r.log, /npm run build|building the pages here/);
+      for (const call of r.fetchCalls) assert.match(call, / redirect=manual signal=true$/);
+    });
+
+    test("with the pages taken, only what the server runs is installed", () => {
+      const r = runUpdate(script, { ...page, webBuild: {}, noBuiltRecord: true });
+      assert.deepEqual(r.calls, [CI_RUN]);
+      assert.deepEqual(r.steps, ["pages", "install"]);
+      const changed = runUpdate(script, { ...page, webBuild: {}, lock: { before: { ...TSX, ...VITE }, after: { "node_modules/tsx": { version: "5.0.0" }, ...VITE }, installed: {} } });
+      assert.deepEqual(changed.calls, [CI_RUN]);
+      // Swapped in last: whatever the install does, the server beside it still has the old pages.
+      assert.deepEqual(changed.pagesAtNpm, [OLD_AT_NPM]);
+      assert.deepEqual(changed.built, NEW);
+    });
+
+    const RUNS_NEWER = { before: { ...TSX, ...VITE }, after: { "node_modules/tsx": { version: "5.0.0" }, ...VITE }, installed: {} };
+
+    test("an install that fails after the pages were taken leaves the old pages in use, and nothing beside them", () => {
+      const r = runUpdate(script, { ...page, webBuild: {}, lock: RUNS_NEWER, installFails: true, fails: true });
+      assert.deepEqual(r.calls, [CI_RUN]);
+      assert.match(r.log, /\[update\] checked the pages /);
+      assert.match(r.log, /npm ci failed/);
+      assert.deepEqual(r.live, OLD_LIVE);
+      assert.deepEqual(r.besidePages, [], "no record of a finished build, and no pages waiting");
+    });
+
+    test("pages an earlier run left unpacked are not swapped in by a run that took none", () => {
+      const r = runUpdate(script, { changes: ["docs/ops/x.md"], webBuild: {}, leftUnpacked: true });
+      assert.deepEqual(r.calls, []);
+      assert.deepEqual(r.live, OLD_LIVE);
+    });
+
+    test("with the pages taken, a lockfile that changed only build tools installs nothing", () => {
+      const r = runUpdate(script, { ...page, webBuild: {}, lock: { before: { ...TSX, ...VITE }, after: { ...TSX, "node_modules/vite": { version: "9.0.0", dev: true } }, installed: { tsx: "4.0.0", vite: "8.0.0" } } });
+      assert.deepEqual(r.calls, []);
+      assert.deepEqual(r.built, NEW);
+      assert.equal(r.builtRev, r.second);
+      assert.match(r.log, /\[update\] only build tools changed, and the pages came built . skipping npm ci/);
+    });
+
+    test("taking the pages settles a build that had failed to make the ServiceCue page", () => {
+      const r = runUpdate(script, { ...page, webBuild: {}, hasBundle: false, marker: "this-commit" });
+      assert.deepEqual(r.calls, []);
+      assert.deepEqual(r.built, NEW);
+      assert.equal(r.marker, null, "the marker says the page is missing, and it is there");
+    });
+
+    /** Pages that are not taken: the box builds, the update succeeds, and one line says why. */
+    const builds = (webBuild: WebBuild, why: string | RegExp, more: Partial<Case> = {}, calls = ["run build"]) => {
+      const r = runUpdate(script, { ...page, webBuild, ...more });
+      assert.equal(r.head, r.second, "the update is installed all the same");
+      assert.deepEqual(r.calls, calls);
+      assert.equal(r.builtRev, r.second);
+      const said = r.log.split("\n").filter((l) => l.endsWith(" - building the pages here"));
+      assert.equal(said.length, 1, r.log);
+      assert.match(said[0]!, why instanceof RegExp ? why : new RegExp(`^\\[update\\] ${esc(why)} - building the pages here$`));
+      assert.doesNotMatch(r.log, /using the pages|signed-url-token/);
+      assert.ok(!r.besidePages.includes(".web-build"), "what it was working with is left");
+      return r;
+    };
+    /** Refused before anything in build/ is touched, which the stand-in npm does not build over. */
+    const refusedPages = (webBuild: WebBuild, why: string | RegExp, more?: Partial<Case>) => {
+      const r = builds(webBuild, why, more);
+      assert.deepEqual(r.built, OLD);
+      return r;
+    };
+
+    for (const missing of ["web-build.txt", "web-build.txt.sig", "web-build.tar.gz"] as const) {
+      test(`a release with no ${missing} builds here`, () => {
+        const r = refusedPages({ missing }, `could not download ${missing} for ${NEXT} (HTTP 404)`);
+        assert.equal(r.steps.at(-1), "build", "the step for a build is a build's");
+      });
+    }
+
+    test("pages whose line is signed by another key are not taken", () => {
+      refusedPages({ key: "other" }, "web-build.txt.sig does not verify against the installed release signing key");
+    });
+
+    // The key is the one the install had before it moved. The release's tree holds another.
+    test("a release that changes the signing key has its pages checked with the key installed before it", () => {
+      const r = runUpdate(script, { ...page, newKeyInTree: true, webBuild: {} });
+      assert.deepEqual([r.calls, r.built], [[], NEW], r.log);
+      builds({ key: "other" }, "web-build.txt.sig does not verify against the installed release signing key", { newKeyInTree: true });
+    });
+
+    // A failed run has already moved the checkout, so the retry's "installed before" is the
+    // release itself. Its manifest is signed again here with the release's own key, so that
+    // the retry gets as far as the pages; signed with the old one, it is refused before the move.
+    test("a retry after a failed update to a release that changed the key refuses the pages the first run would have taken, and builds", () => {
+      const r = runUpdate(script, { ...page, changes: ["package-lock.json"], newKeyInTree: true, webBuild: {}, failOnce: CI_RUN, resignAfterFailure: true });
+      assert.match(r.log, /web-build\.txt\.sig does not verify against the installed release signing key - building the pages here/);
+      assert.deepEqual(r.calls, [CI_BUILD, "run build"]);
+    });
+
+    test("another release's signed line does not vouch for these pages", () => {
+      refusedPages({ line: (_tag, commit, archive) => lineFor(OLDER_SIGNED, commit, archive) }, new RegExp(`the signed web-build\\.txt names '${esc(OLDER_SIGNED)} [0-9a-f ]+', not ${esc(NEXT)} at [0-9a-f]{40} -`));
+      refusedPages({ line: (tag, _commit, archive) => lineFor(tag, "0".repeat(40), archive) }, new RegExp(`the signed web-build\\.txt names '${esc(NEXT)} 0{40} [0-9a-f]+', not ${esc(NEXT)} at [0-9a-f]{40} -`));
+    });
+
+    test("an archive other than the one the signed line names is not unpacked", () => {
+      refusedPages({ swapped: () => tar() }, new RegExp(`web-build\\.tar\\.gz for ${esc(NEXT)} is not the archive its signed web-build\\.txt names \\(SHA-256 [0-9a-f]{12}, not [0-9a-f]{12}\\) -`));
+    });
+
+    // Signed, so only the reader can refuse these. fetch-web-build.test.ts has every form.
+    for (const [label, entry, why] of [
+      ["a path that leaves the folder", { name: "renderer/../../../escaped" }, "holds 'renderer/../../../escaped', which is not a plain relative path"],
+      ["a symbolic link", { name: "renderer/link", type: "2", link: "../.." }, "holds 'renderer/link', which is not a plain file or folder"],
+      ["a file beside the two folders", { name: ".built-rev", body: "x" }, "holds '.built-rev', which is not under renderer/ or servicecue/"],
+    ] as [string, Entry, string][]) {
+      test(`an archive with ${label} is refused whole`, () => {
+        refusedPages({ archive: () => tar(entry) }, `web-build.tar.gz for ${NEXT} ${why}`);
+      });
+    }
+
+    test("an archive over the size cap is refused by what arrives", () => {
+      refusedPages({ archive: () => randomBytes(32 * 1024 * 1024 + 1) }, `web-build.tar.gz for ${NEXT} is larger than ${32 * 1024 * 1024} bytes`);
+    });
+
+    test("a small archive that unpacks past the cap is refused", () => {
+      refusedPages({ archive: () => gzipSync(Buffer.alloc(129 * 1024 * 1024)) }, `web-build.tar.gz for ${NEXT} unpacks to more than 128 MB`);
+    });
+
+    test("a download that never ends is given up, on one limit for the three", () => {
+      refusedPages({ stall: "web-build.tar.gz" }, `could not download web-build.tar.gz for ${NEXT} in time (the built pages have 60 s in all)`);
+    });
+
+    // Rename 3 takes the old servicecue/ away, with the new renderer/ in place.
+    test("a script killed between the two swaps is followed by a build, and leaves nothing behind", () => {
+      const r = builds({ diesAtRename: 3 }, new RegExp(`the check of the built pages \\(scripts/fetch-web-build\\.ts place\\) exited -?\\d+ without deciding -`));
+      assert.equal(r.built.renderer, "new", "killed after the first swap");
+    });
+
+    const HELD = "could not put build/servicecue in place (EPERM)";
+
+    test("a swap that fails for the second folder puts both back, and builds", () => {
+      const r = builds({ held: ["new/servicecue"] }, HELD);
+      assert.deepEqual(r.live, OLD_LIVE);
+      assert.deepEqual(r.pagesAtNpm, [OLD_AT_NPM]);
+    });
+
+    test("a swap that fails after an install without the build tools installs them, then builds", () => {
+      const r = builds({ held: ["new/servicecue"] }, HELD, { lock: RUNS_NEWER }, [CI_RUN, CI_BUILD, "run build"]);
+      assert.deepEqual(r.live, OLD_LIVE);
+      assert.deepEqual(r.steps, ["pages", "install", "install", "build"]);
+    });
+
+    test("a swap that fails after an install that was skipped installs the build tools, then builds", () => {
+      // Skipped because only build tools changed: the update needs them after all.
+      const tools = builds({ held: ["new/servicecue"] }, HELD, { lock: { before: { ...TSX, ...VITE }, after: { ...TSX, "node_modules/vite": { version: "9.0.0", dev: true } }, installed: { tsx: "4.0.0", vite: "8.0.0" } } }, [CI_BUILD, "run build"]);
+      assert.match(tools.log, /only build tools changed, and the pages came built/);
+      // Skipped because nothing changed, on a box an earlier update left without them.
+      const none = builds({ held: ["new/servicecue"] }, HELD, { lock: { before: { ...TSX, ...VITE }, installed: { tsx: "4.0.0" } } }, [CI_BUILD, "run build"]);
+      assert.match(none.log, /node_modules does not have vite@8\.0\.0, which a build needs - installing the build tools first/);
+      // The new build tool is an optional one, whose absence scripts/build-tools.ts lets pass: the update knows it is needed.
+      const optional = { ...TSX, ...VITE, "node_modules/faster": { version: "1.0.0", dev: true as const, optional: true as const } };
+      builds({ held: ["new/servicecue"] }, HELD, { lock: { before: { ...TSX, ...VITE }, after: optional, installed: { tsx: "4.0.0", vite: "8.0.0" } } }, [CI_BUILD, "run build"]);
+    });
+
+    // The swap and the put-back both fail, and so does the build: the old folder is only in
+    // build/.web-build/old, and stays there. The next update that succeeds removes it.
+    for (const [how, more, calls, log] of [
+      ["takes its pages", {}, [CI_RUN], /using the pages/],
+      ["builds them", { pagesGoneAfterFailure: true }, [CI_BUILD, "run build"], /building the pages here/],
+    ] as [string, Partial<Case>, string[], RegExp][]) {
+      test(`old pages that could not be put back outlast a failed build, and the next update that ${how} puts them back first and leaves no copy`, () => {
+        const r = runUpdate(script, { ...page, webBuild: { held: ["new/servicecue", "old/servicecue"] }, failOnce: "run build", ...more });
+        assert.deepEqual(r.keptByFailure, ["servicecue"], "the only copy was removed, or never kept");
+        assert.deepEqual(r.calls, calls);
+        assert.match(r.log, log);
+        assert.equal(r.pagesAtNpm[0], OLD_AT_NPM, "back in use before anything else");
+        assert.deepEqual(r.besidePages, [".built-rev"]);
+      });
+    }
+
+    test("an update killed between the two swaps leaves no record of a build, and the next one does the work again", () => {
+      const r = runUpdate(script, { ...page, webBuild: {}, killedAtRename: 3 });
+      assert.deepEqual(r.calls, [CI_RUN], "with no record, everything it runs is installed again");
+      assert.deepEqual(r.built, NEW);
+      assert.deepEqual(r.besidePages, [".built-rev"]);
+    });
+
+    test("a box with no build tools installs them before it builds, dependencies unchanged or not", () => {
+      const lock = { before: { ...TSX, ...VITE }, installed: { tsx: "4.0.0" } };
+      const r = runUpdate(script, { ...page, webBuild: { missing: "web-build.txt" }, lock });
+      assert.deepEqual(r.calls, [CI_BUILD, "run build"]);
+      assert.match(r.log, /\[update\] node_modules does not have vite@8\.0\.0, which a build needs - installing the build tools first/);
+      // The tools an earlier update skipped: there, and old.
+      assert.deepEqual(runUpdate(script, { ...page, webBuild: { key: "other" }, lock: { ...lock, installed: { tsx: "4.0.0", vite: "7.0.0" } } }).calls, [CI_BUILD, "run build"]);
+      // All there: the build needs no install.
+      assert.deepEqual(runUpdate(script, { ...page, webBuild: { key: "other" }, lock: { ...lock, installed: { tsx: "4.0.0", vite: "8.0.0" } } }).calls, ["run build"]);
+    });
+
+    test("a box with no build tools that has nothing to build installs nothing", () => {
+      const r = runUpdate(script, { changes: ["docs/ops/x.md"], webBuild: {}, lock: { before: { ...TSX, ...VITE }, installed: { tsx: "4.0.0" } } });
+      assert.deepEqual(r.calls, []);
+      assert.deepEqual(r.fetchCalls.filter((c) => c.includes("web-build")), [], "pages it does not need are not downloaded");
+      assert.deepEqual(r.built, OLD);
+    });
+
+    test("a branch tip has no built pages: it builds, and asks for none", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tip: true, allowUnsigned: true, lock: { before: VITE, installed: {} } });
+      assert.deepEqual(r.calls, [CI_BUILD, "run build"]);
+      assert.deepEqual(r.fetchCalls, []);
+      assert.doesNotMatch(r.log, /building the pages here/);
+    });
+
+    test("a release from before there were built pages is built, and the log says so", () => {
+      const r = runUpdate(script, { ...page, noFetcher: true });
+      assert.deepEqual(r.calls, ["run build"]);
+      assert.match(r.log, new RegExp(`\\[update\\] ${esc(NEXT)} is from before releases carried their built pages - building them here`));
     });
 
     test("a finished update records the commit it installed and built", () => {
@@ -892,7 +1282,7 @@ for (const [script, available] of SCRIPT_LIST) {
       assert.equal(r.head, r.second);
       assert.match(r.log, new RegExp(`\\[update\\] release-commit\\.txt is signed by the installed release signing key and names ${esc(NEXT)} at ${r.second.slice(0, 12)}`));
       // GitHub, then its asset host, for each of the two files; never more than one hop, never unbounded.
-      assert.deepEqual(r.fetchCalls.map((c) => c.split(" ")[0].replace(/\?.*/, "")), [
+      assert.deepEqual(r.fetchCalls.filter((c) => c.includes("/release-commit.txt")).map((c) => c.split(" ")[0].replace(/\?.*/, "")), [
         `${DOWNLOAD}${NEXT}/release-commit.txt`,
         `https://release-assets.githubusercontent.com/${NEXT}/release-commit.txt`,
         `${DOWNLOAD}${NEXT}/release-commit.txt.sig`,
@@ -980,7 +1370,7 @@ for (const [script, available] of SCRIPT_LIST) {
     });
 
     test("the override set by hand installs a tag older than the first signed release, unverified, and says so", () => {
-      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: UNSIGNED_ERA, pushed: true }, release: { missing: "release-commit.txt" }, allowUnsigned: true });
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: UNSIGNED_ERA, pushed: true }, release: { missing: "release-commit.txt" }, allowUnsigned: true, noFetcher: true });
       assert.equal(r.head, r.second);
       assert.match(r.log, new RegExp(`\\[update\\] ${esc(UNSIGNED_ERA)} is older than ${esc(FIRST_SIGNED)}, the first release with a signed manifest: installing it unverified over v${esc(INSTALLED)} because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`));
       assert.deepEqual(r.fetchCalls, [], "nothing to download: no release before the first signed one has a manifest");
@@ -1154,7 +1544,7 @@ describe("the .mjs forwarders older update scripts call", () => {
   };
 
   test("manifest-changed.mjs passes its arguments through", () => {
-    assert.deepEqual(run("manifest-changed.mjs", ["HEAD", "HEAD"]), { status: 0, stdout: '{"deps":false,"manifest":false}' });
+    assert.deepEqual(run("manifest-changed.mjs", ["HEAD", "HEAD"]), { status: 0, stdout: '{"deps":false,"manifest":false,"runtime":false}' });
     assert.deepEqual(run("manifest-changed.mjs", ["HEAD", "HEAD"]), run("manifest-changed.ts", ["HEAD", "HEAD"]));
   });
 
@@ -1419,6 +1809,8 @@ describe("the installers' swap path asks before it restarts", () => {
   const ROOT = path.dirname(SCRIPTS);
   const VERSION = "1.0.1";
   const PLATFORMS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win-x64"];
+  /** The pages a release carries for git installs, listed first: a packaged install takes its own archive. */
+  const NOT_ARCHIVES = ["web-build.tar.gz", "web-build.txt", "web-build.txt.sig"];
 
   /** A release archive holding a runtime, and its sha256. */
   function fixture(dir: string): { archive: string; digest: string } {
@@ -1468,7 +1860,7 @@ describe("the installers' swap path asks before it restarts", () => {
       fs.writeFileSync(
         release,
         `{\n  "tag_name": "v${VERSION}",\n  "assets": [\n` +
-          PLATFORMS.map((p) => `    {\n      "name": "stage-utility-${VERSION}-${p}.tar.gz",\n      "digest": "sha256:${digest}"\n    }`).join(",\n") +
+          [...NOT_ARCHIVES.map((n) => [n, "0".repeat(64)]), ...PLATFORMS.map((p) => [`stage-utility-${VERSION}-${p}.tar.gz`, digest])].map(([n, d]) => `    {\n      "name": "${n}",\n      "digest": "sha256:${d}"\n    }`).join(",\n") +
           `\n  ]\n}\n`,
       );
       const realCurl = spawnSync("sh", ["-c", "command -v curl"], { encoding: "utf8" }).stdout.trim();
@@ -1504,7 +1896,7 @@ function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing, $Ti
   Microsoft.PowerShell.Utility\\Invoke-WebRequest -Uri $Uri -Method $m -Headers $h -TimeoutSec $TimeoutSec -MaximumRedirection $MaximumRedirection -UseBasicParsing -ErrorAction Stop
 }
 function Invoke-RestMethod { param($Uri, $Headers)
-  [pscustomobject]@{ tag_name = "v${VERSION}"; assets = @([pscustomobject]@{ name = "stage-utility-${VERSION}-win-x64.tar.gz"; digest = "sha256:${digest}" }) }
+  [pscustomobject]@{ tag_name = "v${VERSION}"; assets = @(${NOT_ARCHIVES.map((n) => `[pscustomobject]@{ name = "${n}"; digest = "sha256:${"0".repeat(64)}" }, `).join("")}[pscustomobject]@{ name = "stage-utility-${VERSION}-win-x64.tar.gz"; digest = "sha256:${digest}" }) }
 }
 function New-Item { param($Path, $ItemType, $Target, [switch]$Force)
   if ($ItemType -eq "Junction") { $ItemType = "SymbolicLink" }
@@ -1684,23 +2076,28 @@ http.createServer((q, r) => {
     STAGE_UPDATE_EXIT_WAIT_SEC: String(WAIT),
     STAGE_UPDATE_RESTART_PENDING: path.join(dir, "pending"),
   });
-  const bashIn = (file: string) => (env: NodeJS.ProcessEnv, notes: string) =>
+  // Each wait the functions make is written to `<notes>.waits` as it is made, and then made:
+  // that nothing was waited for is read from there, never from how long the run took, which
+  // a loaded machine stretches past any limit.
+  const bashIn = (file: string, edit: (text: string) => string = (text) => text) => (env: NodeJS.ProcessEnv, notes: string) =>
     runAsync(
       "bash",
       [
         "-c",
-        `set -euo pipefail; ${bashFns(file)}\nstop_note() { echo "$*" >> "${notes}"; }\ntake_exit_token\nSERVER_ID="$(server_identity)"\n` +
+        `set -euo pipefail; ${edit(bashFns(file))}\nstop_note() { echo "$*" >> "${notes}"; }\nsleep() { echo "sleep $*" >> "${notes}.waits"; command sleep "$@"; }\ntake_exit_token\nSERVER_ID="$(server_identity)"\n` +
           `if out="$(stop_server)"; then echo "stopped|$out"; else echo "kept|$out"; fi`,
       ],
       env,
     );
-  const psIn = (file: string) => (env: NodeJS.ProcessEnv, notes: string) =>
+  const psIn = (file: string, edit: (text: string) => string = (text) => text) => (env: NodeJS.ProcessEnv, notes: string) =>
     runAsync(
       "pwsh",
       [
         "-NoProfile",
         "-Command",
-        `${psFns(file)}\nfunction Write-StopNote($m) { Add-Content -Path '${notes}' -Value $m }\nRead-ExitToken\n$script:ServerId = Get-ServerIdentity\n` +
+        `${edit(psFns(file))}\nfunction Write-StopNote($m) { Add-Content -Path '${notes}' -Value $m }\n` +
+          ["Wait-Process", "Start-Sleep"].map((c) => `function ${c} { Add-Content -Path '${notes}.waits' -Value "${c} $args"; Microsoft.PowerShell.${c === "Wait-Process" ? "Management" : "Utility"}\\${c} @args }\n`).join("") +
+          `Read-ExitToken\n$script:ServerId = Get-ServerIdentity\n` +
           `$s = Stop-Server; "$(if ($s[0]) { 'stopped' } else { 'kept' })|$($s[1])"`,
       ],
       env,
@@ -1720,30 +2117,51 @@ http.createServer((q, r) => {
     assert.equal(psFns(path.join(ROOT, "install.ps1")), psFns(path.join(SCRIPTS, "update.ps1")));
   });
 
+  /** One stop against a stand-in answering as `mode` says, and every wait the script made. */
+  async function ask(mode: Mode, run: ReturnType<typeof bashIn>) {
+    const dir = fs.mkdtempSync(path.join(SCRATCH, "ask-"));
+    const token = newToken();
+    const server = askedServer(dir, mode, token);
+    const notes = path.join(dir, "notes");
+    const out = await run(envFor(server, dir, token), notes);
+    // From the ask to the script's end: a floor for a wait that must be long enough, never
+    // a ceiling for one that must not happen.
+    const ms = Date.now() - server.askedAt();
+    const alivePid = alive(server.pid);
+    server.end();
+    const read = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : "");
+    return { mode, server, out, ms, alivePid, notes: read(notes), waits: read(`${notes}.waits`), pending: fs.existsSync(path.join(dir, "pending")) };
+  }
+  const NOT_ASKED = ["too old", "no update", "no marker"] as const;
+
+  /** The same function with a wait put before it stops a server that could not be asked. */
+  const waitsFirst = (text: string): string => {
+    const [stop, wait] = text.includes("stop_server() {")
+      ? ['        if kill "$pid" 2>/dev/null; then', "        sleep 0.2\n"]
+      : ["      Stop-Process -Id ([int]$serverPid) -Force -ErrorAction SilentlyContinue\n      return @($true, \"$($asked[1]); forced it", "      Wait-Process -Id ([int]$serverPid) -Timeout 1 -ErrorAction SilentlyContinue\n"];
+    assert.equal(text.split(stop).length, 2, "where the script stops a server it could not ask has moved; update this test");
+    return text.replace(stop, () => wait + stop);
+  };
+
   for (const [name, run, available, notAsked] of copies) {
     const skip = available === true ? false : String(available);
+    // The check below that nothing was waited for, on a copy of the function that does wait.
+    test(`${name}: a copy that waits for a server it could not ask is seen to wait`, { skip }, async () => {
+      const file = name.startsWith("scripts/") ? path.join(SCRIPTS, path.basename(name)) : path.join(ROOT, name);
+      const copy = (name.endsWith(".sh") ? bashIn : psIn)(file, waitsFirst);
+      for (const c of await Promise.all(NOT_ASKED.map((mode) => ask(mode, copy)))) assert.match(c.waits, /^(sleep 0\.2|Wait-Process .*)$/, `${c.mode}: ${c.out}`);
+    });
+
     test(`${name}: asked and exits, asked and ignores, too old to ask, holding, no update, no marker, pid reused`, { skip }, async () => {
       const modes: Mode[] = ["exits", "ignores", "too old", "holds", "no update", "no marker", "pid reused"];
-      const cases = await Promise.all(
-        modes.map(async (mode) => {
-          const dir = fs.mkdtempSync(path.join(SCRATCH, "ask-"));
-          const token = newToken();
-          const server = askedServer(dir, mode, token);
-          const notes = path.join(dir, "notes");
-          const out = await run(envFor(server, dir, token), notes);
-          // From the ask to the script's end.
-          const ms = Date.now() - server.askedAt();
-          const alivePid = alive(server.pid);
-          server.end();
-          return { mode, server, out, ms, alivePid, notes: fs.existsSync(notes) ? fs.readFileSync(notes, "utf8").trim() : "", pending: fs.existsSync(path.join(dir, "pending")) };
-        }),
-      );
+      const cases = await Promise.all(modes.map((mode) => ask(mode, run)));
       const by = (m: Mode) => cases.find((c) => c.mode === m)!;
       const waiting = (pid: number) => `asked the server (pid ${pid}) to stop for the restart; waiting up to ${WAIT} s for it to exit`;
 
       const exits = by("exits");
       assert.match(exits.out, new RegExp(`^stopped\\|the server \\(pid ${exits.server.pid}\\) exited within \\d+ s of being asked to stop$`), exits.out);
       assert.equal(exits.notes, waiting(exits.server.pid), "it says it is waiting before it waits");
+      assert.notEqual(exits.waits, "", "the wait for a server that was asked is not recorded, so none would be");
       assert.equal(exits.server.heard(), "token", "the token reached the server in its header, and on no command line");
       assert.equal(exited(exits.server.pid), true);
 
@@ -1760,7 +2178,7 @@ http.createServer((q, r) => {
         const c = by(m);
         assert.match(c.out, says, `${m}: ${c.out}`);
         assert.match(c.out, notAsked, `${m}: stopped as it was before the server could be asked`);
-        assert.ok(c.ms < WAIT * 1000, `${m}: waited for (${c.ms} ms), as if it had been asked`);
+        assert.equal(c.waits, "", `${m}: waited for, as if it had been asked`);
         assert.equal(c.notes, "", `${m}: nothing is waited for`);
         assert.equal(exited(c.server.pid), true, m);
         assert.equal(c.pending, false, `${m}: no restart is left pending`);

@@ -554,14 +554,15 @@ describe("the helper's download reaches the release", () => {
   const check = artifacts.steps?.find((st) => st.name === "Check the release is complete");
   const ARCHIVES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"].map((p) => `dist/stage-utility-1.2.3-${p}.tar.gz`);
   const ZIPS = ["helper-dist/StageUtilityOutput-arm64.zip", "helper-dist/StageUtilityOutput-x86_64.zip"];
-  const SIGS = ["sig-dist/kiosk-windows.ps1.sig", "sig-dist/release-commit.txt.sig", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/StageUtilityOutput-x86_64.zip.sig"];
-  /** The release manifest, which the choose step attaches only with a whole signature set. */
-  const MANIFEST = "payloads/release-commit.txt";
+  const SIGS = ["sig-dist/kiosk-windows.ps1.sig", "sig-dist/release-commit.txt.sig", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/StageUtilityOutput-x86_64.zip.sig", "sig-dist/web-build.txt.sig"];
+  /** The release manifest and the line naming the pages, which the choose step attaches only with a whole signature set. */
+  const MANIFESTS = ["payloads/release-commit.txt", "payloads/web-build.txt"];
+  const PAGES = "web-dist/web-build.tar.gz";
   /** What a sign job that failed leaves out. */
-  const SIGNED = [...SIGS, MANIFEST];
+  const SIGNED = [...SIGS, ...MANIFESTS];
   /** What a tree with no helper must carry besides its archives. */
-  const NO_HELPER_SIGNED = ["sig-dist/kiosk-windows.ps1.sig", "sig-dist/release-commit.txt.sig", MANIFEST];
-  const COMPLETE = [...ARCHIVES, ...ZIPS, ...SIGNED];
+  const NO_HELPER_SIGNED = [PAGES, "sig-dist/kiosk-windows.ps1.sig", "sig-dist/release-commit.txt.sig", "sig-dist/web-build.txt.sig", ...MANIFESTS];
+  const COMPLETE = [...ARCHIVES, PAGES, ...ZIPS, ...SIGNED];
 
   /**
    * The check step's own shell, run on a temp tree: the assets the choose step wrote, a
@@ -618,6 +619,7 @@ describe("the helper's download reaches the release", () => {
   for (const [label, gone] of [
     ["a helper zip", ["helper-dist/StageUtilityOutput-arm64.zip", "sig-dist/StageUtilityOutput-arm64.zip.sig"]],
     ["an archive", ["dist/stage-utility-1.2.3-linux-arm64.tar.gz"]],
+    ["the pages a git install takes", [PAGES, "sig-dist/web-build.txt.sig", "payloads/web-build.txt"]],
     ["a signature", ["sig-dist/StageUtilityOutput-x86_64.zip.sig"]],
     ["every signature, as after a sign job that failed", SIGNED],
   ] as const) {
@@ -977,6 +979,8 @@ describe("the archives are built beside the helper, not after it", () => {
     try {
       fs.mkdirSync(path.join(tree, "dist"));
       for (const p of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"]) fs.writeFileSync(path.join(tree, "dist", `stage-utility-1.2.3-${p}.tar.gz`), "x");
+      fs.mkdirSync(path.join(tree, "web-dist"));
+      fs.writeFileSync(path.join(tree, "web-dist", "web-build.tar.gz"), "x");
       signableTree(tree, KEY);
       const { commit } = pushedTag(tree);
       signedSet(tree, KEY, commit);
@@ -1162,6 +1166,7 @@ describe("a re-run of failed jobs finds what the first attempt made", () => {
     ].sort();
     assert.deepEqual(uploads, [
       "archives: archives: 7",
+      "archives: web-build: 7",
       "helper-arch: output-helper-${{ inputs.arch }}: 7",
       "sign: release-signatures: 7",
     ]);
@@ -1231,7 +1236,7 @@ describe("a re-run of failed jobs finds what the first attempt made", () => {
   });
 
   it("signs both zips again on a re-run: the sign job is downstream of both builds and fetches every architecture", () => {
-    assert.deepEqual(needsOf(jobs["sign"]).sort(), ["helper", "helper-fallback", "release"]);
+    assert.deepEqual(needsOf(jobs["sign"]).sort(), ["archives", "helper", "helper-fallback", "release"]);
     const fetch = jobs["sign"].steps?.find((st) => st.name === "Fetch the Mac output helper");
     // By pattern with no if: the zip a job uploaded in the first attempt and the one rebuilt in the re-run both arrive.
     assert.equal(fetch?.with?.["pattern"], "output-helper-*");
