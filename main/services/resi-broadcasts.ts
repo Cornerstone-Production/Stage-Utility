@@ -78,7 +78,7 @@ export function currentEventFor(
 }
 
 /** What an encoder is broadcasting: the event it `named` itself, or by the clock when it named none. */
-export function encoderEvent(events: readonly ResiEvent[], encoderId: string, named: string | null, now: number): ResiEvent | null {
+export function encoderEvent(events: readonly ResiEvent[], encoderId: string, named: string | null | undefined, now: number): ResiEvent | null {
   // One not on the list yet is a new broadcast: the encoder's last one is not it.
   return named ? (events.find((e) => e.uuid === named) ?? null) : currentEventFor(events, encoderId, now);
 }

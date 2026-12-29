@@ -63,16 +63,18 @@ function coverFor(r: ResiFeedsDTO, kind: ResiDeviceKind, id: string, name: strin
 export function useResiFeed(feed: VideoFeedView | null, active: boolean, onLog: (line: string) => void): { feed: VideoFeedView | null; cover: ResiCover | null } {
   const source = feed?.play.via === "resi" ? feed.play : null;
   const { value, known } = useResiFeeds(active && source !== null);
-  const heard = known ? value : null;
+  // "unread" is the server not having asked yet, just started included: no news of the stream, so nothing to act on.
+  const heard = known && value?.account !== "unread" ? value : null;
   const name = feed?.name ?? "this feed";
   const latest = useLatestRef({ name, onLog });
 
-  const [at, setAt] = useState<{ stream: string; url: string } | null>(null);
+  const device = source && `${source.device}:${source.id}`;
+  const [at, setAt] = useState<{ device: string; url: string } | null>(null);
   const cover = heard && source ? coverFor(heard, source.device, source.id, name) : null;
   const stream = heard && source && !cover ? (resiListOf(heard, source.device)?.find((d) => d.id === source.id)?.stream ?? null) : null;
   // Out of reach is Resi's own servers: the media host a screen is playing from goes on.
   const holding = at !== null && heard?.account === "unreachable";
-  if (at !== null && (!active || (cover !== null && !holding))) setAt(null);
+  if (at !== null && (at.device !== device || !active || (cover !== null && !holding))) setAt(null);
 
   const kind = source?.device ?? null;
   const id = source?.id ?? null;
@@ -86,7 +88,7 @@ export function useResiFeed(feed: VideoFeedView | null, active: boolean, onLog: 
         .then(({ hls }) => {
           if (over) return;
           if (hls === null) throw new Error("Resi gave no address for it");
-          setAt({ stream, url: hls });
+          setAt({ device: `${kind}:${id}`, url: hls });
         })
         .catch((err: unknown) => {
           if (over) return;

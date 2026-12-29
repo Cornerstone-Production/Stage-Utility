@@ -6,6 +6,7 @@ import type { ResiStreamFormat } from "../types/resi.js";
 import { errorMessage } from "./errors.js";
 import type { ResiClient } from "./resi-client.js";
 import { parseManifest } from "./resi-manifest.js";
+import { readTelemetry } from "./resi-readings.js";
 import { OutageLog } from "./repeat-log.js";
 import { scrub } from "./scrub.js";
 
@@ -19,7 +20,11 @@ export class ResiReads {
   }
 
   telemetry(encoderId: string): Promise<unknown> {
-    return this.once(`telemetry ${encoderId}`, () => this.client.telemetry(encoderId));
+    return this.once(`telemetry ${encoderId}`, async () => {
+      const answer = await this.client.telemetry(encoderId);
+      this.client.namedEvents.set(encoderId, readTelemetry(answer).eventId);
+      return answer;
+    });
   }
 
   inputs(encoderId: string): Promise<unknown> {

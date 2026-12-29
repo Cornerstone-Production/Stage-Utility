@@ -99,7 +99,7 @@ class ResiDevices {
     ]);
 
     const venues = decoders?.[0]?.map(readDecoder).filter((d) => d !== null) ?? [];
-    const encoderEvents = encoders.map((e) => (e.live ? encoderEvent(client.events, e.entry.id, this.readings.get(e.entry.id)?.telemetry.eventId ?? null, now) : null));
+    const encoderEvents = encoders.map((e) => (e.live ? encoderEvent(client.events, e.entry.id, client.namedEvents.get(e.entry.id), now) : null));
     const venueOf = decoderEntries.map((entry) => venues.find((v) => v.id === entry.id) ?? null);
     const decoderEvents = venueOf.map((v) => (v?.state === "playing" ? eventNamed(client.events, v.event, now) : null));
     const streams = await this.readStreams(reads, [...encoderEvents, ...decoderEvents]);

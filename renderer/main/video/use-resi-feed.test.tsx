@@ -47,13 +47,14 @@ const account = (encoders: ResiFeedDevice[] | null = [slate()], over: Partial<Re
 let rev = 0;
 let resi: ResiFeedsDTO;
 let playback: () => unknown;
-let decodes: boolean;
+let decodes: string[];
 let undo: () => void;
+let deviceId = "enc-slate";
 
 const net = fakeNetwork({
   "GET /api/video/state": () => ({
     rev: 1, relay: { state: "off" }, kinds: ["resi"], ports: DEFAULT_VIDEO_PORTS, binaryPresent: false, archivePresent: false, screens: [],
-    feeds: [{ id: "hall", name: "Hall feed", kind: "resi", sourceLine: "", source: { kind: "resi", device: "encoder", id: "enc-slate" }, play: { via: "resi", device: "encoder", id: "enc-slate" }, status: { state: null } }],
+    feeds: [{ id: "hall", name: "Hall feed", kind: "resi", sourceLine: "", source: { kind: "resi", device: "encoder", id: deviceId }, play: { via: "resi", device: "encoder", id: deviceId }, status: { state: null } }],
   }),
   "GET /api/resi/feeds": () => resi,
   "GET /api/resi/playback?id&kind": () => playback(),
@@ -67,11 +68,12 @@ beforeEach(() => {
   cleanup();
   __resetReplayCacheForTests();
   net.requests.length = 0;
+  deviceId = "enc-slate";
   resi = account();
   playback = () => ({ dash: null, hls: address("one") });
-  decodes = true;
+  decodes = ["hvc1"];
   undo = installFakeHls();
-  (globalThis as unknown as { MediaSource: { isTypeSupported: (t: string) => boolean } }).MediaSource.isTypeSupported = () => decodes;
+  (globalThis as unknown as { MediaSource: { isTypeSupported: (t: string) => boolean } }).MediaSource.isTypeSupported = (t) => decodes.some((c) => t.includes(c));
 });
 afterEach(() => {
   mock.timers.reset();
@@ -102,6 +104,35 @@ test("plays the address it asked for with the relay off, and nothing is asked wh
   assert.equal(net.requests.filter((r) => r.path.startsWith("/api/resi")).length, 0, "a feed nobody can see had the server ask Resi");
   seen(true);
   await turns();
+  assert.deepEqual(played(), [address("one")]);
+});
+
+test("until the server has asked Resi it says it is connecting, and a server that restarts leaves the picture be", async () => {
+  const unread = () => account(null, { account: "unread", decoders: null });
+  resi = unread();
+  await show();
+  assert.ok(says("Connecting to Hall feed"));
+  await push(account());
+  await push(unread());
+  await push(account());
+  assert.deepEqual(played(), [address("one")]);
+  assert.equal(FakeHls.last!.calls.includes("destroy"), false, "a restart took down a picture that does not come from the server");
+});
+
+test("a feed set to another device lets the first one's picture go, in an outage too", async () => {
+  await show();
+  await push(account(null, { account: "unreachable", decoders: null }));
+  deviceId = "enc-flint";
+  const state = await fetch("/api/video/state").then((r) => r.json());
+  await act(async () => FakeEventSource.last!.push("video:state", { ...state, rev: 2 }));
+  await turns();
+  assert.equal(FakeHls.last!.calls.at(-1), "destroy", "one encoder's picture stood under another's name");
+  assert.ok(says("Resi unreachable"));
+});
+
+test("a browser with only HEVC's other name plays it", async () => {
+  decodes = ["hev1"];
+  await show();
   assert.deepEqual(played(), [address("one")]);
 });
 
@@ -145,7 +176,7 @@ test("a widget set to show nothing when offline shows nothing off air", async ()
 });
 
 test("a screen that cannot decode the stream says which, and downloads none of it", async () => {
-  decodes = false;
+  decodes = [];
   await show();
   assert.ok(says("This screen cannot play HEVC video"));
   assert.deepEqual([played(), asked()], [[], 0]);

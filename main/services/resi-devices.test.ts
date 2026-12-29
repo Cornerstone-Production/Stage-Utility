@@ -621,12 +621,13 @@ describe("a problem", () => {
   });
 });
 
+const ask = async (query: string) => {
+  const { statusRoutes } = await import("./routes/status-routes.js");
+  const { callRoute } = await import("./routes/route-harness.js");
+  return callRoute(statusRoutes, `/api/resi/playback?${query}`);
+};
+
 describe("where a stream can be played", () => {
-  const ask = async (query: string) => {
-    const { statusRoutes } = await import("./routes/status-routes.js");
-    const { callRoute } = await import("./routes/route-harness.js");
-    return callRoute(statusRoutes, `/api/resi/playback?${query}`);
-  };
   const both = { dash: "https://resi.media/bucket/wide/Manifest.mpd", hls: "https://resi.media/bucket/wide/Manifest.m3u8" };
 
   test("an encoder's running broadcast, and the decoder playing it", async (t) => {
@@ -817,5 +818,82 @@ describe("video feeds of the devices", () => {
     net.requests.length = 0;
     await again();
     assert.deepEqual([net.sent(DECODERS).length, net.sent(TELEMETRY).filter((r) => r.path.endsWith("/slate")).length], [1, 1], "the page and the wall each asked Resi");
+  });
+
+  test("an encoder that cannot be read just now is still on the event it named, on a wall and on the page", async (t) => {
+    shown(t);
+    recordConsole(t);
+    named = true;
+    // Past its scheduled stop, so the clock alone would not find it.
+    const [running] = resi.events() as object[];
+    resi.events = () => [{ ...running, stopAfter: iso(60 * MIN) }];
+    assert.equal(states((await seen(start())).encoders).slate, "live");
+    resi.telemetry = () => reply(500, {});
+    assert.equal(states((await seen(again())).encoders).slate, "live", "one failed read took the picture down");
+    assert.ok(encoder(resiDevices.getLatest()).stream, "and the page lost its format");
+    // Stopped and started since: that event is not this one.
+    const status = resi.status;
+    offAir();
+    await again();
+    resi.status = status;
+    assert.equal(states((await seen(again())).encoders).slate, "no-stream");
+  });
+
+  test("another account's devices are gone at once, and the first one's late answer is dropped", async (t) => {
+    shown(t);
+    await start();
+    let [late, answer] = [(_: unknown): void => {}, (_: unknown): void => {}];
+    const list = resi.decoders();
+    resi.decoders = () => new Promise((r) => (late = r));
+    // Not awaited: this poll is the one left hanging.
+    inner.clearReconnect();
+    void inner.connect();
+    await settle();
+    resi.status = () => new Promise((r) => (answer = r));
+    await start();
+    assert.deepEqual([resiFeeds.getLatest().account, playing()], ["unread", undefined]);
+    late(list);
+    await settle();
+    assert.deepEqual([resiFeeds.getLatest().account, playing()], ["unread", undefined], "the old account's devices came back");
+    answer([]);
+    await settle();
+  });
+
+  test("a poll does not read them again while the one before is still reading", async (t) => {
+    const net = shown(t);
+    let answer = (_: unknown): void => {};
+    resi.decoders = () => new Promise((r) => (answer = r));
+    await start();
+    await again();
+    assert.equal(net.sent(DECODERS).length, 1);
+    answer([]);
+    await settle();
+  });
+
+  test("an outage is tried every two minutes at most while a wall shows one, and at once when one opens", async (t) => {
+    shown(t);
+    recordConsole(t);
+    resi.status = () => reply(503, {});
+    showing = false;
+    const waits: number[] = [];
+    const real = scheduler.scheduleIn.bind(resiService);
+    t.mock.method(scheduler, "scheduleIn", (ms: number, run?: unknown) => (waits.push(ms), real(ms, run)));
+    await start();
+    for (let i = 0; i < 12; i++) await again();
+    assert.ok(waits.at(-1)! > 120_000, "nobody is looking");
+    showing = true;
+    resiService.subscriptionsChanged();
+    assert.equal(waits.at(-1), 0, "a wall opened mid-week waited out the back-off");
+    await again();
+    assert.ok(waits.at(-1)! > 0 && waits.at(-1)! <= 120_000);
+    const asked = waits.length;
+    resiService.subscriptionsChanged();
+    assert.equal(waits.length, asked, "each subscription change tried again");
+  });
+
+  test("a screen is given the address of a device nobody watches", async (t) => {
+    shown(t);
+    await start({ encoderMode: "selected", devices: [] });
+    assert.equal((await ask("kind=encoder&id=slate")).status, 200);
   });
 });

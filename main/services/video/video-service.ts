@@ -162,7 +162,6 @@ function sourceMoved(a: VideoSource, b: VideoSource): boolean {
   if (a.kind !== b.kind) return true;
   if ((a.kind === "pull" || a.kind === "external") && (b.kind === "pull" || b.kind === "external")) return a.url !== b.url;
   if (a.kind === "embed" && b.kind === "embed") return a.player !== b.player || a.ref !== b.ref;
-  if (a.kind === "resi" && b.kind === "resi") return a.device !== b.device || a.id !== b.id;
   return false;
 }
 

@@ -13,8 +13,8 @@ rather than a settings form: the switch, every feed and the relay's ports all
 live here and in Advanced instead.
 
 The switch runs the relay only while it is on AND at least one pull or push
-feed exists — an embed or external feed plays either way, since neither one
-needs it. The status line at the top of this page reflects exactly that:
+feed exists — an embed, an external feed or a Resi stream plays either way, since
+none of them needs it. The status line at the top of this page reflects exactly that:
 
 | Switch | Relay feed | Binary on disk | Status line |
 |---|---|---|---|
@@ -237,7 +237,7 @@ it needs (`-protocol_whitelist`).
 
 Both settings are saved with the feed in `video-feeds.json`, carried by the feeds
 export and import (the import review lists a difference in either), and ignored
-on an embed or external feed.
+on an embed, an external feed or a Resi stream.
 
 **How the conversion runs.** MediaMTX defines the `-listen` path with
 `runOnDemand`: it starts one ffmpeg when the first reader asks for the path and
@@ -599,7 +599,8 @@ An embed feed shows **Live on YouTube** or **Live on Resi** instead, naming the
 platform it plays through; Stage Utility cannot see whether that platform's
 own stream is actually live. An external feed shows no pill at all — Stage
 Utility cannot see whether its source is live. A Resi stream shows **Live**, **Off air**
-or **Unavailable**, from the account itself.
+or **Unavailable**, from the account itself, and no pill while Resi is off or
+unreachable or when the device is not on the account.
 
 ## Checking pulled feeds
 

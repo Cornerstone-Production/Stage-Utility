@@ -78,16 +78,17 @@ const GB = 1024 ** 3;
 const inputFormat = (d: ResiEncoderDevice): string => (d.inputPresent === false ? "No signal" : or(d.inputFormat));
 const buffer = (d: ResiDecoderDevice): string => or(d.bufferSec === null ? null : Math.round(d.bufferSec), " s");
 
+/** "1080p59.94", or "" when the size is not given. */
+const sizeText = ({ height, fps }: NonNullable<ResiStreamFormat["video"]>): string => (height ? `${height}p${fps ? Number(fps.toFixed(2)) : ""}` : "");
+
 function videoText(s: ResiStreamFormat | null): string {
   if (!s?.video) return DASH;
-  const { codec, height, fps } = s.video;
-  return `${codec}${height ? ` ${height}p${fps ? Number(fps.toFixed(2)) : ""}` : ""}`;
+  return [s.video.codec, sizeText(s.video)].filter(Boolean).join(" ");
 }
 
 /** What a stream carries, short: "1080p59.94 HEVC, 8 ch". */
 export function formatText({ video, audio }: ResiStreamFormat): string {
-  const size = video?.height ? `${video.height}p${video.fps ? Number(video.fps.toFixed(2)) : ""}` : "";
-  return [[size, video?.codec].filter(Boolean).join(" "), audio?.channels ? `${audio.channels} ch` : ""].filter(Boolean).join(", ");
+  return [video ? [sizeText(video), video.codec].filter(Boolean).join(" ") : "", audio?.channels ? `${audio.channels} ch` : ""].filter(Boolean).join(", ");
 }
 
 function videoRate(s: ResiStreamFormat | null): string {

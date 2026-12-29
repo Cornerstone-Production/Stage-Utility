@@ -13,7 +13,7 @@ import { broadcast } from "./broadcaster.js";
 import { encoderEvent, eventNamed, type ResiEvent } from "./resi-broadcasts.js";
 import { stateOf, type ResiPollResult } from "./resi-devices.js";
 import { manifestUrl } from "./resi-manifest.js";
-import { readDecoder, readTelemetry } from "./resi-readings.js";
+import { readDecoder } from "./resi-readings.js";
 import { settledReads } from "./resi-reads.js";
 
 const nothing = (account: ResiFeedsDTO["account"]): ResiFeedsDTO => ({ account, encoders: null, decoders: null });
@@ -57,7 +57,7 @@ class ResiFeeds {
     const now = Date.now();
     const site = (kind: ResiDeviceKind, id: string): string => watch.devices.find((d) => d.kind === kind && d.id === id)?.site ?? "";
     const live = poll.encoders.filter((e) => stateOf(e, now) === "live").map((e) => e.uuid);
-    const [telemetry, [rows]] = await Promise.all([
+    const [, [rows]] = await Promise.all([
       settledReads("encoder readings", live.map((id) => reads.telemetry(id))),
       settledReads("decoder list", [reads.decoders()]),
     ]);
@@ -66,7 +66,7 @@ class ResiFeeds {
       const state = stateOf(e, now);
       const device = { id: e.uuid, site: site("encoder", e.uuid), event: null };
       if (state !== "live") return { device: { ...device, state: state === "off-air" ? state : "stopped-reporting" }, at: null };
-      return running(device, encoderEvent(client.events, e.uuid, readTelemetry(telemetry[live.indexOf(e.uuid)]).eventId, now));
+      return running(device, encoderEvent(client.events, e.uuid, client.namedEvents.get(e.uuid), now));
     });
     const decoders = rows?.map(readDecoder).filter((d) => d !== null).map((d): Found => {
       const device = { id: d.id, site: site("decoder", d.id), event: d.event };

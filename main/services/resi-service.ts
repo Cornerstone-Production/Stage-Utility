@@ -43,7 +43,7 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
   private watch: ResiWatch = WATCH_ALL;
   /** Resi's encoders at the last good poll. */
   private listed: ResiEncoder[] = [];
-  /** What the last good poll read nothing for, because nothing had asked: its timer is cut short when something does. */
+  /** What nothing had asked for at the last poll, when the next is a long way off: it is brought forward when something does. */
   private unread: { details: boolean; feeds: boolean } = { details: false, feeds: false };
 
   constructor() {
@@ -71,6 +71,13 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
   /** Something that shows the devices has opened: read now rather than up to two minutes from now. */
   subscriptionsChanged(): void {
     if ((this.unread.details && this.detailsWanted) || (this.unread.feeds && this.feedsWanted)) this.scheduleIn(0);
+  }
+
+  /** Between services an outage is tried half an hour apart. A screen opened in that wait is not left to sit through it; a short one is kept. */
+  protected override nextReconnectDelayMs(): number {
+    const ms = super.nextReconnectDelayMs();
+    if (ms > IDLE_POLL_MS) this.unread = { details: !this.detailsWanted, feeds: !this.feedsWanted };
+    return ms;
   }
 
   protected override get watched(): boolean {
@@ -144,6 +151,8 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
       if (!this.current(run)) return;
 
       this.listed = all;
+      // One that stopped is not on that event when it starts again.
+      for (const e of all) if (!encoderIsLive(e)) client.namedEvents.delete(e.uuid);
 
       // After the status call and not fatal: it supplies names and a start, and the readout survives without it.
       const eventsError = await client.refreshEvents();
