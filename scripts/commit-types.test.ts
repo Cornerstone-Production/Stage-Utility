@@ -71,9 +71,12 @@ const GIT_ENV = {
  */
 function toolingRepo(version = "1.0.0") {
   // A space in the path, as a checkout under "Stage Utility" has: the override
-  // reader finds its files from its own URL, which encodes the space.
-  const dir = path.join(scratchDir(), "commit types");
-  fs.mkdirSync(dir);
+  // reader finds its files from its own URL, which encodes the space. And reached through
+  // a symlink, as a checkout may be: the reader is started by one path and is at another.
+  const scratch = scratchDir();
+  const dir = path.join(scratch, "commit types");
+  fs.mkdirSync(path.join(scratch, "real checkout"));
+  fs.symlinkSync(path.join(scratch, "real checkout"), dir, "dir");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env: GIT_ENV }).trim();
   fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
   fs.mkdirSync(path.join(dir, "main", "services"), { recursive: true });
