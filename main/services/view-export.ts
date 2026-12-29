@@ -223,10 +223,16 @@ export async function buildViewBundle(rootId: string): Promise<ViewBundle> {
 }
 
 /** The feeds these views play, as the feeds' own export writes them. A password is only ever
- *  asked after, for `needsPassword`: none is read into the file. */
+ *  asked after, for `needsPassword`: none is read into the file. While saved passwords cannot
+ *  be read a pull feed that has one looks like one with none, so its export is refused. */
 async function bundleFeeds(feedIds: string[]): Promise<BundleFeed[]> {
   if (feedIds.length === 0) return [];
   const { feeds } = await buildVideoBundle(await loadFeedsFile(), { feeds: feedIds, ports: false, passwords: false }, async () => undefined);
+  const notNow = feeds.some((f) => f.source.kind === "pull") ? await secretsStore.notNow() : null;
+  if (notNow !== null) {
+    console.warn(`[view-export] refused: which video feeds have a password cannot be read: ${scrub(notNow, 600)}`);
+    throw Object.assign(new Error(`export — which video feeds have a password cannot be read. ${notNow}`), { status: 503 });
+  }
   return Promise.all(feeds.map(async (f) => toBundleFeed(f, Boolean((await secretsStore.getSecrets(feedSecretSlot(f.id))).password))));
 }
 
