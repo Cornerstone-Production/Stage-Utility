@@ -13,20 +13,19 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { build as viteBuild, type Plugin } from "vite";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { PUBLIC_STATIC_FILES } from "../main/types/servicecue-publish.js";
 import { BUILD_INPUT_PREFIXES, NOT_BUILD_INPUTS, needsBuild } from "./build-inputs.ts";
 import { bundleServiceCue } from "./servicecue-bundle.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), "build-inputs-"));
-after(() => fs.rmSync(SCRATCH, { recursive: true, force: true }));
+const SCRATCH = scratchDir();
 
 const rel = (id: string): string | null => {
   const file = id.split("?")[0]!;

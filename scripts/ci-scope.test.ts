@@ -11,13 +11,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { parse } from "yaml";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { TEST_INPUTS, WORKER_TESTS, isDocs, readListing, scope, workerTests } from "./ci-scope.ts";
 import { type Entry, type Event, listChanged } from "./changed-files-test-helpers.js";
 import { TEST_PATTERNS, TSX_PRELOAD, isTestFile, runnerArgs } from "./run-tests.ts";
@@ -49,35 +49,27 @@ const workflow = parse(fs.readFileSync(path.join(ROOT, ".github", "workflows", "
 
 /** The outputs ci-scope.ts writes for `env`, as the `scope` job runs it. */
 function run(env: Record<string, string>): Record<string, string> {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "su-ci-scope-"));
-  try {
-    const out = path.join(tmp, "output");
-    fs.writeFileSync(out, "");
-    const r = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", GITHUB_OUTPUT: out, ...env } });
-    assert.equal(r.status, 0, r.stderr);
-    return Object.fromEntries(
-      fs
-        .readFileSync(out, "utf8")
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
-    );
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  const tmp = scratchDir();
+  const out = path.join(tmp, "output");
+  fs.writeFileSync(out, "");
+  const r = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", GITHUB_OUTPUT: out, ...env } });
+  assert.equal(r.status, 0, r.stderr);
+  return Object.fromEntries(
+    fs
+      .readFileSync(out, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
+  );
 }
 
 /** The changed-files action, then the script on what it listed. */
 function decide(c: Event): Record<string, string> {
   const listed = listChanged(c);
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "su-ci-scope-files-"));
-  try {
-    const file = path.join(tmp, "files.txt");
-    fs.writeFileSync(file, listed.files.map((f) => `${f}\n`).join(""));
-    return run({ ALL: String(listed.all), FILES: file });
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  const tmp = scratchDir();
+  const file = path.join(tmp, "files.txt");
+  fs.writeFileSync(file, listed.files.map((f) => `${f}\n`).join(""));
+  return run({ ALL: String(listed.all), FILES: file });
 }
 const pr = (...files: Entry[]) => decide({ event: "pull_request", via: "pr", files });
 
@@ -193,74 +185,66 @@ describe("test-reads.ts", () => {
    * readFileSync, the second with existsSync, the third with the promise API, the fourth
    * by importing it. `owner` is a test the process was started by.
    */
-  function reads(files: string[], owner?: string): string[] {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "su-test-reads-"));
-    try {
-      const out = path.join(tmp, "out");
-      fs.mkdirSync(out);
-      const probe = path.join(tmp, "probe.mjs");
-      // Both ways a test reads: a named import, and the promise API.
-      fs.writeFileSync(
-        probe,
-        `import { readFileSync, existsSync } from "node:fs";\nimport { readFile } from "node:fs/promises";\nimport { pathToFileURL } from "node:url";\nconst [a, b, c, d] = ${JSON.stringify(files.map((f) => (f ? path.join(ROOT, f) : "")))};\nif (a) readFileSync(a);\nif (b) existsSync(b);\nif (c) await readFile(c);\nif (d) await import(pathToFileURL(d).href, { with: { type: "json" } });\n`,
-      );
-      const preload = pathToFileURL(path.join(HERE, "test-reads.ts")).href;
-      // As the test runner starts a test file: run-tests.ts's flags, and NODE_TEST_CONTEXT.
-      const env: NodeJS.ProcessEnv = { ...process.env, NODE_TEST_CONTEXT: "child-v8", STAGE_UTILITY_TEST_READS: out };
-      if (owner === undefined) delete env["STAGE_UTILITY_TEST_FILE"];
-      else env["STAGE_UTILITY_TEST_FILE"] = owner;
-      const r = spawnSync(process.execPath, ["--import", preload, probe], { encoding: "utf8", env });
-      assert.equal(r.status, 0, r.stderr);
-      return fs.readdirSync(out).flatMap((f) => fs.readFileSync(path.join(out, f), "utf8").split("\n").filter(Boolean));
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
+  function reads(t: TestContext, files: string[], owner?: string): string[] {
+    const tmp = scratchDir(t);
+    const out = path.join(tmp, "out");
+    fs.mkdirSync(out);
+    const probe = path.join(tmp, "probe.mjs");
+    // Both ways a test reads: a named import, and the promise API.
+    fs.writeFileSync(
+      probe,
+      `import { readFileSync, existsSync } from "node:fs";\nimport { readFile } from "node:fs/promises";\nimport { pathToFileURL } from "node:url";\nconst [a, b, c, d] = ${JSON.stringify(files.map((f) => (f ? path.join(ROOT, f) : "")))};\nif (a) readFileSync(a);\nif (b) existsSync(b);\nif (c) await readFile(c);\nif (d) await import(pathToFileURL(d).href, { with: { type: "json" } });\n`,
+    );
+    const preload = pathToFileURL(path.join(HERE, "test-reads.ts")).href;
+    // As the test runner starts a test file: run-tests.ts's flags, and NODE_TEST_CONTEXT.
+    const env: NodeJS.ProcessEnv = { ...process.env, NODE_TEST_CONTEXT: "child-v8", STAGE_UTILITY_TEST_READS: out };
+    if (owner === undefined) delete env["STAGE_UTILITY_TEST_FILE"];
+    else env["STAGE_UTILITY_TEST_FILE"] = owner;
+    const r = spawnSync(process.execPath, ["--import", preload, probe], { encoding: "utf8", env });
+    assert.equal(r.status, 0, r.stderr);
+    return fs.readdirSync(out).flatMap((f) => fs.readFileSync(path.join(out, f), "utf8").split("\n").filter(Boolean));
   }
 
-  it("reports a test that reads documentation ci-scope.ts would skip the tests for", () => {
-    const [line, ...rest] = reads(["README.md", "docs/ops/distribution.md", "STYLE_GUIDE.md"]);
+  it("reports a test that reads documentation ci-scope.ts would skip the tests for", (t) => {
+    const [line, ...rest] = reads(t, ["README.md", "docs/ops/distribution.md", "STYLE_GUIDE.md"]);
     assert.match(line ?? "", /probe\.mjs reads README\.md, which scripts\/ci-scope\.ts calls documentation/);
     assert.equal(rest.length, 2);
   });
 
-  it("says nothing of a test input or of code", () => {
-    assert.deepEqual(reads(["docs/release-notes/overrides/1.29.1.json", "docs/integrations", "package.json", "package.json"]), []);
+  it("says nothing of a test input or of code", (t) => {
+    assert.deepEqual(reads(t, ["docs/release-notes/overrides/1.29.1.json", "docs/integrations", "package.json", "package.json"]), []);
   });
 
-  it("reports a root test that reads or imports the Worker and is not in WORKER_TESTS", () => {
-    const lines = reads(["publish/servicecue/wrangler.jsonc", "", "", "publish/servicecue/package.json"]);
+  it("reports a root test that reads or imports the Worker and is not in WORKER_TESTS", (t) => {
+    const lines = reads(t, ["publish/servicecue/wrangler.jsonc", "", "", "publish/servicecue/package.json"]);
     assert.equal(lines.length, 2, lines.join("\n"));
     assert.match(lines[0] ?? "", /probe\.mjs reads publish\/servicecue\/wrangler\.jsonc, in the ServiceCue Worker, so a Worker-only change must run it; add it to WORKER_TESTS/);
     assert.match(lines[1] ?? "", /reads publish\/servicecue\/package\.json/);
   });
 
-  it("says nothing of a test in WORKER_TESTS, or of the Worker's own, reading it", () => {
+  it("says nothing of a test in WORKER_TESTS, or of the Worker's own, reading it", (t) => {
     for (const owner of [WORKER_TESTS[0]!, "publish/servicecue/src/handle.test.ts"]) {
-      assert.deepEqual(reads(["publish/servicecue/wrangler.jsonc", "", "", "publish/servicecue/package.json"], owner), [], owner);
+      assert.deepEqual(reads(t, ["publish/servicecue/wrangler.jsonc", "", "", "publish/servicecue/package.json"], owner), [], owner);
     }
   });
 });
 
 describe("run-tests.ts", () => {
   /** `npm test` on one temporary test file whose body is `body`. */
-  function runTests(body: string, ...extra: string[]): { status: number | null; out: string; file: string } {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "su-run-tests-"));
-    try {
-      const file = path.join(tmp, "probe.test.ts");
-      fs.writeFileSync(file, `import { it } from "node:test";\nimport * as fs from "node:fs";\nit("reads", () => { ${body} });\n`);
-      // A runner of its own, not a test file of this one.
-      // TMPDIR is the probe's own folder: a value this process's preload cannot have set.
-      const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp };
-      for (const k of ["NODE_TEST_CONTEXT", "STAGE_UTILITY_TEST_FILE", "STAGE_UTILITY_TEST_READS"]) delete env[k];
-      const r = spawnSync(process.execPath, [path.join(HERE, "run-tests.ts"), ...extra, file], { encoding: "utf8", cwd: ROOT, env });
-      return { status: r.status, out: r.stdout + r.stderr, file };
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
+  function runTests(t: TestContext, body: string, ...extra: string[]): { status: number | null; out: string; file: string } {
+    const tmp = scratchDir(t);
+    const file = path.join(tmp, "probe.test.ts");
+    fs.writeFileSync(file, `import { it } from "node:test";\nimport * as fs from "node:fs";\nit("reads", () => { ${body} });\n`);
+    // A runner of its own, not a test file of this one.
+    // TMPDIR is the probe's own folder: a value this process's preload cannot have set.
+    const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp };
+    for (const k of ["NODE_TEST_CONTEXT", "STAGE_UTILITY_TEST_FILE", "STAGE_UTILITY_TEST_READS"]) delete env[k];
+    const r = spawnSync(process.execPath, [path.join(HERE, "run-tests.ts"), ...extra, file], { encoding: "utf8", cwd: ROOT, env });
+    return { status: r.status, out: r.stdout + r.stderr, file };
   }
 
-  it("fails a run whose tests all pass when one of them reads documentation, and names it", () => {
-    const r = runTests(`fs.readFileSync(${JSON.stringify(path.join(ROOT, "README.md"))});`);
+  it("fails a run whose tests all pass when one of them reads documentation, and names it", (t) => {
+    const r = runTests(t, `fs.readFileSync(${JSON.stringify(path.join(ROOT, "README.md"))});`);
     assert.match(r.out, /ℹ pass 1\b/);
     assert.match(r.out, /test-reads: \S*probe\.test\.ts reads README\.md, which scripts\/ci-scope\.ts calls documentation/);
     assert.equal(r.status, 1);
@@ -286,10 +270,10 @@ describe("run-tests.ts", () => {
     assert.match(r.stderr, /c\.test\.mjs is not a test file this suite runs/);
   });
 
-  it("compiles into a tsx cache in this checkout, and leaves a test's temporary directory where it was", () => {
+  it("compiles into a tsx cache in this checkout, and leaves a test's temporary directory where it was", (t) => {
     const cache = path.join(ROOT, "node_modules", ".cache", "tsx");
     const since = Date.now() - 1000;
-    const r = runTests(`if (fs.realpathSync(process.env["TMPDIR"] ?? "") !== fs.realpathSync(import.meta.dirname)) throw new Error("TMPDIR is " + process.env["TMPDIR"]);`);
+    const r = runTests(t, `if (fs.realpathSync(process.env["TMPDIR"] ?? "") !== fs.realpathSync(import.meta.dirname)) throw new Error("TMPDIR is " + process.env["TMPDIR"]);`);
     assert.equal(r.status, 0, r.out);
     // The probe's compiled code, found by the source path its source map names.
     const probe = `${path.basename(path.dirname(r.file))}/probe.test.ts`;
@@ -305,8 +289,8 @@ describe("run-tests.ts", () => {
     );
   });
 
-  it("passes a run that reads nothing it should not, and runs only the file it is given", () => {
-    const r = runTests(`fs.readFileSync(${JSON.stringify(path.join(ROOT, "package.json"))});`, "--test-reporter", "spec");
+  it("passes a run that reads nothing it should not, and runs only the file it is given", (t) => {
+    const r = runTests(t, `fs.readFileSync(${JSON.stringify(path.join(ROOT, "package.json"))});`, "--test-reporter", "spec");
     assert.match(r.out, /ℹ tests 1\b/);
     assert.doesNotMatch(r.out, /test-reads:/);
     assert.equal(r.status, 0, r.out);

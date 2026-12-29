@@ -5,16 +5,15 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 
 import { build } from "esbuild";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import { EXTERNAL_PACKAGES, bundleOptions, smokeBundle } from "./bundle-server.ts";
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "bundle-server-test-"));
-after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+const scratch = scratchDir();
 
 test("the server bundle has no sharp inputs, and imports sharp at run time", async () => {
   const result = await build({ ...bundleOptions("build/server.mjs"), write: false, metafile: true, logLevel: "silent" });
