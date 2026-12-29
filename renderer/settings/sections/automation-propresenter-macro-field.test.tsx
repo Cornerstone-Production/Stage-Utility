@@ -10,10 +10,6 @@
 // Both halves are driven here: the dropdown offers what the route returned, and
 // a stored macro the route did NOT return still shows.
 //
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND. node:assert builds its
-// failure message by inspecting `actual`, and inspecting a live jsdom element
-// does not terminate in any useful time.
-//
 // NOT unit-tested here, and driven in a browser instead: that the marked
 // fallback option is visually distinguishable from a real one, and that a long
 // macro name does not push the field out of the dialog. jsdom loads no
@@ -21,11 +17,12 @@
 // it.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import type { Rule } from "@main/types/automation";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
@@ -79,29 +76,22 @@ fakeNetwork({
   "GET /api/state": { pcoConfigured: false, outputs: [] },
 });
 
-const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { render, fireEvent, within } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
-/** Several macrotasks: the queries, their re-renders and the portals are turns. */
-
-let client: InstanceType<typeof QueryClient> | null = null;
-
 async function open(): Promise<void> {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab: "rules" })),
-    ),
-  );
+  const { container } = render(<AutomationSection tab="rules" />);
   await settle();
-  fireEvent.click(screen.getByText("Doors macro"));
+  fireEvent.click(within(container).getByText("Doors macro"));
   await settle();
 }
+
+/** The rule's editor, a dialog drawn outside the page: where its fields and their notices are looked for. */
+const editor = (): HTMLElement => {
+  const el = document.querySelector<HTMLElement>("[data-rule-editor]");
+  assert.ok(el, "the rule's editor is not open");
+  return el;
+};
 
 const rule = (macro: string): Rule => ruleOf({
   id: "rule-1",
@@ -113,7 +103,7 @@ const rule = (macro: string): Rule => ruleOf({
 
 /** The Macro field's options, as plain strings — never as DOM nodes. */
 function macroOptions(): string[] {
-  const selects = [...document.querySelectorAll("select")];
+  const selects = [...editor().querySelectorAll("select")];
   // The Macro select is the one whose options carry a macro name; the editor
   // also renders selects for the trigger, the action and the instance.
   const target = selects.find((s) =>
@@ -124,17 +114,21 @@ function macroOptions(): string[] {
 
 /** What the Macro select currently holds. */
 function macroValue(): string {
-  const selects = [...document.querySelectorAll("select")];
+  const selects = [...editor().querySelectorAll("select")];
   const target = selects.find((s) =>
     [...s.options].some((o) => o.value === "SONG INTRO" || o.value === "DOORS"),
   );
   return target ? target.value : "(no macro select)";
 }
 
-/** The notice under an option field, by source, or "" when none is rendered. */
+/** The notice under an option field in the editor, by source, or "" when none is rendered. */
 function optionNotice(source: string): string {
-  const el = document.querySelector(`[data-option-notice="${source}"]`);
-  return el?.textContent ?? "";
+  return editor().querySelector(`[data-option-notice="${source}"]`)?.textContent ?? "";
+}
+
+/** The same, looked for anywhere in the document: for "there is none". */
+function noticeAnywhere(source: string): string {
+  return document.querySelector(`[data-option-notice="${source}"]`)?.textContent ?? "";
 }
 
 beforeEach(() => {
@@ -145,16 +139,7 @@ beforeEach(() => {
     { value: "SONG INTRO", label: "SONG INTRO" },
   ];
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("the ProPresenter macro field", () => {
   test("offers the macros the route returned", async () => {
@@ -218,7 +203,7 @@ describe("the ProPresenter macro field", () => {
   test("a whole list says nothing", async () => {
     MACRO_UNREACHABLE = [];
     await open();
-    assert.equal(optionNotice("propresenter-macros"), "");
+    assert.equal(noticeAnywhere("propresenter-macros"), "");
   });
 
   test("a server that does not send the field at all still renders", async () => {
@@ -227,7 +212,7 @@ describe("the ProPresenter macro field", () => {
     MACRO_UNREACHABLE = null;
     await open();
     assert.deepEqual(macroOptions(), ["|Pick one…", "DOORS|DOORS", "SONG INTRO|SONG INTRO"]);
-    assert.equal(optionNotice("propresenter-macros"), "");
+    assert.equal(noticeAnywhere("propresenter-macros"), "");
   });
 
   test("a rule with no macro chosen is NOT given a phantom option", async () => {

@@ -10,21 +10,19 @@
 // 0) turns this red.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
-import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, cleanup } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render } = await appProviders();
 const { useOptionSources } = await import("./automation-option-sources.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 /** Every route useOptionSources's six direct queries can hit — the ones this
  *  fix gives a staleTime. Stage state / service types are deliberately NOT
@@ -59,15 +57,11 @@ test("remounting the hook four times (like switching between four buttons) fetch
     t,
   );
 
-  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
-  const el = () =>
-    React.createElement(QueryClientProvider, { client }, React.createElement(Harness));
-
   // Four remounts, exactly the shape the Button inspector's App action pane produces when the
   // operator selects a different button on the canvas: the whole component
   // (and every hook in it, including this one) unmounts and remounts.
   for (let i = 0; i < 4; i++) {
-    const view = render(el());
+    const view = render(<Harness />);
     await settle();
     view.unmount();
   }

@@ -7,16 +7,14 @@
 // (command name, says, former name, Companion button label, and the screens a
 // command is used on) gets one test here so a search box that stopped reading one
 // of them would go red.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND — see
-// automation-rule-row.test.tsx for why.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import type { Rule } from "@main/types/automation";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
@@ -63,29 +61,17 @@ fakeNetwork({
   "GET /api/state": { pcoConfigured: false, outputs: [] },
 });
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { render, act, fireEvent } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
-async function mount(tab: "commands" | "rules" | "search" = "search") {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab })),
-    ),
-  );
+/** The page of the latest mount: what the page shows is looked for inside it, and "none" anywhere in the document. */
+let page: HTMLElement;
+async function mount(tab: "commands" | "rules" | "search" = "search"): Promise<void> {
+  page = render(<AutomationSection tab={tab} />).container;
   await settle();
-  return view;
 }
 
-const searchField = (): HTMLInputElement =>
-  document.querySelector('[aria-label="Search automation"]') as HTMLInputElement;
+const searchField = (): HTMLInputElement => page.querySelector('[aria-label="Search automation"]') as HTMLInputElement;
 
 async function type(text: string) {
   await act(async () => {
@@ -94,11 +80,11 @@ async function type(text: string) {
   await settle();
 }
 
-/** The rule-name text on every visible row, in order. */
+/** The rule-name text on every row anywhere, in order: an exact list also says that no other row is drawn. */
 const visibleRuleNames = (): string[] =>
   [...document.querySelectorAll("[data-rule-name]")].map((el) => el.getAttribute("data-rule-name") ?? "");
 
-const countText = (): string => document.querySelector("[data-rule-search-count]")?.textContent ?? "";
+const countTextIn = (where: ParentNode): string => where.querySelector("[data-rule-search-count]")?.textContent ?? "";
 
 const cue = (over: Partial<Rule> = {}): Rule => ruleOf({
   id: over.id ?? "rule-1",
@@ -145,23 +131,14 @@ beforeEach(() => {
     } as Partial<Rule>),
   ];
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("the Search tab", () => {
   test("with no query, no row shows and no count is shown, only what the box matches", async () => {
     await mount();
     assert.equal(visibleRuleNames().length, 0);
-    assert.equal(countText(), "");
-    assert.match(document.body.textContent ?? "", /Matches command names/);
+    assert.equal(countTextIn(document), "");
+    assert.match(page.textContent ?? "", /Matches command names/);
   });
 
   test("filters by the command name", async () => {
@@ -172,8 +149,9 @@ describe("the Search tab", () => {
 
   test("filters by 'says'", async () => {
     await mount();
-    await type("house lights");
-    assert.deepEqual(visibleRuleNames(), ["House Lights"]);
+    // Words that are in the spoken name and in no rule's name or command name.
+    await type("foyer screens");
+    assert.deepEqual(visibleRuleNames(), ["Foyer TVs OFF"]);
   });
 
   test("filters by a former name (alias)", async () => {
@@ -207,20 +185,20 @@ describe("the Search tab", () => {
     assert.deepEqual([...document.querySelectorAll("[data-owned-rule]")].length, 0);
     await type("shutter");
     assert.equal(document.querySelectorAll("[data-owned-rule]").length, 1);
-    assert.match(document.body.textContent ?? "", /Belongs to a button/);
+    assert.match(page.textContent ?? "", /Belongs to a button/);
   });
 
   test("shows the match count while a search is active", async () => {
     await mount();
     await type("foyer");
-    assert.equal(countText(), "1 match of 6 rules");
+    assert.equal(countTextIn(page), "1 match of 6 rules");
   });
 
   test("shows 'Nothing matches' for a query that hits nothing", async () => {
     await mount();
     await type("nothing-here-at-all");
     assert.equal(visibleRuleNames().length, 0);
-    assert.match(document.body.textContent ?? "", /Nothing matches/);
+    assert.match(page.textContent ?? "", /Nothing matches/);
   });
 
   test("clearing the field takes the rows away again", async () => {
@@ -229,6 +207,6 @@ describe("the Search tab", () => {
     assert.equal(visibleRuleNames().length, 1);
     await type("");
     assert.equal(visibleRuleNames().length, 0);
-    assert.equal(countText(), "");
+    assert.equal(countTextIn(document), "");
   });
 });
