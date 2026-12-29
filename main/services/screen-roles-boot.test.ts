@@ -15,9 +15,10 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { before, describe, it } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+const said = recordConsole();
 const TMP = tempDataDir("stage-screen-roles-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
@@ -115,7 +116,9 @@ describe("the first boot after the upgrade", () => {
     await slotsStore.setDefault(GRID_ID, "st-1", [
       { id: "row-1", channel: "1", order: 0, link: { kind: "static", label: "Drums", color: "#2E6691" } } as never,
     ]);
-    lines.push(...(await captureConsoleDuringAsync(["log"], () => stageController.init())));
+    said.lines.length = 0;
+    await stageController.init();
+    lines.push(...said.text("log"));
   });
 
   const state = () => stageController.getState();
@@ -242,7 +245,9 @@ describe("the first boot after the upgrade", () => {
 
   it("the next boot finds nothing to do, says nothing, and writes nothing", async () => {
     const before = [await fs.readFile(path.join(TMP, "settings.json"), "utf8"), await fs.readFile(path.join(TMP, "views.json"), "utf8")];
-    const again = await captureConsoleDuringAsync(["log"], () => stageController.init());
+    said.lines.length = 0;
+    await stageController.init();
+    const again = said.text("log");
     assert.deepEqual(again.filter((l) => l.startsWith("[screens]") || l.startsWith("[surface-migration]")), []);
     assert.deepEqual([await fs.readFile(path.join(TMP, "settings.json"), "utf8"), await fs.readFile(path.join(TMP, "views.json"), "utf8")], before);
   });

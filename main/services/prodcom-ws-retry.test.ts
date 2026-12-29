@@ -15,7 +15,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 import { ProdComService, PROBE_USER_AGENT } from "./prodcom-service.js";
 import { startProdComStub, type ProdComStub, type StubOptions } from "./fixtures/prodcom-stub.js";
@@ -120,7 +120,7 @@ describe("the fallback retries the websocket on a timer", () => {
       sse: stub.sseOpens,
       rest: stub.requests.filter((r) => !r.url.startsWith("/api/v1/ws")).length,
     };
-    const lines = captureConsole(t, "debug");
+    const said = recordConsole(t);
 
     await until(() => wsAttempts(stub) > before.ws, "the timer's attempt");
     // Settle past the refusal, so anything the old design would have done has
@@ -135,7 +135,8 @@ describe("the fallback retries the websocket on a timer", () => {
       "the attempt re-primed channels, keywords or backfill off a stream that never dropped",
     );
     assert.deepEqual(
-      lines.filter((l) => l.includes("retrying the websocket after")),
+      // Every level, not only debug: the check is that no such line was said at all.
+      said.text().filter((l) => l.includes("retrying the websocket after")),
       [],
       "a failed retry counted an SSE reconnect that never happened",
     );

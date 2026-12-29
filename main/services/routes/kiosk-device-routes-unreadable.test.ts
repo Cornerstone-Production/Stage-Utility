@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { before, describe, it } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("su-devices-unreadable-", { home: true });
@@ -26,7 +26,7 @@ before(async () => {
 describe("device routes with unreadable bindings", () => {
   // The first /enroll in this file, so it is the one that logs.
   it("/enroll answers a page that reloads itself, so a kiosk recovers once the file reads", async (t) => {
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     let r;
     r = await callRoute(kioskDeviceRoutes, "/enroll?device=pi-1&token=secret");
     for (let i = 0; i < 2; i++) await callRoute(kioskDeviceRoutes, "/enroll?device=pi-2");
@@ -35,6 +35,7 @@ describe("device routes with unreadable bindings", () => {
     assert.match(r.body, /Cannot read the screen list/);
     assert.match(r.body, /location\.reload\(\)/);
     assert.ok(!r.body.includes("secret"), "the page carried the device's token");
+    const lines = said.text("warn");
     assert.equal(lines.length, 1, `three reloads logged ${lines.length} lines: ${lines.join(" | ")}`);
     assert.match(lines[0], /^\[kiosk\] /);
   });

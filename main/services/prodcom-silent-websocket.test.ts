@@ -39,6 +39,7 @@ import { startProdComStub, type ProdComStub, type StubEntry, type StubOptions } 
 import { addBroadcastListener } from "./broadcaster.js";
 import type { ConnState } from "./integration-base.js";
 import { DEFAULT_RECONNECT_SCHEDULE, serviceWindow } from "./service-window.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { until, sleep } from "./fixtures/within.js";
 
 const NOW = Date.parse("2026-09-20T13:22:28Z");
@@ -175,23 +176,6 @@ async function running(t: TestContext, options: StubOptions = {}): Promise<{ stu
   });
   svc.configure("127.0.0.1", stub.port, null);
   return { stub, svc };
-}
-
-/** Run `fn` with console.log/warn captured. console.debug is left alone: it is
- *  the level log-buffer does not capture, so nothing on it reaches `/log`. */
-async function withLogs(fn: () => Promise<void>): Promise<string[]> {
-  const lines: string[] = [];
-  const log = console.log;
-  const warn = console.warn;
-  console.log = (...a: unknown[]) => lines.push(String(a[0]));
-  console.warn = (...a: unknown[]) => lines.push(String(a[0]));
-  try {
-    await fn();
-  } finally {
-    console.log = log;
-    console.warn = warn;
-  }
-  return lines;
 }
 
 /** Real client upgrades only. The refused-upgrade probe hits the same path (see
@@ -409,31 +393,27 @@ describe("a websocket that delivers nothing is not a healthy connection", () => 
     // The prod failure, and the hypothesis the fix tests first: ProdCom's
     // `subscribe` acts as a filter and the filter is broken, so asking for
     // ["transcript"] yields nothing while sending nothing yields everything.
-    let stub: ProdComStub | null = null;
-    let svc: TestProdCom | null = null;
-    const lines = await withLogs(async () => {
-      const c = await running(t, { subscribeFilterBroken: true });
-      stub = c.stub;
-      svc = c.svc;
-      await speaks(c.stub, c.svc, spoken("said-while-the-socket-was-quiet"));
-      assert.equal(subscribeFrames(c.stub), 1, "the first attempt must send the documented subscribe frame");
+    const said = recordConsole(t);
+    const { stub, svc } = await running(t, { subscribeFilterBroken: true });
+    await speaks(stub, svc, spoken("said-while-the-socket-was-quiet"));
+    assert.equal(subscribeFrames(stub), 1, "the first attempt must send the documented subscribe frame");
 
-      // The vendor bug: this goes to nobody, because the only open socket asked
-      // for the transcript stream.
-      c.stub.wsTranscript(spoken("swallowed-by-the-filter"));
-      await until(() => stub!.wsUpgrades >= 2, "the socket to be reopened");
-      // The stub counts the upgrade before the client's onopen; wsSettled() is
-      // the new socket's only once it has opened.
-      await until(() => c.svc.wsOpenNow, "the reopened socket to open");
-      await c.svc.wsSettled();
-      // The reopened socket sent no subscribe frame, so the stub delivers to it.
-      c.stub.wsTranscript(spoken("arrived-with-no-filter"));
-      await until(() => c.svc.texts().includes("arrived-with-no-filter"), "the entry to land on the buffer");
-    });
+    // The vendor bug: this goes to nobody, because the only open socket asked
+    // for the transcript stream.
+    stub.wsTranscript(spoken("swallowed-by-the-filter"));
+    await until(() => stub.wsUpgrades >= 2, "the socket to be reopened");
+    // The stub counts the upgrade before the client's onopen; wsSettled() is
+    // the new socket's only once it has opened.
+    await until(() => svc.wsOpenNow, "the reopened socket to open");
+    await svc.wsSettled();
+    // The reopened socket sent no subscribe frame, so the stub delivers to it.
+    stub.wsTranscript(spoken("arrived-with-no-filter"));
+    await until(() => svc.texts().includes("arrived-with-no-filter"), "the entry to land on the buffer");
+    const lines = said.text("log", "warn");
 
-    assert.equal(subscribeFrames(stub!), 1, "the reopened socket sent the subscribe frame again");
-    assert.equal(svc!.onWebSocketNow, true, "the working socket was abandoned");
-    assert.equal(stub!.sseOpens, 1, "the fallback reconnected instead of just closing once the socket proved itself");
+    assert.equal(subscribeFrames(stub), 1, "the reopened socket sent the subscribe frame again");
+    assert.equal(svc.onWebSocketNow, true, "the working socket was abandoned");
+    assert.equal(stub.sseOpens, 1, "the fallback reconnected instead of just closing once the socket proved itself");
     assert.ok(
       lines.some((l) => l.startsWith("[prodcom] websocket delivered no transcript in ")),
       `expected the silent-socket line naming the missed lines, got: ${JSON.stringify(lines)}`,
@@ -450,22 +430,18 @@ describe("a websocket that delivers nothing is not a healthy connection", () => 
     // The box accepts every upgrade and carries nothing on any of them. After
     // both subscription modes have been tried, captions belong on the transport
     // that works — and the integration row must stop claiming a healthy socket.
-    let stub: ProdComStub | null = null;
-    let svc: TestProdCom | null = null;
-    const lines = await withLogs(async () => {
-      const c = await running(t);
-      stub = c.stub;
-      svc = c.svc;
-      await speaks(c.stub, c.svc, spoken("nobody-ever-saw-this-over-the-socket"));
-      await until(() => c.stub.wsUpgrades >= 2, "the socket to be reopened unsubscribed", 6000);
-      await speaks(c.stub, c.svc, spoken("nor-this-one-over-the-unsubscribed-socket", 60_000));
-      // The verdict, not stub.sseOpens — the SSE stream has been live since
-      // connect() and this box's silence never touches it.
-      await until(() => c.svc.knownSilent, "the box to be marked silent", 6000);
-    });
+    const said = recordConsole(t);
+    const { stub, svc } = await running(t);
+    await speaks(stub, svc, spoken("nobody-ever-saw-this-over-the-socket"));
+    await until(() => stub.wsUpgrades >= 2, "the socket to be reopened unsubscribed", 6000);
+    await speaks(stub, svc, spoken("nor-this-one-over-the-unsubscribed-socket", 60_000));
+    // The verdict, not stub.sseOpens — the SSE stream has been live since
+    // connect() and this box's silence never touches it.
+    await until(() => svc.knownSilent, "the box to be marked silent", 6000);
+    const lines = said.text("log", "warn");
 
-    assert.equal(svc!.onWebSocketNow, false, "a socket that never proved itself was promoted anyway");
-    assert.equal(svc!.knownSilent, true, "the box was not recorded as one whose socket carries nothing");
+    assert.equal(svc.onWebSocketNow, false, "a socket that never proved itself was promoted anyway");
+    assert.equal(svc.knownSilent, true, "the box was not recorded as one whose socket carries nothing");
     assert.ok(
       lines.some((l) =>
         l.startsWith("[prodcom] websocket delivered no transcript with or without the subscribe frame"),
@@ -475,20 +451,20 @@ describe("a websocket that delivers nothing is not a healthy connection", () => 
     // Waited for, not asserted on the spot: sseOpens above counts the SERVER
     // accepting the stream, and the card is told when the CLIENT sees the 200.
     await until(
-      () => cardMessages(svc!).at(-1) === FALLBACK_CARD_MESSAGE,
+      () => cardMessages(svc).at(-1) === FALLBACK_CARD_MESSAGE,
       `the integration card to stop reporting a plain healthy stream while the socket is the reason ` +
-        `captions moved — it says ${JSON.stringify(cardMessages(svc!).at(-1))}`,
+        `captions moved — it says ${JSON.stringify(cardMessages(svc).at(-1))}`,
     );
     // The socket is SHUT, not just dropped on the floor — giveUpOnUnprovenWebSocket
     // closes it before doing anything else. Nulling the reference alone would
     // leave an open connection to the box for the life of the process, one per
     // re-test, every half hour.
-    await until(() => stub!.openWebSockets === 0, "the silent socket to be closed");
+    await until(() => stub.openWebSockets === 0, "the silent socket to be closed");
 
     // The fallback was never a placeholder — it was already carrying whatever
     // was said the whole time this ran, and still is.
-    stub!.sseSend(spoken("spoken-on-the-fallback"));
-    await until(() => svc!.texts().includes("spoken-on-the-fallback"), "an SSE event to land");
+    stub.sseSend(spoken("spoken-on-the-fallback"));
+    await until(() => svc.texts().includes("spoken-on-the-fallback"), "an SSE event to land");
   });
 
   it("keeps checking a delivering socket, but does not tear it down over a quiet room", async (t) => {
@@ -520,25 +496,21 @@ describe("a websocket that delivers nothing is not a healthy connection", () => 
   it("leaves the socket alone when REST cannot be asked, and says so", async (t) => {
     // "No lines" and "could not ask" are indistinguishable from the client, and
     // acting on the second is how a transport that is working gets torn down.
-    let stub: ProdComStub | null = null;
-    let svc: TestProdCom | null = null;
-    const lines = await withLogs(async () => {
-      const c = await running(t);
-      stub = c.stub;
-      svc = c.svc;
-      // Primed first, so this connection HAS a baseline and the check genuinely
-      // asks — then the endpoint goes away under it. Starting with it broken
-      // would exercise the no-baseline path instead, which is a different thing.
-      await speaks(c.stub, c.svc, spoken("said-while-the-socket-was-quiet"));
-      const afterPriming = transcriptPageReads(c.stub);
-      c.stub.setFailTranscript(true);
-      await until(() => transcriptPageReads(c.stub) > afterPriming, "the check to ask REST");
-      await sleep(200);
-    });
+    const said = recordConsole(t);
+    const { stub, svc } = await running(t);
+    // Primed first, so this connection HAS a baseline and the check genuinely
+    // asks — then the endpoint goes away under it. Starting with it broken
+    // would exercise the no-baseline path instead, which is a different thing.
+    await speaks(stub, svc, spoken("said-while-the-socket-was-quiet"));
+    const afterPriming = transcriptPageReads(stub);
+    stub.setFailTranscript(true);
+    await until(() => transcriptPageReads(stub) > afterPriming, "the check to ask REST");
+    await sleep(200);
+    const lines = said.text("log", "warn");
 
-    assert.equal(svc!.wsOpenNow, true, "a REST failure tore down a socket nothing was known about");
-    assert.equal(stub!.sseOpens, 1, "a REST failure reconnected the fallback that was already carrying captions");
-    assert.equal(svc!.knownSilent, false, "a REST failure was recorded as a verdict about the box");
+    assert.equal(svc.wsOpenNow, true, "a REST failure tore down a socket nothing was known about");
+    assert.equal(stub.sseOpens, 1, "a REST failure reconnected the fallback that was already carrying captions");
+    assert.equal(svc.knownSilent, false, "a REST failure was recorded as a verdict about the box");
     const couldNotAsk = lines.filter((l) =>
       l.startsWith("[prodcom] could not check whether the websocket is missing transcript lines"),
     );
@@ -689,10 +661,10 @@ describe("a box whose socket carries nothing stops being preferred", () => {
     const checksBefore = transcriptPageReads(stub);
     const sseOpensBefore = stub.sseOpens;
 
-    const lines = await withLogs(async () => {
-      await until(() => svc.wsOpenNow, "the widened retry to re-test the socket", 6000);
-      await until(() => !svc.wsOpenNow, "the re-tested socket to be dropped again", 6000);
-    });
+    const said = recordConsole(t);
+    await until(() => svc.wsOpenNow, "the widened retry to re-test the socket", 6000);
+    await until(() => !svc.wsOpenNow, "the re-tested socket to be dropped again", 6000);
+    const lines = said.text("log", "warn");
 
     // The fallback was never touched to run this re-test at all — it is what
     // was carrying captions throughout the minute the socket was on probation.
@@ -936,16 +908,16 @@ describe("a box whose socket carries nothing stops being preferred", () => {
     // ProdCom fixed, upgraded or restarted. Nothing about the verdict is
     // permanent: one transcript entry over a socket clears it.
     const { stub, svc } = await silenced(t);
-    const lines = await withLogs(async () => {
-      await until(() => svc.wsOpenNow, "the widened retry to re-test the socket", 6000);
-      stub.wsTranscript(spoken("the-box-was-fixed"));
-      await until(() => svc.texts().includes("the-box-was-fixed"), "the entry to land");
-      // Past the one-second reconnect floor, not merely past the probation
-      // interval. At 300 ms this passed while the beside-retry was opening a
-      // second socket over the adopted one about a second later — the guard
-      // looked before the damage, which is why that leak survived a whole review.
-      await sleep(1500);
-    });
+    const said = recordConsole(t);
+    await until(() => svc.wsOpenNow, "the widened retry to re-test the socket", 6000);
+    stub.wsTranscript(spoken("the-box-was-fixed"));
+    await until(() => svc.texts().includes("the-box-was-fixed"), "the entry to land");
+    // Past the one-second reconnect floor, not merely past the probation
+    // interval. At 300 ms this passed while the beside-retry was opening a
+    // second socket over the adopted one about a second later — the guard
+    // looked before the damage, which is why that leak survived a whole review.
+    await sleep(1500);
+    const lines = said.text("log", "warn");
 
     assert.equal(svc.onWebSocketNow, true, "a socket that delivered was dropped anyway");
     assert.equal(svc.knownSilent, false, "the box is still recorded as silent after its socket delivered");

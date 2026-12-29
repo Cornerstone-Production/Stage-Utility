@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { after, describe, it, before } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-secrets-", { home: true });
@@ -170,12 +170,14 @@ describe("secrets store", () => {
     });
 
     it("says each slot once, by a label the app fixes, never a name or a value from the file", async (t) => {
+      // Recording from before the reload, so the check at the end that no name or value
+      // from the file reached the log covers everything the code wrote, at every level.
+      const said = recordConsole(t);
       await reload({ ...WRONG, obs: { password: 5 }, "wireless:rack-1": { pin: 9 } });
-      const lines = captureConsole(t, "error");
       await secretsStore.getSecrets("good");
       await secretsStore.getSecrets("good");
-      const text = lines.join("\n");
-      assert.deepEqual(lines.sort(), [
+      const text = said.everything();
+      assert.deepEqual(said.text("error").sort(), [
         "[secrets] a slot this version does not use in secrets.bin has 3 field(s) that are not text (null, number, object), so it reads as absent. The file has been left untouched.",
         "[secrets] a slot this version does not use in secrets.bin is not a slot (it holds null), so it reads as absent. The file has been left untouched.",
         "[secrets] a slot this version does not use in secrets.bin is not a slot (it holds number), so it reads as absent. The file has been left untouched.",
@@ -193,11 +195,11 @@ describe("secrets store", () => {
     });
 
     it("treats a file that is not an object at all as damaged, not as empty, and says so", async (t) => {
-      const lines = captureConsole(t, "error");
+      const said = recordConsole(t);
       await reload(5);
       assert.deepEqual(await secretsStore.getSecrets("good"), {});
       assert.match((await secretsStore.notNow()) ?? "", /damaged/);
-      const text = lines.join("\n");
+      const text = said.text("error").join("\n");
       assert.match(text, /not a JSON object/);
       assert.doesNotMatch(text, /encryption key/, `a damaged file read as a key problem:\n${text}`);
     });
@@ -205,7 +207,8 @@ describe("secrets store", () => {
     // The rule lives in the store, where slots are written: a save replaces the
     // slot, and a non-text entry it held goes with it, named once on a line
     // logged after the write lands, never its value.
-    it("a save replaces its slot through every writer, and says what it replaced", async () => {
+    it("a save replaces its slot through every writer, and says what it replaced", async (t) => {
+      const said = recordConsole(t);
       const cases: [string, () => Promise<void>, string | undefined][] = [
         ["setSecrets", () => secretsStore.setSecrets("good", { token: "new" }), "new"],
         ["setManySecrets", () => secretsStore.setManySecrets({ good: { token: "new" } }), "new"],
@@ -213,13 +216,15 @@ describe("secrets store", () => {
         ["clearSecrets", () => secretsStore.clearSecrets("good"), undefined],
       ];
       for (const [name, save, token] of cases) {
+        said.lines.length = 0;
         await reload(WRONG);
-        const lines = await captureConsoleDuringAsync(["error"], save);
+        await save();
         assert.equal((await onDisk()).good?.token, token, name);
         assert.deepEqual((await onDisk()).good?.pin, undefined, name);
-        const text = lines.filter((l) => /replaced/.test(l)).join("\n");
+        const text = said.text("error").filter((l) => /replaced/.test(l)).join("\n");
         assert.match(text, /a slot this version does not use, which has 3 field\(s\) that are not text \(null, number, object\)/, `${name}: ${text}`);
-        assert.doesNotMatch(text, /1234|leak-1|new|pin|nested|gone/, `${name}: a name or value from the file reached the log`);
+        // Every line at every level, from before the reload on: none carries a name or value from the file.
+        assert.doesNotMatch(said.everything(), /1234|leak-1|new|pin|nested|gone/, `${name}: a name or value from the file reached the log`);
       }
     });
 
@@ -233,20 +238,22 @@ describe("secrets store", () => {
 
     it("says a slot that is not an object when a save replaces it", async (t) => {
       await reload(WRONG);
-      const lines = captureConsole(t, "error");
+      const said = recordConsole(t);
       await secretsStore.setSecrets("text-slot", { k: "v" });
-      assert.match(lines.filter((l) => /replaced/.test(l)).join("\n"), /a slot this version does not use, which is not a slot \(it holds string\)/);
+      assert.match(said.text("error").filter((l) => /replaced/.test(l)).join("\n"), /a slot this version does not use, which is not a slot \(it holds string\)/);
     });
 
     it("says nothing about a replacement when the save fails", async (t) => {
       await reload(WRONG);
-      const lines = captureConsole(t, "error");
+      const said = recordConsole(t);
       await fs.chmod(TMP, 0o500);
       try {
         await assert.rejects(secretsStore.setSecrets("good", { pin: "x" }));
       } finally {
         await fs.chmod(TMP, 0o700);
       }
+      // Nothing said at any level, not only at error.
+      const lines = said.text();
       assert.ok(!lines.some((l) => /^\[secrets\] replaced /.test(l)), lines.join("\n"));
     });
 

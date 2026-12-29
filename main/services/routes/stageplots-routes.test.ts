@@ -9,9 +9,11 @@ import { after, before, beforeEach, describe, test } from "node:test";
 
 import sharp from "sharp";
 
+import { recordConsole } from "../fixtures/console-record.js";
 import { serveOnSocket, type SocketServer } from "../fixtures/socket-server.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
+const heard = recordConsole();
 const TMP = tempDataDir("stageplots-routes-", { home: true });
 
 const { callRoute } = await import("./route-harness.js");
@@ -56,15 +58,9 @@ function tinyPdf(tag = ""): Buffer {
 
 /** Every warning `run` logs under `tag` ([stageplots] unless said). */
 async function warnings(run: () => Promise<unknown>, tag = "[stageplots]"): Promise<string[]> {
-  const seen: string[] = [];
-  const real = console.warn;
-  console.warn = (...a: unknown[]) => void seen.push(a.join(" "));
-  try {
-    await run();
-  } finally {
-    console.warn = real;
-  }
-  return seen.filter((w) => w.startsWith(tag));
+  heard.lines.length = 0;
+  await run();
+  return heard.text("warn").filter((w) => w.startsWith(tag));
 }
 
 async function aged(dir: string, file: string): Promise<void> {
@@ -580,15 +576,9 @@ describe("venue addresses", () => {
   const venueNow = async (id: string) => (await stageplotsStore.get()).venues.find((v) => v.id === id)!;
   /** Every line `run` logs under [stageplots]. */
   async function logs(run: () => Promise<unknown>): Promise<string[]> {
-    const seen: string[] = [];
-    const real = console.log;
-    console.log = (...a: unknown[]) => void seen.push(a.join(" "));
-    try {
-      await run();
-    } finally {
-      console.log = real;
-    }
-    return seen.filter((l) => l.startsWith("[stageplots]"));
+    heard.lines.length = 0;
+    await run();
+    return heard.text("log").filter((l) => l.startsWith("[stageplots]"));
   }
 
   test("a new venue's address is made from its name, with -2, -3 when it is taken", async () => {
@@ -894,15 +884,9 @@ describe("plot items: PUT /api/stageplots/plots/:id/items", () => {
       box({ id: "i-3", y: 50 }),
     ];
     assert.equal((await save(p.id, 0, items)).status, 200);
-    let r!: Awaited<ReturnType<typeof call>>;
-    const said: string[] = [];
-    const real = console.log;
-    console.log = (...a: unknown[]) => void said.push(a.join(" "));
-    try {
-      r = await call("PATCH", `/api/stageplots/plots/${p.id}`, { backgroundId: null });
-    } finally {
-      console.log = real;
-    }
+    heard.lines.length = 0;
+    const r = await call("PATCH", `/api/stageplots/plots/${p.id}`, { backgroundId: null });
+    const said = heard.text("log");
     assert.equal(r.status, 200, r.body);
     const stored = (await stageplotsStore.get()).plots[0];
     assert.equal(stored.items[0].y, 562.5 - 60);
@@ -1080,8 +1064,7 @@ describe("plot drafts", () => {
     t.mock.method(plotDraftsStore, "update", async () => {
       throw new Error("stageplot-drafts.json could not be written (ENOSPC)");
     });
-    const errors: string[] = [];
-    t.mock.method(console, "error", (...m: unknown[]) => void errors.push(m.join(" ")));
+    heard.lines.length = 0;
     const notice = (r: { json: unknown }) => (r.json as { draftNotice?: string }).draftNotice ?? "";
 
     let r = await call("PUT", `/api/stageplots/plots/${a.id}/items`, { version: 0, items: [box("i-2")] });
@@ -1108,6 +1091,7 @@ describe("plot drafts", () => {
       ["Renamed"],
       "a save, a rename or a delete did not land",
     );
+    const errors = heard.text("error");
     assert.equal(errors.filter((e) => e.startsWith("[stageplots] a draft could not be written")).length, 4, errors.join(" | "));
   });
 });
@@ -1116,15 +1100,9 @@ describe("per-plan overrides", () => {
   const put = (body: unknown) => call("PUT", "/api/stageplots/overrides", body);
   /** Every [stageplots] line `run` logs. */
   async function said(run: () => Promise<unknown>): Promise<string[]> {
-    const seen: string[] = [];
-    const real = console.log;
-    console.log = (...a: unknown[]) => void seen.push(a.join(" "));
-    try {
-      await run();
-    } finally {
-      console.log = real;
-    }
-    return seen.filter((l) => l.startsWith("[stageplots]"));
+    heard.lines.length = 0;
+    await run();
+    return heard.text("log").filter((l) => l.startsWith("[stageplots]"));
   }
 
   async function room() {

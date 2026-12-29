@@ -11,9 +11,10 @@
 //     had added in between).
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { baptismState } from "../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
@@ -22,15 +23,12 @@ import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
-const { TooltipProvider, ConfirmHost } = await import("../components/ui/index.js");
+const { render, fireEvent, act } = await appProviders();
 const { RouterContextProvider } = await import("@tanstack/react-router");
 const { routerAt } = await import("../test-fixtures/router.js");
 const { BaptismOperator } = await import("./baptism-operator.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 const session = (id: string, title: string) => ({
   id,
@@ -54,12 +52,9 @@ const held = <T,>(): { promise: Promise<T> } & Held<T> => {
 function mountPage() {
   const router = routerAt("/baptism", "/history/manage");
   return render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(RouterContextProvider, { router, children: React.createElement(BaptismOperator) }),
-      React.createElement(ConfirmHost),
-    ),
+    <RouterContextProvider router={router}>
+      <BaptismOperator />
+    </RouterContextProvider>,
   );
 }
 const text = (v: { container: HTMLElement }) => v.container.textContent ?? "";

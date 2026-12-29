@@ -9,8 +9,12 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// The whole file is quiet; a test that reads what was said empties `said.lines` first.
+const said = recordConsole();
 
 tempDataDir("stage-host-check-", { home: true });
 
@@ -24,15 +28,11 @@ const { hostNames, hostNamesConfigStore, hostNamesSeenStore } = await import("./
 
 const REBIND = "rebind-7f3a.attacker.example";
 let server: SocketServer;
-const realWarn = console.warn;
-const realLog = console.log;
 
 /** What the attacker's page sends: its own name in Host, and on a write, an Origin to match. */
 const asRebind = (extra: Record<string, string> = {}) => ({ headers: { Host: `${REBIND}:${server.port}`, ...extra } });
 
 before(async () => {
-  console.warn = () => {};
-  console.log = () => {};
   server = await serveOnSocket(new RemoteServer().handle);
 });
 
@@ -46,8 +46,6 @@ beforeEach(async () => {
 after(async () => {
   await hostNames.stop();
   await server.close();
-  console.warn = realWarn;
-  console.log = realLog;
 });
 
 describe("refusal off, the default", () => {
@@ -243,14 +241,9 @@ describe("removing a name through the route", () => {
   });
 
   test("with refusal on, the name the request arrived by is refused with a 409, logged, and stays", async () => {
-    const lines: string[] = [];
-    console.log = (...args: unknown[]) => void lines.push(args.join(" "));
-    let r;
-    try {
-      r = await post({ remove: "stage.example.org" }, "stage.example.org");
-    } finally {
-      console.log = () => {};
-    }
+    said.lines.length = 0;
+    const r = await post({ remove: "stage.example.org" }, "stage.example.org");
+    const lines = said.text("log");
     assert.equal(r.status, 409);
     assert.match(r.body, /lock you out/);
     assert.deepEqual(listed(), ["ha.example.org", "stage.example.org"]);

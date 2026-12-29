@@ -8,7 +8,7 @@ import * as dgram from "node:dgram";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { udpPort } from "./fixtures/free-port.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -189,14 +189,14 @@ describe("a helper output bound to this server", () => {
     assert.ok(replies.length > before, "the probe was never answered");
   }
 
-  let lines: string[] = [];
+  let said: ReturnType<typeof recordConsole>;
   beforeEach((t) => {
-    lines = captureConsole(t, "log");
+    said = recordConsole(t);
   });
   afterEach(() => {
     mock.timers.reset();
   });
-  const seenLines = () => lines.filter((l) => l.includes("[output-helper] output seen"));
+  const seenLines = () => said.text("log").filter((l) => l.includes("[output-helper] output seen"));
 
   test("is not logged as 'output seen' however long it keeps probing", async () => {
     // The line is once per output HEARD, so a bound one - which is not a candidate
@@ -309,9 +309,9 @@ describe("an output released on one server is set up on another", () => {
     return (await answered(ms)) ? replies[0] : null;
   }
 
-  let lines: string[] = [];
+  let said: ReturnType<typeof recordConsole>;
   beforeEach((t) => {
-    lines = captureConsole(t, "log");
+    said = recordConsole(t);
   });
   afterEach(async () => {
     await serveAs(TEST_SERVER);
@@ -325,7 +325,7 @@ describe("an output released on one server is set up on another", () => {
     await updateDevices((cur) => release(cur, device.id));
     assert.equal(await exchange(probes.boundToA), want.aReleased, "A's answer to a released output did not say so");
     assert.equal(await exchange(probes.boundToA), want.aReleased);
-    const told = lines.filter((l) => l.includes("still names this server"));
+    const told = said.text("log").filter((l) => l.includes("still names this server"));
     assert.deepEqual(
       told,
       [`[kiosk-responder] ${device.id} still names this server but is not set up here; told it so`],

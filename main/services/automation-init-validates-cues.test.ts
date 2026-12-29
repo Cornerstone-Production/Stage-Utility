@@ -27,9 +27,10 @@ import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+const said = recordConsole();
 const TMP = tempDataDir("cue-init-validate-", { home: true });
 
 /** One call-by-name cue, exactly as automation-rules.json stores it. */
@@ -72,7 +73,9 @@ const { automationEngine } = await import("./automation-engine.js");
 let warnings: string[] = [];
 
 before(async () => {
-  warnings = await captureConsoleDuringAsync(["warn"], () => automationEngine.init());
+  said.lines.length = 0;
+  await automationEngine.init();
+  warnings = said.text("warn");
 });
 
 describe("init() runs the write path's own validation over the loaded rules", () => {

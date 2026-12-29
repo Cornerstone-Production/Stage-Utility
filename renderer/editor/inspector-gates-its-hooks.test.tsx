@@ -26,7 +26,8 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import type { LayoutObject, LayoutObjectConfig } from "@main/types/views.js";
-import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { idleReads } from "../test-fixtures/idle-reads.js";
@@ -34,20 +35,13 @@ import { idleReads } from "../test-fixtures/idle-reads.js";
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, act } = await appProviders();
 const { Inspector } = await import("./inspector.js");
 const { LAYOUT_OBJECTS } = await import("../main/layout-objects.js");
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await settle();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(resetClientCaches);
 
 /** What each gated hook costs: the request it makes and the channel it holds. */
 const SOURCES = {
@@ -121,24 +115,15 @@ async function mountInspector(type: string, config: object = {}) {
     style: spec.style(),
   } as LayoutObject;
   const noop = () => {};
-  await act(async () => {
-    render(
-      React.createElement(
-        QueryClientProvider,
-        { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-        React.createElement(
-          TooltipProvider,
-          null,
-          React.createElement(Inspector, {
-            o, viewId: "v1", viewName: "Test", draftObjects: [], canvas: { width: 1920, height: 1080, background: null },
-            parentW: 1920, parentH: 1080, nested: false, locked: false,
-            onGeom: noop, onStyle: noop, onResetLook: noop, onReorder: noop, onDuplicate: noop, onRemove: noop,
-            onReparentOut: noop, onToggleLock: noop, onSaveGroup: noop, onSnapToGrid: noop, onBound: noop, onConfig: noop,
-          }),
-        ),
-      ),
-    );
-  });
+  await mountInAct(
+    render,
+    <Inspector
+      o={o} viewId="v1" viewName="Test" draftObjects={[]} canvas={{ width: 1920, height: 1080, background: null }}
+      parentW={1920} parentH={1080} nested={false} locked={false}
+      onGeom={noop} onStyle={noop} onResetLook={noop} onReorder={noop} onDuplicate={noop} onRemove={noop}
+      onReparentOut={noop} onToggleLock={noop} onSaveGroup={noop} onSnapToGrid={noop} onBound={noop} onConfig={noop}
+    />,
+  );
   await settle();
   await settle();
   // The report is debounced 200 ms after the channel set last changed.

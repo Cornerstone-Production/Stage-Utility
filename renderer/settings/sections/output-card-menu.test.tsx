@@ -12,9 +12,10 @@
 // Every id and name below is INVENTED. This is a public repository.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
 import { installRenderDom, mountInAct, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
@@ -27,17 +28,12 @@ fakeNetwork({
   "GET /api/state": DEFAULT_STAGE_STATE,
 });
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, screen, fireEvent, act, within } = await appProviders();
 const React = (await import("react")).default;
 const { OutputRow } = await import("./outputs-section.js");
 type OutputRowProps = import("./outputs-section.js").OutputRowProps;
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-after(async () => { await settle(); teardown(); });
-beforeEach(() => { cleanup(); });
-afterEach(async () => { cleanup(); await settle(); });
+after(teardown);
 
 const noop = () => {};
 
@@ -64,13 +60,7 @@ async function card(over: Partial<OutputRowProps> = {}, routed = true) {
     onRequestNewView: noop,
     ...over,
   };
-  await mountInAct(render, 
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(TooltipProvider, null, React.createElement(OutputRow, props)),
-    ),
-  );
+  return mountInAct(render, React.createElement(OutputRow, props));
 }
 
 async function openMenu(): Promise<void> {
@@ -224,7 +214,7 @@ describe("Rename view", () => {
       fireEvent.change(nameField()!, { target: { value: "Taken name" } });
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Rename" }));
       await settle();
     });
     assert.equal(nameField()?.value, "Taken name", "a refused rename closed the dialog and dropped the typed name");
@@ -233,9 +223,9 @@ describe("Rename view", () => {
 
 describe("the card keeps what an operator reaches for while working", () => {
   test("the name, its view picker and the Open link are on the card, not in the menu", async () => {
-    await card();
-    assert.ok(screen.getByLabelText("Display name"));
-    assert.ok(screen.getByText("The view"));
-    assert.ok(screen.getByRole("link", { name: /^Open/ }));
+    const page = await card();
+    assert.ok(within(page.container).getByLabelText("Display name"));
+    assert.ok(within(page.container).getByText("The view"));
+    assert.ok(within(page.container).getByRole("link", { name: /^Open/ }));
   });
 });

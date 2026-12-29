@@ -13,14 +13,16 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { strToU8, zipSync } from "fflate";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
+// The import logs what it decides; no test here reads it.
+recordConsole();
 const TMP = tempDataDir("stage-arc-baptism-", { home: true });
 await fs.mkdir(path.join(TMP, "baptism.json"));
 
 const { buildArchive, importArchive } = await import("./archive-bundle.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
-const { captureConsole } = await import("../fixtures/capture-console.js");
 
 const KEY = "st1:p1:t1";
 const DATE = "2026-10-18";
@@ -46,16 +48,14 @@ describe("with baptism.json there and unreadable", () => {
     await assert.rejects(buildArchive(), { name: "StoreReadError", code: "EISDIR", message: /^baptism\.json could not be read/ });
   });
 
-  it("an import that would add sessions refuses before writing anything", async (t) => {
-    captureConsole(t, "error");
+  it("an import that would add sessions refuses before writing anything", async () => {
     // A whole session, so the refusal is the store's, not the archive check's.
     const session = { id: "b1", startedAt: `${DATE}T14:00:00.000Z`, finishedAt: `${DATE}T14:30:00.000Z`, people: [], title: null, serviceTypeId: null, planId: null };
     await assert.rejects(importArchive(archive([session])), { name: "StoreReadError", message: /^baptism\.json/ });
     assert.equal(await splHistoryStore.get(KEY), null, "a record was written before the refusal");
   });
 
-  it("an import with no sessions to add still runs", async (t) => {
-    captureConsole(t, "error");
+  it("an import with no sessions to add still runs", async () => {
     const res = await importArchive(archive([]));
     assert.deepEqual(res.added, [KEY]);
   });

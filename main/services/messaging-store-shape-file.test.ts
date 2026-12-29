@@ -8,9 +8,10 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+const said = recordConsole();
 const DATA = tempDataDir("messaging-shape-");
 
 fs.writeFileSync(
@@ -19,12 +20,10 @@ fs.writeFileSync(
   JSON.stringify({ version: 3, groups: "Green room", quickMessages: { 0: "Walk now" } }),
 );
 
-let loaded!: typeof import("./messaging-store.js");
-const warned = await captureConsoleDuringAsync(["warn"], async () => {
-  loaded = await import("./messaging-store.js");
-  await loaded.messagingStore.init();
-});
-const { messagingStore } = loaded;
+said.lines.length = 0;
+const { messagingStore } = await import("./messaging-store.js");
+await messagingStore.init();
+const warned = said.text("warn");
 
 test("a field that is not a list is named, one that is absent is not, and the read is not clean", () => {
   const lines = warned.filter((l) => l.startsWith("[messages] messaging.json"));

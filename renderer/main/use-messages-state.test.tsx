@@ -10,6 +10,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, readLedger, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork, ok } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
@@ -92,15 +93,6 @@ describe("the messages channel and the server clock", () => {
       throw new Error("down");
     };
   };
-  const quietly = async (fn: () => Promise<void>) => {
-    const warn = console.warn;
-    console.warn = () => {};
-    try {
-      await fn();
-    } finally {
-      console.warn = warn;
-    }
-  };
 
   test("the read is never served from a cache: it is a clock sample", async () => {
     answer = async () => state(Date.now());
@@ -111,43 +103,40 @@ describe("the messages channel and the server clock", () => {
     assert.ok(inits().every((i) => i?.cache === "no-store"), `the read went out as ${JSON.stringify(inits())}`);
   });
 
-  test("a live frame is a reading, unpaired, and two components subscribing to one frame feed it once", async () => {
+  test("a live frame is a reading, unpaired, and two components subscribing to one frame feed it once", async (t) => {
     readFails();
-    await quietly(async () => {
-      mount();
-      mount();
-      await settle();
-      await act(async () => FakeEventSource.last!.push("messages:state", state(1_000_000, 2)));
-    });
+    recordConsole(t);
+    mount();
+    mount();
+    await settle();
+    await act(async () => FakeEventSource.last!.push("messages:state", state(1_000_000, 2)));
     assert.deepEqual(readings, [[1_000_000, undefined]]);
   });
 
-  test("two live frames a second apart set a clock whose read failed", async () => {
+  test("two live frames a second apart set a clock whose read failed", async (t) => {
     readFails();
-    await quietly(async () => {
-      mount();
-      await settle();
-      await act(async () => FakeEventSource.last!.push("messages:state", state(Date.now() - HOUR, 2)));
-      await new Promise((r) => setTimeout(r, 1_100));
-      await act(async () => FakeEventSource.last!.push("messages:state", state(Date.now() - HOUR, 3)));
-    });
+    recordConsole(t);
+    mount();
+    await settle();
+    await act(async () => FakeEventSource.last!.push("messages:state", state(Date.now() - HOUR, 2)));
+    await new Promise((r) => setTimeout(r, 1_100));
+    await act(async () => FakeEventSource.last!.push("messages:state", state(Date.now() - HOUR, 3)));
     await eventually(() => assert.equal(serverClock.synced(), true));
     assert.ok(Math.abs(skew() + HOUR) < 2_000, `${skew()}`);
   });
 
-  test("a replayed frame is this page's own cache, and is not a reading", async () => {
+  test("a replayed frame is this page's own cache, and is not a reading", async (t) => {
     readFails();
-    await quietly(async () => {
-      mount();
-      await settle();
-      cleanup();
-      // Nobody is listening when this frame arrives; the page's cache keeps it.
-      await act(async () => FakeEventSource.last!.push("messages:state", state(Date.now() - 24 * HOUR, 2)));
-      readings.length = 0;
-      // A late subscriber is handed the cached frame.
-      mount();
-      await settle();
-    });
+    recordConsole(t);
+    mount();
+    await settle();
+    cleanup();
+    // Nobody is listening when this frame arrives; the page's cache keeps it.
+    await act(async () => FakeEventSource.last!.push("messages:state", state(Date.now() - 24 * HOUR, 2)));
+    readings.length = 0;
+    // A late subscriber is handed the cached frame.
+    mount();
+    await settle();
     assert.deepEqual(readings, [], "a cached frame was read as if it were the server's time now");
   });
 });

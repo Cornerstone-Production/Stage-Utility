@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("pco-verify-queue-");
@@ -34,7 +34,7 @@ test("a switch that will not load while the check lands is an error on the tile,
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown) => unhandled.push(reason);
   process.on("unhandledRejection", onUnhandled);
-  const warned = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const realTypes = pcoServicesApi.listServiceTypes.bind(pcoServicesApi);
   const realCheck = pcoServicesApi.checkCredentials;
   pcoServicesApi.checkCredentials = async () => (await pcoServicesApi.listServiceTypes()).length;
@@ -54,6 +54,7 @@ test("a switch that will not load while the check lands is an error on the tile,
     const tile = states.get("planning-center")!;
     assert.equal(tile.connection, "error");
     assert.match(tile.message ?? "", /settings\.json is unreadable/);
+    const warned = said.text("warn");
     assert.ok(warned.some((l) => l.startsWith("[integration-manager]") && l.includes("settings.json is unreadable")), warned.join(" / "));
   } finally {
     process.off("unhandledRejection", onUnhandled);
@@ -71,7 +72,7 @@ test("credentials that work but a live poller that will not start is an error on
   const realCheck = pcoServicesApi.checkCredentials;
   pcoServicesApi.checkCredentials = async () => (await pcoServicesApi.listServiceTypes()).length;
   const realStart = livePoller.start.bind(livePoller);
-  const errors = captureConsole(t, "error");
+  const said = recordConsole(t);
   pcoServicesApi.listServiceTypes = async () => [];
   livePoller.start = () => {
     throw new Error(`poller exploded reading '${dataDir}/live-state.json'`);
@@ -84,6 +85,7 @@ test("credentials that work but a live poller that will not start is an error on
     assert.match(tile.message ?? "", /credentials work.*live poller could not start.*poller exploded/i);
     // The tile goes to every browser over SSE: no path of the server's on it.
     assert.ok(!(tile.message ?? "").includes(dataDir), `the tile names the data folder: ${tile.message}`);
+    const errors = said.text("error");
     assert.ok(errors.some((l) => l.startsWith("[integration-manager] could not restart the live poller")), errors.join(" / "));
   } finally {
     pcoServicesApi.listServiceTypes = realTypes;

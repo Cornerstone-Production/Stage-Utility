@@ -9,6 +9,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-baptism-flush-", { home: true });
@@ -96,8 +97,7 @@ describe("the debounced save after a press", () => {
     timer.reset();
     await timer.flush();
     let calls = 0;
-    t.mock.method(console, "error", () => {});
-    t.mock.method(console, "log", () => {});
+    recordConsole(t);
     const realSave = baptismStore.saveCurrent.bind(baptismStore);
     const saves: Promise<void>[] = [];
     t.mock.method(baptismStore, "saveCurrent", (s: BaptismState) => {
@@ -134,8 +134,7 @@ describe("a flush during a failing save", () => {
   it("leaves no retry armed behind it", async (t) => {
     timer.reset();
     await timer.flush();
-    t.mock.method(console, "error", () => {});
-    t.mock.method(console, "log", () => {});
+    recordConsole(t);
     let calls = 0;
     let failInFlight!: () => void;
     t.mock.method(baptismStore, "saveCurrent", async () => {

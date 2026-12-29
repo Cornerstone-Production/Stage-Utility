@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { after, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-allowed-ids-boot-", { home: true });
@@ -41,8 +41,9 @@ after(() => {
 const storedIds = async (): Promise<unknown> => JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8")).allowedServiceTypeIds;
 
 test("boot names the entries a restore would drop, holds only the rest, and leaves the file as it is", async (t) => {
-  const lines = captureConsole(t, "warn");
+  const heard = recordConsole(t);
   await configSnapshot.checkOnDisk();
+  const lines = heard.text("warn");
   const said = lines.filter((l) => l.startsWith("[settings] stored allowedServiceTypeIds"));
   assert.equal(said.length, 1, lines.join("\n"));
   assert.match(said[0]!, /2 not text, 1 not one line of at most 64 characters dropped/);

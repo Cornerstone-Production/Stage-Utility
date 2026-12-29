@@ -17,8 +17,11 @@ import assert from "node:assert/strict";
 import * as http from "node:http";
 import { after, before, test } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { until } from "./fixtures/within.js";
+
+const said = recordConsole();
 
 tempDataDir("stage-event-bounds-", { home: true });
 // Bound before remote-server.ts reads it, and handed to its listen.
@@ -31,27 +34,14 @@ const { MAX_EVENT_STREAMS, MAX_POLL_CLIENTS } = await import("./event-stream.js"
 
 const server = new RemoteServer();
 
-/** Every [events] line the server writes while this file runs. */
-const eventLines: string[] = [];
-const realLog = console.log;
-const realWarn = console.warn;
-const collect =
-  (real: (...args: unknown[]) => void) =>
-  (...args: unknown[]): void => {
-    const line = args.map(String).join(" ");
-    if (line.startsWith("[events]")) eventLines.push(line);
-    real(...args);
-  };
+/** Every [events] line the server has written at log or warn since a test emptied `said.lines`. */
+const eventLines = () => said.text("log", "warn").filter((l) => l.startsWith("[events]"));
 
 before(async () => {
-  console.log = collect(realLog);
-  console.warn = collect(realWarn);
   await server.start();
 });
 
 after(async () => {
-  console.log = realLog;
-  console.warn = realWarn;
   await server.stop();
 });
 
@@ -72,15 +62,15 @@ function openStream(): Promise<{ status: number; close: () => void }> {
 }
 
 test("a hundred streams opening and closing are a line or two on /log, and the last says where the count settled", async () => {
-  eventLines.length = 0;
+  said.lines.length = 0;
   for (let i = 0; i < 100; i++) {
     const s = await openStream();
     s.close();
     await until(() => channelSubscriberCount("bounds:any") === 0, "the server never saw the stream close");
   }
-  assert.ok(eventLines.length >= 1, "the first change is said at once");
-  assert.ok(eventLines.length <= 3, `one line per connect and close:\n${eventLines.slice(0, 6).join("\n")}`);
-  await until(() => /^\[events\] 0 streams, 0 poll clients \(was /.test(eventLines.at(-1) ?? ""), () => `the count never settled on /log: ${eventLines.at(-1)}`, 12_000);
+  assert.ok(eventLines().length >= 1, "the first change is said at once");
+  assert.ok(eventLines().length <= 3, `one line per connect and close:\n${eventLines().slice(0, 6).join("\n")}`);
+  await until(() => /^\[events\] 0 streams, 0 poll clients \(was /.test(eventLines().at(-1) ?? ""), () => `the count never settled on /log: ${eventLines().at(-1)}`, 12_000);
 });
 
 test("past the most streams it holds the server refuses the next 503 with the reason, says so once, and takes one again when one closes", async () => {
@@ -91,12 +81,12 @@ test("past the most streams it holds the server refuses the next 503 with the re
       assert.equal(s.status, 200, `stream ${i + 1} of ${MAX_EVENT_STREAMS}`);
       open.push(s);
     }
-    eventLines.length = 0;
+    said.lines.length = 0;
     const refused = await refusedStream();
     assert.equal(refused.status, 503);
     assert.match(refused.body, /too many event streams are open/);
     assert.equal((await refusedStream()).status, 503);
-    const refusals = eventLines.filter((l) => l.includes("refused one"));
+    const refusals = eventLines().filter((l) => l.includes("refused one"));
     assert.equal(refusals.length, 1, `a line per refusal:\n${refusals.join("\n")}`);
     assert.match(refusals[0]!, /^\[events\] event streams: refused one, \d+ are open, the most this server holds/);
 
@@ -143,10 +133,10 @@ test("past the most poll clients it holds a new cid is refused 503, and one it a
   for (let i = 0; i < MAX_POLL_CLIENTS; i++) {
     assert.equal((await poll(`bounds-${i}`)).status, 200, `poll client ${i + 1} of ${MAX_POLL_CLIENTS}`);
   }
-  eventLines.length = 0;
+  said.lines.length = 0;
   const refused = await poll("bounds-one-too-many");
   assert.equal(refused.status, 503);
   assert.match(refused.body, /too many poll clients/);
   assert.equal((await poll("bounds-0")).status, 200, "a client already held keeps polling");
-  assert.equal(eventLines.filter((l) => /^\[events\] poll clients: refused one, \d+ are polling/.test(l)).length, 1);
+  assert.equal(eventLines().filter((l) => /^\[events\] poll clients: refused one, \d+ are polling/.test(l)).length, 1);
 });

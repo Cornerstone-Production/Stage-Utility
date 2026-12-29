@@ -22,7 +22,7 @@ import * as path from "node:path";
 import { beforeEach, describe, mock, test, type TestContext } from "node:test";
 import type { Failure } from "../types/devices.js";
 import type { ConnectionState } from "../types/integrations.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { makeCertificate, startSelfSignedServer } from "./fixtures/self-signed-page.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { sleep, until, within } from "./fixtures/within.js";
@@ -70,9 +70,11 @@ const { secretsStore } = await import("./secrets.js");
 const { MASK } = await import("./mask.js");
 const { providerRegistry } = await import("../providers/registry.js");
 
-let warned: string[] = [];
+let said: ReturnType<typeof recordConsole>;
+/** What the code under test has warned so far. */
+const warned = () => said.text("warn");
 beforeEach((t) => {
-  warned = captureConsole(t, "warn");
+  said = recordConsole(t);
 });
 
 describe("a Spectera connection", () => {
@@ -94,8 +96,9 @@ describe("a Spectera connection", () => {
     const list = await commit(id, { host: "attacker.example" });
     assert.equal(await password(id), undefined, "the password survived a move to another host");
     assert.equal(list.find((c) => c.id === id)?.config.password, "", "the panel should be told the field is empty now");
-    assert.ok(warned.some((l) => l.startsWith("[wireless] cleared the stored password") && l.includes("attacker.example")), warned.join("\n"));
-    assert.ok(!warned.join("\n").includes("entered-for-a"), "the log carried the password itself");
+    assert.ok(warned().some((l) => l.startsWith("[wireless] cleared the stored password") && l.includes("attacker.example")), warned().join("\n"));
+    // Every line at every level, from the start of the test: the password is in none.
+    assert.ok(!said.everything().includes("entered-for-a"), "the log carried the password itself");
   });
 
   test("on another port, too", async () => {
@@ -147,7 +150,7 @@ describe("a Spectera connection", () => {
     }
   });
 
-  test("running, is not reconnected by a blank field saved where none was set", async (t) => {
+  test("running, is not reconnected by a blank field saved where none was set", async () => {
     // The panel saves "" for a field it shows empty: the same setting as none,
     // which must not bounce a live receiver mid-service.
     const dialled: string[] = [];
@@ -160,8 +163,10 @@ describe("a Spectera connection", () => {
     try {
       await wirelessManager.updateConnection({ id, patch: { enabled: true } });
       await until(() => dialled.length > 0, "the base station to be dialled");
-      const logged = captureConsole(t, "log");
+      said.lines.length = 0;
       await wirelessManager.updateConnection({ id, patch: { config: { ...config, password: MASK, unused: "" } } });
+      // A check that something was not said: every level, where the old capture read only log.
+      const logged = said.text();
       assert.ok(!logged.some((l) => l.includes("reconnecting changed connection")), `a blank field reconnected a running connection: ${logged.join("\n")}`);
     } finally {
       await wirelessManager.updateConnection({ id, patch: { enabled: false } });
@@ -173,8 +178,8 @@ describe("a Spectera connection", () => {
     const id = await connection({ host: "spectera-a.example", password: "entered-for-a" });
     await wirelessManager.updateConnection({ id, patch: { providerId: "shure-ulxd" } });
     assert.equal(await password(id), undefined);
-    const line = warned.find((l) => l.startsWith("[wireless] cleared the stored password"));
-    assert.ok(line, warned.join("\n"));
+    const line = warned().find((l) => l.startsWith("[wireless] cleared the stored password"));
+    assert.ok(line, warned().join("\n"));
     // Same host either side, so the line has to name the provider to say what moved.
     assert.match(line, /sennheiser-spectera/);
     assert.match(line, /shure-ulxd/);
@@ -370,7 +375,7 @@ describe("a pulled feed", () => {
     assert.ok(r.ok, JSON.stringify(r));
     assert.equal(await password(id), undefined, "the password survived a move to another camera");
     assert.equal((r as { feed: { hasPassword?: boolean } }).feed.hasPassword, false, "the editor should be told none is saved now");
-    assert.ok(warned.some((l) => l.startsWith("[video]") && l.includes("cleared the stored password") && l.includes("attacker.example")), warned.join("\n"));
+    assert.ok(warned().some((l) => l.startsWith("[video]") && l.includes("cleared the stored password") && l.includes("attacker.example")), warned().join("\n"));
   });
 
   test("keeps it for a new path, port or protocol on the same camera", async () => {
@@ -381,7 +386,7 @@ describe("a pulled feed", () => {
     assert.ok((await move(id, "rtsp://cam-a.example:8554/other")).ok);
     assert.ok((await move(id, "srt://cam-a.example:9000")).ok);
     assert.equal(await password(id), "a-long-enough-passphrase");
-    assert.deepEqual(warned.filter((l) => l.includes("cleared the stored password")), []);
+    assert.deepEqual(warned().filter((l) => l.includes("cleared the stored password")), []);
   });
 
   test("loses it when the camera's address goes from rtsps to plain rtsp: it would travel in the clear", async () => {
@@ -420,7 +425,7 @@ describe("a pulled feed", () => {
     assert.ok(made.ok, JSON.stringify(made));
     assert.equal((made as { feed: { id: string } }).feed.id, "porch-cam", "precondition: the new feed took the old slot's id");
     assert.equal(await password("porch-cam"), undefined, "the new feed would dial its camera with another camera's password");
-    assert.ok(warned.some((l) => l.startsWith("[video] Porch cam: cleared a password left behind")), warned.join("\n"));
+    assert.ok(warned().some((l) => l.startsWith("[video] Porch cam: cleared a password left behind")), warned().join("\n"));
   });
 
   test("replaced by an import with an address on another camera loses it, and the log says so", async () => {
@@ -429,7 +434,7 @@ describe("a pulled feed", () => {
     assert.ok(result.ok, JSON.stringify(result));
     assert.deepEqual(result.report.passwordsCleared, [`Cam ${n}`]);
     assert.equal(await password(id), undefined, "an import moved the feed and kept the old camera's password");
-    assert.ok(warned.some((l) => l.startsWith(`[video] Cam ${n}: cleared the stored password`) && l.includes("attacker.example")), warned.join("\n"));
+    assert.ok(warned().some((l) => l.startsWith(`[video] Cam ${n}: cleared the stored password`) && l.includes("attacker.example")), warned().join("\n"));
   });
 
   // The order matters, not only the outcome: written the other way round, the
@@ -515,7 +520,7 @@ describe("a Spectera connection's remembered certificate", () => {
       await wirelessManager.updateConnection({ id, patch });
       assert.equal(listed(id)?.certificate ?? null, null, `a ${what} change kept the old address's certificate`);
       assert.equal((await onDisk(id))?.tlsPin, undefined, "the file still holds the forgotten certificate");
-      assert.ok(warned.includes(`[spectera] ${name}: address or provider changed; remembered certificate forgotten`), warned.join("\n"));
+      assert.ok(warned().includes(`[spectera] ${name}: address or provider changed; remembered certificate forgotten`), warned().join("\n"));
     });
   }
 
@@ -650,7 +655,7 @@ describe("a Spectera connection's remembered certificate", () => {
     const report = wirelessManager as unknown as { onCertificate(id: string, e: unknown, from: unknown): Promise<void> };
     await report.onCertificate(id, { pin: { certPem: c.pem, certSha256: c.certSha256, spkiSha256: c.spkiSha256, trustedAt: TRUSTED_AT } }, { providerId: "sennheiser-spectera", config: oldConfig });
     assert.equal(listed(id)?.certificate, null, "the old address's certificate was remembered for the new one");
-    assert.ok(warned.some((l) => l.startsWith("[spectera]") && l.includes("read at spectera-a.example")), warned.join("\n"));
+    assert.ok(warned().some((l) => l.startsWith("[spectera]") && l.includes("read at spectera-a.example")), warned().join("\n"));
   });
 
   test("is remembered from the first connection and saved, without reconnecting it", async () => {
@@ -658,11 +663,7 @@ describe("a Spectera connection's remembered certificate", () => {
     const station = await startSelfSignedServer((_req, res) => res.writeHead(401).end(), presented);
     const list = await wirelessManager.addConnection({ name: "Live base", providerId: "sennheiser-spectera" });
     const id = list[list.length - 1]!.id;
-    const lines: string[] = [];
-    const log = console.log;
-    console.log = (...a: unknown[]) => {
-      lines.push(a.map(String).join(" "));
-    };
+    said.lines.length = 0;
     try {
       // A `tlsPin` in config, as a crafted form could post: the driver must
       // never be handed it, or it would refuse the certificate presented.
@@ -671,10 +672,12 @@ describe("a Spectera connection's remembered certificate", () => {
       await until(() => listed(id)?.certificate != null, "the first connection's certificate to be remembered");
       assert.equal(listed(id)?.certificate?.sha256, sha(presented.cert), "the remembered certificate is not the one presented");
       assert.deepEqual(Object.keys((await onDisk(id))?.tlsPin ?? {}).sort(), ["certPem", "trustedAt"], "the file should keep the certificate and its date only");
+      const lines = said.text("log");
       assert.ok(lines.some((l) => l.startsWith("[spectera] localhost:") && l.includes("certificate remembered")), lines.join("\n"));
-      assert.ok(!lines.some((l) => l.includes("reconnecting changed connection")), `saving the certificate reconnected: ${lines.join("\n")}`);
+      // A check that something was not said: every level, where the old capture read only log.
+      const everything = said.text();
+      assert.ok(!everything.some((l) => l.includes("reconnecting changed connection")), `saving the certificate reconnected: ${everything.join("\n")}`);
     } finally {
-      console.log = log;
       await wirelessManager.updateConnection({ id, patch: { enabled: false } });
       await station.close();
     }

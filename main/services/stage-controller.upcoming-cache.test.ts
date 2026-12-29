@@ -13,15 +13,20 @@
 
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { PcoReadCache } from "./pco-read-cache.js";
+
+// One recorder for the file. A test that reads what was logged empties it first.
+const heard = recordConsole();
+/** What the code logged since the test emptied `heard`, at the levels the old capture read. */
+const lines = (): string[] => heard.text("log", "warn");
 
 tempDataDir("upcoming-cache-");
 
 const { stageController } = await import("./stage-controller.js");
 const { UPCOMING_CACHE_MS, UPCOMING_PARTIAL_CACHE_MS } = await import("./upcoming-plans.js");
 const { PCO_FAILURE_HOLD_MS: UPCOMING_OUTAGE_CACHE_MS } = await import("./pco-read-cache.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { pcoHttp } = await import("./pco-http.js");
 const { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } = await import("./fixtures/pco-request.js");
 
@@ -83,7 +88,6 @@ async function listAt(t: { mock: { method: (o: object, n: string, f: () => numbe
 
 describe("getUpcomingPlanList caching", () => {
   it("reuses a whole list for the full five minutes", async (t) => {
-    captureConsole(t, "log", "warn");
     await listAt(t, 0);
     assert.equal(reads.length, 2);
     await listAt(t, UPCOMING_CACHE_MS - 1);
@@ -93,11 +97,11 @@ describe("getUpcomingPlanList caching", () => {
   });
 
   it("asks again within thirty seconds when a service type was missing, and gets it back", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    heard.lines.length = 0;
     failing.add("2");
     const first = await listAt(t, 0);
     assert.deepEqual(first.plans.map((p) => p.serviceTypeId), ["1"]);
-    assert.equal(lines.filter((l) => l.includes("[plans] upcoming list incomplete")).length, 1);
+    assert.equal(lines().filter((l) => l.includes("[plans] upcoming list incomplete")).length, 1);
 
     await listAt(t, UPCOMING_PARTIAL_CACHE_MS - 1);
     assert.equal(reads.length, 2, "a partial list was read again before its short window");
@@ -110,8 +114,8 @@ describe("getUpcomingPlanList caching", () => {
   it("says a type that stays down once per outage, and says when it is back", async (t) => {
     // A partial list is reused for thirty seconds, so a type that is down for ten
     // minutes is read on about twenty refreshes. The line used to come out on each.
-    const lines = captureConsole(t, "log", "warn");
-    const incomplete = () => lines.filter((l) => l.includes("[plans] upcoming list incomplete"));
+    heard.lines.length = 0;
+    const incomplete = () => lines().filter((l) => l.includes("[plans] upcoming list incomplete"));
     failing.add("2");
     for (let i = 0; i < 4; i++) await listAt(t, i * (UPCOMING_PARTIAL_CACHE_MS + 1));
     assert.equal(reads.filter((id) => id === "2").length, 4, "the list was reused instead of read each time, so this proves nothing");
@@ -121,10 +125,10 @@ describe("getUpcomingPlanList caching", () => {
     failing.clear();
     const lastFail = 3 * (UPCOMING_PARTIAL_CACHE_MS + 1);
     await listAt(t, lastFail + UPCOMING_PARTIAL_CACHE_MS + 1);
-    const back = () => lines.filter((l) => l.includes("Wednesday can be read again"));
+    const back = () => lines().filter((l) => l.includes("Wednesday can be read again"));
     assert.equal(back().length, 0, "recovery was announced inside the settle window, where a flapping type would repeat it");
     await listAt(t, lastFail + UPCOMING_PARTIAL_CACHE_MS + 1 + UPCOMING_CACHE_MS + 1);
-    assert.equal(back().length, 1, `the recovery line: ${JSON.stringify(lines)}`);
+    assert.equal(back().length, 1, `the recovery line: ${JSON.stringify(lines())}`);
 
     // And the next outage is news again.
     failing.add("2");
@@ -135,8 +139,8 @@ describe("getUpcomingPlanList caching", () => {
   it("says once that the list is unavailable while every type stays down, and when it is back", async (t) => {
     // An unavailable answer is held for thirty seconds, so these requests come
     // further apart than that: each reads Planning Center again and lands on it.
-    const lines = captureConsole(t, "log", "warn");
-    const down = () => lines.filter((l) => l.includes("[plans] upcoming list unavailable"));
+    heard.lines.length = 0;
+    const down = () => lines().filter((l) => l.includes("[plans] upcoming list unavailable"));
     failing.add("1");
     failing.add("2");
     for (let i = 0; i < 4; i++) await listAt(t, i * (UPCOMING_OUTAGE_CACHE_MS + 1));
@@ -145,11 +149,10 @@ describe("getUpcomingPlanList caching", () => {
 
     failing.clear();
     await listAt(t, 3 * (UPCOMING_OUTAGE_CACHE_MS + 1) + UPCOMING_CACHE_MS + 1);
-    assert.equal(lines.filter((l) => l.includes("[plans] upcoming list available again")).length, 1, JSON.stringify(lines));
+    assert.equal(lines().filter((l) => l.includes("[plans] upcoming list available again")).length, 1, JSON.stringify(lines()));
   });
 
   it("names the types it could not read in full, and none when it read them all", async (t) => {
-    captureConsole(t, "log", "warn");
     assert.equal("incompleteTypeIds" in (await listAt(t, 0)), false, "a whole list named types it had read");
 
     failing.add("2");
@@ -162,7 +165,6 @@ describe("getUpcomingPlanList caching", () => {
 
   it("names a type whose recent plans failed, though its upcoming plans came back", async (t) => {
     // The list keeps those plans, and the type is still partly unread: a plan from the recent half is missing, not gone.
-    captureConsole(t, "log", "warn");
     recentFailing.add("1");
     const list = await listAt(t, 0);
     assert.deepEqual(list.plans.map((p) => p.serviceTypeId).sort(), ["1", "2"]);
@@ -175,8 +177,8 @@ describe("getUpcomingPlanList caching", () => {
   });
 
   it("says the refreshed list once while it is the same, and again when it changes", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
-    const said = () => lines.filter((l) => l.includes("[plans] upcoming list refreshed"));
+    heard.lines.length = 0;
+    const said = () => lines().filter((l) => l.includes("[plans] upcoming list refreshed"));
     await listAt(t, 0);
     await listAt(t, UPCOMING_CACHE_MS + 1);
     await listAt(t, 2 * UPCOMING_CACHE_MS + 2);
@@ -190,7 +192,6 @@ describe("getUpcomingPlanList caching", () => {
   });
 
   it("still labels a plan from the partial list", async (t) => {
-    captureConsole(t, "log", "warn");
     failing.add("2");
     await listAt(t, 0);
     const cached = (stageController as unknown as { cachedUpcoming: (id: string) => { title: string } | null }).cachedUpcoming("p1");
@@ -198,7 +199,7 @@ describe("getUpcomingPlanList caching", () => {
   });
 
   it("holds an unavailable answer for thirty seconds without asking Planning Center", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    heard.lines.length = 0;
     failing.add("1");
     failing.add("2");
     const first = await listAt(t, 0);
@@ -207,13 +208,12 @@ describe("getUpcomingPlanList caching", () => {
     const held = await listAt(t, UPCOMING_OUTAGE_CACHE_MS - 1);
     assert.equal(reads.length, 2, `a request inside the outage window asked Planning Center again (${reads.length} reads)`);
     assert.equal(held.unavailable, first.unavailable, "the held answer did not say the list is unavailable");
-    assert.equal(lines.filter((l) => l.includes("[plans] upcoming list unavailable")).length, 1, "a held answer was said again");
+    assert.equal(lines().filter((l) => l.includes("[plans] upcoming list unavailable")).length, 1, "a held answer was said again");
     await listAt(t, UPCOMING_OUTAGE_CACHE_MS + 1);
     assert.equal(reads.length, 4, "the outage was held past its window");
   });
 
   it("holds an unavailable answer when the service types themselves cannot be read", async (t) => {
-    captureConsole(t, "log", "warn");
     typesFail = true;
     await listAt(t, 0);
     await listAt(t, 1000);
@@ -221,7 +221,6 @@ describe("getUpcomingPlanList caching", () => {
   });
 
   it("asks again at once for an allowlist the held outage was not for", async (t) => {
-    captureConsole(t, "log", "warn");
     typesFail = true;
     await listAt(t, 0);
     ctl.state = { ...ctl.state, allowedServiceTypeIds: ["1"] };
@@ -230,7 +229,6 @@ describe("getUpcomingPlanList caching", () => {
   });
 
   it("forgets a held outage once Planning Center answers", async (t) => {
-    captureConsole(t, "log", "warn");
     typesFail = true;
     await listAt(t, 0);
     // Answered under another allowlist, then back inside the thirty seconds.
@@ -243,7 +241,6 @@ describe("getUpcomingPlanList caching", () => {
   });
 
   it("shares a read in flight with a second caller", async (t) => {
-    captureConsole(t, "log", "warn");
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -264,7 +261,6 @@ describe("getUpcomingPlanList caching", () => {
   });
 
   it("holds an outage only for the window it was asked for", async (t) => {
-    captureConsole(t, "log", "warn");
     typesFail = true;
     await listAt(t, 0);
     t.mock.method(Date, "now", () => NOW + 1000);
@@ -273,7 +269,6 @@ describe("getUpcomingPlanList caching", () => {
   });
 
   it("forgets a held outage when the allowed service types are set", async (t) => {
-    captureConsole(t, "log", "warn");
     typesFail = true;
     await listAt(t, 0);
     await stageController.setAllowedServiceTypes([]);
@@ -283,7 +278,6 @@ describe("getUpcomingPlanList caching", () => {
   });
 
   it("does not share a read in flight with a caller under another allowlist", async (t) => {
-    captureConsole(t, "log", "warn");
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -304,7 +298,6 @@ describe("getUpcomingPlanList caching", () => {
   });
 
   it("files a list under the allowlist it was read for, though that changed mid-read", async (t) => {
-    captureConsole(t, "log", "warn");
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -330,7 +323,6 @@ describe("getUpcomingPlanList caching", () => {
   });
 
   it("files an outage under the allowlist it was read for, though that changed mid-read", async (t) => {
-    captureConsole(t, "log", "warn");
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;

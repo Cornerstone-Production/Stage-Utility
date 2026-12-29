@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 
 import { ProdComService } from "./prodcom-service.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { eventually, startProdComStub, type StubEntry } from "./fixtures/prodcom-stub.js";
 import { sleep } from "./fixtures/within.js";
 
@@ -55,26 +56,6 @@ const spoken = (id: string, offsetMs = 0): StubEntry => ({
 
 const CHANNELS_B = [{ id: "CH-A", name: "Box B Channel", color: "#00F900" }];
 
-/** Run `fn` with console.log/warn/debug captured — the drop notes this file
- *  checks for are debug-level, so this one also captures console.debug. */
-async function withLogs(fn: () => Promise<void>): Promise<string[]> {
-  const lines: string[] = [];
-  const log = console.log;
-  const warn = console.warn;
-  const dbg = console.debug;
-  console.log = (...a: unknown[]) => lines.push(String(a[0]));
-  console.warn = (...a: unknown[]) => lines.push(String(a[0]));
-  console.debug = (...a: unknown[]) => lines.push(String(a[0]));
-  try {
-    await fn();
-  } finally {
-    console.log = log;
-    console.warn = warn;
-    console.debug = dbg;
-  }
-  return lines;
-}
-
 describe("a REST read started for one connection must not apply to whatever replaced it", () => {
   it("drops a backfill that lands after the connection was reconfigured to a different box", async (t: TestContext) => {
     const stubA = await startProdComStub({
@@ -91,17 +72,17 @@ describe("a REST read started for one connection must not apply to whatever repl
       await stubB.close();
     });
 
-    const lines = await withLogs(async () => {
-      svc.configure("127.0.0.1", stubA.port, null);
-      await eventually(
-        () => stubA.requests.some((r) => r.url.includes("limit=200")),
-        "box A's backfill read to be in flight",
-      );
+    const said = recordConsole(t);
+    svc.configure("127.0.0.1", stubA.port, null);
+    await eventually(
+      () => stubA.requests.some((r) => r.url.includes("limit=200")),
+      "box A's backfill read to be in flight",
+    );
 
-      svc.configure("127.0.0.1", stubB.port, null); // reconfigure mid-flight
-      await eventually(() => svc.sseUpNow, "the new SSE stream (box B) to come up");
-      await sleep(900); // past box A's held backfill answer
-    });
+    svc.configure("127.0.0.1", stubB.port, null); // reconfigure mid-flight
+    await eventually(() => svc.sseUpNow, "the new SSE stream (box B) to come up");
+    await sleep(900); // past box A's held backfill answer
+    const lines = said.text("log", "warn", "debug");
 
     assert.equal(
       svc.texts().includes("from-box-a"),
@@ -127,19 +108,19 @@ describe("a REST read started for one connection must not apply to whatever repl
       await stubB.close();
     });
 
-    const lines = await withLogs(async () => {
-      svc.configure("127.0.0.1", stubA.port, null);
-      await eventually(
-        () => stubA.requests.some((r) => r.url === "/api/v1/channels"),
-        "box A's channel read to be in flight",
-      );
+    const said = recordConsole(t);
+    svc.configure("127.0.0.1", stubA.port, null);
+    await eventually(
+      () => stubA.requests.some((r) => r.url === "/api/v1/channels"),
+      "box A's channel read to be in flight",
+    );
 
-      svc.configure("127.0.0.1", stubB.port, null); // reconfigure mid-flight
-      await eventually(() => svc.sseUpNow, "the new SSE stream (box B) to come up");
-      // Box B's own (undelayed) channel read lands well before this.
-      await eventually(() => svc.channelNames().includes("Box B Channel"), "box B's channel list to land");
-      await sleep(900); // past box A's held channel-list answer
-    });
+    svc.configure("127.0.0.1", stubB.port, null); // reconfigure mid-flight
+    await eventually(() => svc.sseUpNow, "the new SSE stream (box B) to come up");
+    // Box B's own (undelayed) channel read lands well before this.
+    await eventually(() => svc.channelNames().includes("Box B Channel"), "box B's channel list to land");
+    await sleep(900); // past box A's held channel-list answer
+    const lines = said.text("log", "warn", "debug");
 
     assert.deepEqual(
       svc.channelNames(),
@@ -166,20 +147,20 @@ describe("a REST read started for one connection must not apply to whatever repl
       await stubB.close();
     });
 
-    const lines = await withLogs(async () => {
-      svc.configure("127.0.0.1", stubA.port, null);
-      await eventually(
-        () => stubA.requests.some((r) => r.url === "/api/v1/keywords"),
-        "box A's keyword read to be in flight",
-      );
+    const said = recordConsole(t);
+    svc.configure("127.0.0.1", stubA.port, null);
+    await eventually(
+      () => stubA.requests.some((r) => r.url === "/api/v1/keywords"),
+      "box A's keyword read to be in flight",
+    );
 
-      svc.configure("127.0.0.1", stubB.port, null); // reconfigure mid-flight
-      await eventually(() => svc.sseUpNow, "the new SSE stream (box B) to come up");
-      await sleep(900); // past box A's held keyword-list answer
+    svc.configure("127.0.0.1", stubB.port, null); // reconfigure mid-flight
+    await eventually(() => svc.sseUpNow, "the new SSE stream (box B) to come up");
+    await sleep(900); // past box A's held keyword-list answer
 
-      stubB.sseSend(spoken("this-is-a-secret-message"));
-      await eventually(() => svc.texts().length > 0, "the line from box B to land");
-    });
+    stubB.sseSend(spoken("this-is-a-secret-message"));
+    await eventually(() => svc.texts().length > 0, "the line from box B to land");
+    const lines = said.text("log", "warn", "debug");
 
     assert.equal(
       svc.texts()[0],

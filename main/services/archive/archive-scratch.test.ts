@@ -10,7 +10,7 @@ import * as v8 from "node:v8";
 import * as vm from "node:vm";
 
 import { strToU8, zipSync } from "fflate";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("archive-scratch-");
@@ -56,7 +56,7 @@ async function scratchEntries(): Promise<string[]> {
 }
 
 test("an import holds one entry in memory at a time, not the archive unpacked", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   // 24 raw files of 4 MB: 96 MB unpacked. Held together, as an import once did,
   // that is 96 MB of buffers on top of the zip for the whole write phase.
   const entries = 24;
@@ -88,7 +88,7 @@ test("an import holds one entry in memory at a time, not the archive unpacked", 
 });
 
 test("a refused archive leaves no scratch behind, from inspect or import", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   // Unpacked in full, then refused for what the store holds.
   const zip = zipSync({
     "manifest.json": manifest([{ serviceKey: "st1:pR:t1", dir: "r" }]),
@@ -105,7 +105,8 @@ test("a refused archive leaves no scratch behind, from inspect or import", async
 });
 
 test("a scratch folder an earlier run left behind is removed, and a recent one kept", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
+  const lines = () => said.text("log", "warn", "error");
   const stale = path.join(scratchRoot(), "archive-import-stale");
   const recent = path.join(scratchRoot(), "archive-import-recent");
   for (const dir of [stale, recent]) {
@@ -117,18 +118,19 @@ test("a scratch folder an earlier run left behind is removed, and a recent one k
 
   await inspectArchive(zipSync({ "manifest.json": manifest([]) }));
   assert.deepEqual(await scratchEntries(), ["archive-import-recent"]);
-  assert.ok(lines.includes("[archive] removed archive-import-stale, an earlier import's scratch folder left behind"), lines.join("\n"));
+  assert.ok(lines().includes("[archive] removed archive-import-stale, an earlier import's scratch folder left behind"), lines().join("\n"));
   await fs.rm(recent, { recursive: true });
 });
 
 test("a scratch folder that will not take an entry is this box's failure, not a bad zip", (t) => {
-  captureConsole(t, "warn");
+  recordConsole(t);
   const zip = zipSync({ "a.csv": strToU8("at\n") });
   assert.throws(() => unzipBounded(zip, path.join(scratchRoot(), "missing")), ArchiveScratchError);
 });
 
 test("a scratch area that cannot be written answers 503 naming it, on an [archive] line, with no path", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
+  const lines = () => said.text("log", "warn", "error");
   await fs.mkdir(scratchRoot(), { recursive: true });
   await fs.chmod(scratchRoot(), 0o500);
   t.after(() => fs.chmod(scratchRoot(), 0o700));
@@ -141,5 +143,5 @@ test("a scratch area that cannot be written answers 503 naming it, on an [archiv
     assert.doesNotMatch(body, /not a readable zip/);
     assert.ok(!body.includes(scratchRoot()), body);
   }
-  assert.ok(lines.some((l) => l.startsWith("[archive] could not unpack the archive to its scratch folder: EACCES")), lines.join("\n"));
+  assert.ok(lines().some((l) => l.startsWith("[archive] could not unpack the archive to its scratch folder: EACCES")), lines().join("\n"));
 });

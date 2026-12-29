@@ -19,10 +19,14 @@
 
 import assert from "node:assert/strict";
 import { describe, it, before, beforeEach, after } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import type { Slot, TeamMemberDTO } from "../types/stage.js";
 import type { DeviceStatus } from "../types/devices.js";
+
+// One recorder for the file; each test starts from an empty one (see beforeEach).
+const said = recordConsole();
 
 tempDataDir("stage-slot-preview-", { home: true });
 
@@ -78,15 +82,9 @@ let asked: string[] = [];
 let answer: (serviceTypeId: string, planId: string) => TeamMemberDTO[] = () => [];
 
 const realList = pcoServicesApi.listTeamMembers.bind(pcoServicesApi);
-const warnings: string[] = [];
-let realWarn: typeof console.warn;
 
 before(() => {
   ctl.broadcast = () => {};
-  realWarn = console.warn;
-  console.warn = (...args: unknown[]) => {
-    warnings.push(args.map(String).join(" "));
-  };
   (pcoServicesApi as unknown as { listTeamMembers: unknown }).listTeamMembers = async (serviceTypeId: string, planId: string) => {
     asked.push(`${serviceTypeId}:${planId}`);
     return answer(serviceTypeId, planId);
@@ -94,7 +92,6 @@ before(() => {
 });
 
 after(async () => {
-  console.warn = realWarn;
   (pcoServicesApi as unknown as { listTeamMembers: unknown }).listTeamMembers = realList;
 });
 
@@ -109,7 +106,7 @@ beforeEach(() => {
   ctl.teamMembersKey = `${TYPE}:${LIVE_PLAN}`;
   setPcoAccount(pcoHttp, "app", "secret");
   asked = [];
-  warnings.length = 0;
+  said.lines.length = 0;
   answer = () => [];
 });
 
@@ -181,8 +178,8 @@ describe("resolveSlotsPreview", () => {
     assert.match(String(r.reason), /401 Unauthorized/);
     assert.deepEqual(names(r.slots), ["", ""], "the rows are still worth drawing");
     assert.ok(
-      warnings.some((l) => l.includes("[stage-controller] preview roster for") && l.includes("unavailable")),
-      `an operator at 9am needs a tagged line; got ${JSON.stringify(warnings)}`,
+      said.text("warn").some((l) => l.includes("[stage-controller] preview roster for") && l.includes("unavailable")),
+      `an operator at 9am needs a tagged line; got ${JSON.stringify(said.text("warn"))}`,
     );
   });
 

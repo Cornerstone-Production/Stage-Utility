@@ -11,9 +11,10 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, test } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+const said = recordConsole();
 const DATA = tempDataDir("messages-store-");
 
 const hex = (n: number) => n.toString(16).padStart(16, "0");
@@ -69,12 +70,10 @@ const FIXTURE = [
 
 fs.writeFileSync(path.join(DATA, "messages.json"), JSON.stringify({ lastClearedDate: "2026-10-07", messages: FIXTURE }));
 
-let loaded!: typeof import("./messages-store.js");
-let file!: Awaited<ReturnType<typeof import("./messages-store.js").messagesStore.load>>;
-const warned = await captureConsoleDuringAsync(["warn"], async () => {
-  loaded = await import("./messages-store.js");
-  file = await loaded.messagesStore.load();
-});
+said.lines.length = 0;
+const { messagesStore } = await import("./messages-store.js");
+const file = await messagesStore.load();
+const warned = said.text("warn");
 
 const byId = new Map(file.messages.map((m) => [m.id, m]));
 

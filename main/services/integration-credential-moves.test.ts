@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { beforeEach, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-credential-moves-", { home: true });
@@ -33,7 +33,7 @@ const CASES = [
   { id: "smaart", key: "password", config: { host: "smaart-a.example", port: 26000 } },
 ] as const;
 
-let warned: string[] = [];
+let said: ReturnType<typeof recordConsole>;
 
 function seedState(id: string): void {
   (integrationManager as unknown as { states: Map<string, unknown> }).states.set(id, {
@@ -48,7 +48,7 @@ function seedState(id: string): void {
 const stored = async (id: string, key: string) => (await secretsStore.getSecrets(id))[key];
 
 beforeEach(async (t) => {
-  warned = captureConsole(t, "warn");
+  said = recordConsole(t);
   for (const c of CASES) {
     seedState(c.id);
     await secretsStore.setSecrets(c.id, {});
@@ -87,10 +87,12 @@ for (const c of CASES) {
       const state = await integrationManager.setConfig(c.id, { ...c.config, host: "attacker.example", [c.key]: MASK });
       assert.equal(await stored(c.id, c.key), undefined, "the credential survived a move to another host");
       assert.equal(state.config[c.key], "", "the form should be told the field is empty now");
+      const warned = said.text("warn");
       const line = warned.find((l) => l.includes(`on ${c.id}:`));
       assert.ok(line, `nothing logged the cleared credential:\n${warned.join("\n")}`);
       assert.match(line, /attacker\.example/);
-      assert.ok(!line.includes("entered-for-a"), "the log line carried the credential itself");
+      // Every line at every level, from the first save on: the credential is in none.
+      assert.ok(!said.everything().includes("entered-for-a"), "the log carried the credential itself");
     });
 
     test("so does one that only changes the port", async () => {
@@ -109,7 +111,7 @@ for (const c of CASES) {
       await integrationManager.setConfig(c.id, { ...c.config, [c.key]: "entered-for-a" });
       await integrationManager.setConfig(c.id, { ...c.config, host: c.config.host.toUpperCase(), [c.key]: MASK });
       assert.equal(await stored(c.id, c.key), "entered-for-a");
-      assert.deepEqual(warned.filter((l) => l.includes("cleared the stored")), []);
+      assert.deepEqual(said.text("warn").filter((l) => l.includes("cleared the stored")), []);
     });
   });
 }

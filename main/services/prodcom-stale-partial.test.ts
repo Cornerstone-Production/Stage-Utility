@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { addBroadcastListener } from "./broadcaster.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { ProdComService } from "./prodcom-service.js";
 
 /** The service with a clock we control and its event entry point exposed. */
@@ -235,7 +236,7 @@ describe("diagnostics for a long-lived partial", () => {
   it("logs 'in progress' exactly once at 60s, even though it keeps getting unchanged re-sends", (t) => {
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     const svc = new TestProdCom();
-    const logs = t.mock.method(console, "log");
+    const said = recordConsole(t);
 
     // A real recogniser's mix: the text changes every 20s (real progress,
     // resets the TTL) with identical keepalive-style re-sends every 5s in
@@ -253,9 +254,7 @@ describe("diagnostics for a long-lived partial", () => {
 
     assert.equal(svc.lines().length, 1, "still alive at 70s — the text changes keep resetting the TTL");
 
-    const longLived = logs.mock.calls
-      .map((c) => c.arguments[0])
-      .filter((a): a is string => typeof a === "string" && a.includes("in progress for"));
+    const longLived = said.text("log").filter((l) => l.includes("in progress for"));
     assert.equal(
       longLived.length,
       1,
@@ -270,39 +269,28 @@ describe("diagnostics for a long-lived partial", () => {
   it("does not log a partial that never crosses 60s", (t) => {
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     const svc = new TestProdCom();
-    const logs = t.mock.method(console, "log");
+    const said = recordConsole(t);
 
     svc.feed(partial("EM", "brief"));
     svc.clock += 10_000;
     t.mock.timers.tick(10_000);
     svc.feed(final("EM", "brief remark"));
 
-    const longLived = logs.mock.calls
-      .map((c) => c.arguments[0])
-      .filter((a): a is string => typeof a === "string" && a.includes("in progress for"));
+    // Every level: the check is that nothing about a long-lived partial was said at all.
+    const longLived = said.text().filter((l) => l.includes("in progress for"));
     assert.equal(longLived.length, 0, "resolved well under 60s — nothing to report");
   });
 });
 
 describe("clearTranscript logs what it discards", () => {
-  it("logs the discarded partial's channel, age and counters before clearing", () => {
+  it("logs the discarded partial's channel, age and counters before clearing", (t) => {
     const svc = new TestProdCom();
-    const logs = { calls: [] as unknown[][] };
-    const original = console.log;
-    console.log = (...args: unknown[]) => {
-      logs.calls.push(args);
-    };
-    try {
-      svc.feed(partial("EM", "half a sentence"));
-      svc.clock += 12_000; // 12s old when the operator hits clear
-      svc.clearTranscript();
-    } finally {
-      console.log = original;
-    }
+    const said = recordConsole(t);
+    svc.feed(partial("EM", "half a sentence"));
+    svc.clock += 12_000; // 12s old when the operator hits clear
+    svc.clearTranscript();
 
-    const clearLines = logs.calls
-      .map((args) => args[0])
-      .filter((a): a is string => typeof a === "string" && a.startsWith("[prodcom] transcript cleared by operator"));
+    const clearLines = said.text("log").filter((l) => l.startsWith("[prodcom] transcript cleared by operator"));
     assert.equal(clearLines.length, 1, `expected exactly one operator-clear log, got: ${JSON.stringify(clearLines)}`);
     assert.equal(
       clearLines[0],
@@ -311,23 +299,14 @@ describe("clearTranscript logs what it discards", () => {
     );
   });
 
-  it("logs nothing extra when there was no partial to discard", () => {
+  it("logs nothing extra when there was no partial to discard", (t) => {
     const svc = new TestProdCom();
-    const logs = { calls: [] as unknown[][] };
-    const original = console.log;
-    console.log = (...args: unknown[]) => {
-      logs.calls.push(args);
-    };
-    try {
-      svc.feed(final("A", "already said"));
-      svc.clearTranscript();
-    } finally {
-      console.log = original;
-    }
+    const said = recordConsole(t);
+    svc.feed(final("A", "already said"));
+    svc.clearTranscript();
 
-    const clearLines = logs.calls
-      .map((args) => args[0])
-      .filter((a): a is string => typeof a === "string" && a.startsWith("[prodcom] transcript cleared by operator"));
+    // Every level: the check is that no such line was said at all.
+    const clearLines = said.text().filter((l) => l.startsWith("[prodcom] transcript cleared by operator"));
     assert.equal(clearLines.length, 0, "no live partial, so no per-partial line");
   });
 });

@@ -13,7 +13,7 @@ import { beforeEach, describe, test } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { bootServer } from "./fixtures/boot-server.js";
 
 const TMP = tempDataDir("stage-restore-checks-", { home: true });
@@ -255,8 +255,9 @@ describe("config restore checks", () => {
     const box = structuredClone(GOOD);
     for (const [file, field, entry] of KEPT) listOf(box[file], field).push(entry);
     await writeAll(box);
-    const lines = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     const bundle = await configSnapshot.build("box A");
+    const lines = heard.text("warn");
     const said = lines.filter((l) => l.startsWith("[config-snapshot] this backup carries entries nothing reads"));
     assert.equal(said.length, 1, lines.join("\n"));
     for (const [file] of KEPT) assert.ok(said[0]!.includes(file), `the backup's line does not name ${file}: ${said[0]}`);
@@ -269,14 +270,13 @@ describe("config restore checks", () => {
     const leftOut = ["video-feeds.json", "wireless-connections.json"];
     for (const [file, field, entry] of KEPT) {
       const list = listOf(await readOnDisk(file), field);
+      const good = listOf(GOOD[file], field);
       if (leftOut.includes(file)) {
-        assert.ok(!list.some((e) => JSON.stringify(e) === JSON.stringify(entry)), `${file}: an entry it cannot read was restored`);
-        assert.ok(list.length >= 1, `${file}: the good entry is gone`);
+        assert.deepEqual(list, good, `${file}: not the good entry alone`);
         assert.ok(report.leftOut.some((l) => l.startsWith(file) && l.includes("not restored")), `${file}: the reply did not say so: ${JSON.stringify(report.leftOut)}`);
         continue;
       }
-      assert.deepEqual(list.at(-1), entry, `${file}: the kept entry is not on disk as it was`);
-      assert.ok(list.length >= 2, `${file}: the good entry is gone`);
+      assert.deepEqual(list, [...good, entry], `${file}: not the good entry and then the kept one, each as it was`);
       assert.ok(report.kept.some((l) => l.startsWith(file) && l.includes("kept as it is")), `${file}: the reply did not say so: ${JSON.stringify(report.kept)}`);
     }
     assert.equal(report.leftOut.length, leftOut.length, JSON.stringify(report.leftOut));
@@ -332,7 +332,7 @@ describe("config restore checks", () => {
     }
   });
 
-  test("restores a backup whose ServiceCue files each hold one bad field, around the field, and says so", async () => {
+  test("restores a backup whose ServiceCue files each hold one bad field, around the field, and says so", async (t) => {
     // One bad field never refuses a whole backup: every other file, and every other part of
     // these three, restores, and each bad field is named on a [config-snapshot] line.
     const layouts = [
@@ -345,20 +345,14 @@ describe("config restore checks", () => {
       "servicecue-layouts.json": layouts,
       "servicecue-roles.json": [{ id: "role-audio", name: "Audio", members: ["Audio", { x: 1 }] }, { name: "No id" }],
     };
-    const warned: string[] = [];
-    const warn = console.warn;
-    console.warn = (line: unknown) => void warned.push(String(line));
-    try {
-      await configSnapshot.apply(bundleOf(files));
-    } finally {
-      console.warn = warn;
-    }
+    const heard = recordConsole(t);
+    await configSnapshot.apply(bundleOf(files));
     assert.deepEqual(await readOnDisk("servicecue-config.json"), { serviceTypeIds: ["123"] });
     assert.deepEqual(await readOnDisk("servicecue-layouts.json"), [layouts[0], { id: "l2", name: "Odd", order: 1, columnRoles: "oops" }]);
     assert.deepEqual(await readOnDisk("servicecue-roles.json"), [{ id: "role-audio", name: "Audio", members: ["Audio"] }]);
     assert.deepEqual(await readOnDisk("presets.json"), GOOD["presets.json"], "a file beside them did not restore");
     // A field's line shows what it held; an entry's names it, never shows it.
-    const said = warned.filter((l) => l.startsWith("[config-snapshot] restore: servicecue-")).map((l) => l.replace(/ (was|\(content not shown\)).*/, ""));
+    const said = heard.text("warn").filter((l) => l.startsWith("[config-snapshot] restore: servicecue-")).map((l) => l.replace(/ (was|\(content not shown\)).*/, ""));
     assert.deepEqual(said.sort(), [
       "[config-snapshot] restore: servicecue-config.json serviceTypeIds",
       '[config-snapshot] restore: servicecue-layouts.json entry 2 (id "l2", "Odd")',
@@ -559,54 +553,42 @@ describe("config restore checks", () => {
     assert.deepEqual(await readOnDisk("kiosk-devices.json"), [{ id: "dev-1", outputId: "1", macs: [], token: "" }]);
   });
 
-  test("a bound device whose id is too long is dropped with a line, and the rest restores", async () => {
-    const warned: string[] = [];
-    const orig = console.warn;
-    console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
-    try {
-      await configSnapshot.apply(
-        bundleOf({
-          "settings.json": { serverId: "5e0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b" },
-          "kiosk-devices.json": [
-            { id: "d".repeat(129), token: "", outputId: "1", macs: [] },
-            { id: "dev-2", token: "", outputId: "2", macs: [] },
-          ],
-        }),
-        { replacesOriginal: true },
-      );
-    } finally {
-      console.warn = orig;
-    }
+  test("a bound device whose id is too long is dropped with a line, and the rest restores", async (t) => {
+    const heard = recordConsole(t);
+    await configSnapshot.apply(
+      bundleOf({
+        "settings.json": { serverId: "5e0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b" },
+        "kiosk-devices.json": [
+          { id: "d".repeat(129), token: "", outputId: "1", macs: [] },
+          { id: "dev-2", token: "", outputId: "2", macs: [] },
+        ],
+      }),
+      { replacesOriginal: true },
+    );
     assert.deepEqual(await readOnDisk("kiosk-devices.json"), [{ id: "dev-2", outputId: "2", macs: [], token: "" }]);
-    assert.equal(warned.filter((l) => l.includes("[config-snapshot]") && l.includes("longer than 128")).length, 1);
+    assert.equal(heard.text("warn").filter((l) => l.includes("[config-snapshot]") && l.includes("longer than 128")).length, 1);
   });
 
-  test("a bound device repeating an earlier one's device id or screen is dropped with a line, and the rest restores", async () => {
-    const warned: string[] = [];
-    const orig = console.warn;
-    console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
-    try {
-      await configSnapshot.apply(
-        bundleOf({
-          "settings.json": { serverId: "5e0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b" },
-          "kiosk-devices.json": [
-            { id: "dev-1", token: "", outputId: "1", macs: [] },
-            { id: "dev-2", token: "", outputId: "1", macs: [] },
-            { id: "dev-1", token: "", outputId: "3", macs: [] },
-            { id: "dev-4", token: "", outputId: "4", macs: [] },
-          ],
-        }),
-        { replacesOriginal: true },
-      );
-    } finally {
-      console.warn = orig;
-    }
+  test("a bound device repeating an earlier one's device id or screen is dropped with a line, and the rest restores", async (t) => {
+    const heard = recordConsole(t);
+    await configSnapshot.apply(
+      bundleOf({
+        "settings.json": { serverId: "5e0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b" },
+        "kiosk-devices.json": [
+          { id: "dev-1", token: "", outputId: "1", macs: [] },
+          { id: "dev-2", token: "", outputId: "1", macs: [] },
+          { id: "dev-1", token: "", outputId: "3", macs: [] },
+          { id: "dev-4", token: "", outputId: "4", macs: [] },
+        ],
+      }),
+      { replacesOriginal: true },
+    );
     assert.deepEqual(await readOnDisk("kiosk-devices.json"), [
       { id: "dev-1", outputId: "1", macs: [], token: "" },
       { id: "dev-4", outputId: "4", macs: [], token: "" },
     ]);
     assert.deepEqual(
-      warned.filter((l) => l.startsWith("[config-snapshot]")),
+      heard.text("warn").filter((l) => l.startsWith("[config-snapshot]")),
       [
         "[config-snapshot] restore: bound device 2 shows a screen bound device 1 already shows, so that binding was not restored; set the device up again from Screens",
         "[config-snapshot] restore: bound device 3 has the same device id as bound device 1, so that binding was not restored; set the device up again from Screens",

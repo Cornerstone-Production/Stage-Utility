@@ -9,9 +9,11 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { Slot } from "../types/pco.js";
+
+const said = recordConsole();
 
 const TMP = tempDataDir("stage-boards-boot-", { home: true });
 
@@ -55,8 +57,10 @@ const readJson = async (file: string): Promise<Record<string, unknown> | unknown
 const labels = (rows: Slot[] | undefined) => (rows ?? []).map((r) => (r.link as { label: string }).label);
 
 async function boot(): Promise<void> {
+  said.lines.length = 0;
+  await stageController.init();
   lines.length = 0;
-  lines.push(...(await captureConsoleDuringAsync(["log", "error"], () => stageController.init())));
+  lines.push(...said.text("log", "error"));
 }
 
 before(async () => {
@@ -162,6 +166,8 @@ describe("the boot that migrates", () => {
     const before = await fs.readFile(path.join(TMP, "slots.json"), "utf8");
     await boot();
     assert.equal(await fs.readFile(path.join(TMP, "slots.json"), "utf8"), before);
-    assert.ok(!lines.some((l) => l.startsWith("[slots-store]")), lines.filter((l) => l.startsWith("[slots-store]")).join("\n"));
+    // Nothing is said on [slots-store] at any level, not only at the two the lines above read.
+    const slotsLines = said.text().filter((l) => l.startsWith("[slots-store]"));
+    assert.deepEqual(slotsLines, []);
   });
 });

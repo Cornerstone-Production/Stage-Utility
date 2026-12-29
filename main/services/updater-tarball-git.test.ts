@@ -14,7 +14,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 const TMP = tempDataDir("stage-tarball-git-", { home: true });
 const ROOT = path.join(TMP, "app");
@@ -89,7 +89,7 @@ afterEach(async () => {
 describe("a tarball install whose git is broken", { skip: !POSIX && "the git stubs are POSIX shell scripts" }, () => {
   for (const stub of ["xcrun", "hang"] as const) {
     it(`checks, offers the release, updates and is not held, with git ${stub === "xcrun" ? "the xcrun stub" : "hanging"}`, { timeout: 20_000 }, async (t: TestContext) => {
-      captureConsole(t, "log", "warn", "error");
+      recordConsole(t);
       useGit(stub);
       const spawned: string[] = [];
       const u = boot(spawned);
@@ -109,7 +109,7 @@ describe("a tarball install whose git is broken", { skip: !POSIX && "the git stu
   // install folder has no `.git`, so git is never asked and neither can matter.
   for (const where of ["inside a parent git repository", "with no git on PATH"] as const) {
     it(`checks, offers the release, updates and is not held, ${where}`, { timeout: 20_000 }, async (t: TestContext) => {
-      captureConsole(t, "log", "warn", "error");
+      recordConsole(t);
       const calls = path.join(TMP, "git-calls");
       fs.writeFileSync(path.join(BIN, "git"), `#!/bin/sh\necho "$@" >> "${calls}"\nexit 128\n`, { mode: 0o755 });
       if (where === "inside a parent git repository") {
@@ -133,7 +133,7 @@ describe("a tarball install whose git is broken", { skip: !POSIX && "the git stu
   }
 
   it("with a .git in the same layout and git failing, the check is not completed and Update now says why", async (t: TestContext) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     useGit("xcrun");
     fs.mkdirSync(path.join(ROOT, ".git"));
     const spawned: string[] = [];

@@ -5,26 +5,22 @@
 // the panel was open: a claim about the church's history, made because a
 // request failed. It now says the list could not load, and a save — which the
 // server answers with the whole list — settles it.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
-import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { alerts } from "../../test-fixtures/alerts.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, fireEvent, within } = await appProviders();
 const { HistoryMilestonesPanel } = await import("./history-milestones-panel.js");
 const { MAX_LABEL_LENGTH } = await import("@main/services/history-milestone-limits");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 const SAVED = [{ id: "m1", date: "2026-09-20", label: "Moved to two services", serviceTypeId: null }];
 
@@ -48,8 +44,13 @@ afterEach(() => {
   net.requests.length = 0;
 });
 
+/** The panel of the latest mount: what it shows is looked for inside it, and what it must not show in the whole document. */
+let page: HTMLElement;
+/** The alerts the panel itself shows: `alerts()` reads the whole document, which is for "there is none". */
+const panelAlerts = (): string => [...page.querySelectorAll('[role="alert"]')].map((n) => n.textContent ?? "").join(" | ");
+
 async function mount(): Promise<void> {
-  render(React.createElement(TooltipProvider, null, React.createElement(HistoryMilestonesPanel)));
+  page = render(<HistoryMilestonesPanel />).container;
   await settle();
   await settle();
 }
@@ -57,7 +58,7 @@ async function mount(): Promise<void> {
 test("a failed list read says so, never 'No milestones yet', and reaches the log", async () => {
   listFails = true;
   await mount();
-  assert.match(alerts(), /Couldn't load the milestones/i);
+  assert.match(panelAlerts(), /Couldn't load the milestones/i);
   assert.equal(!!screen.queryByText(/No milestones yet/i), false, "a failed read is not an empty history");
   assert.ok(
     net.logs.some((l) => l.tag === "history" && /could not read the milestones/.test(l.message)),
@@ -68,19 +69,19 @@ test("a failed list read says so, never 'No milestones yet', and reaches the log
 test("a save after a failed read shows the list it answered with, and stops alerting", async () => {
   listFails = true;
   await mount();
-  fireEvent.change(screen.getByLabelText("Milestone date"), { target: { value: "2026-09-20" } });
-  fireEvent.change(screen.getByLabelText("Milestone label"), { target: { value: "Moved to two services" } });
-  fireEvent.click(screen.getByRole("button", { name: /Add/ }));
+  fireEvent.change(within(page).getByLabelText("Milestone date"), { target: { value: "2026-09-20" } });
+  fireEvent.change(within(page).getByLabelText("Milestone label"), { target: { value: "Moved to two services" } });
+  fireEvent.click(within(page).getByRole("button", { name: /Add/ }));
   await settle();
   await settle();
-  assert.equal(!!screen.queryByText("Moved to two services"), true);
+  assert.equal(!!within(page).queryByText("Moved to two services"), true);
   assert.equal(alerts(), "", "the list is known now");
 });
 
 test("service type names that cannot be read are said to be missing, and reach the log", async () => {
   typesFail = true;
   await mount();
-  assert.match(alerts(), /Couldn't load the service type names/i);
+  assert.match(panelAlerts(), /Couldn't load the service type names/i);
   assert.ok(
     net.logs.some((l) => l.tag === "history" && /service types for the milestones/.test(l.message)),
     `expected a [history] line — got ${JSON.stringify(net.logs)}`,
@@ -89,15 +90,15 @@ test("service type names that cannot be read are said to be missing, and reach t
 
 test("control: an empty list says there are none yet, with no alert", async () => {
   await mount();
-  assert.equal(!!screen.queryByText(/No milestones yet/i), true);
+  assert.equal(!!within(page).queryByText(/No milestones yet/i), true);
   assert.equal(alerts(), "");
   assert.deepEqual(net.logs, []);
 });
 
 test("two Enters in one tick save one milestone", async () => {
   await mount();
-  fireEvent.change(screen.getByLabelText("Milestone date"), { target: { value: "2026-09-20" } });
-  const input = screen.getByLabelText("Milestone label");
+  fireEvent.change(within(page).getByLabelText("Milestone date"), { target: { value: "2026-09-20" } });
+  const input = within(page).getByLabelText("Milestone label");
   fireEvent.change(input, { target: { value: "Moved to two services" } });
   fireEvent.keyDown(input, { key: "Enter" });
   fireEvent.keyDown(input, { key: "Enter" });
@@ -109,7 +110,7 @@ test("two Enters in one tick save one milestone", async () => {
 test("the label field carries the server's length cap", async () => {
   await mount();
   assert.equal(
-    (screen.getByLabelText("Milestone label") as HTMLInputElement).maxLength,
+    (within(page).getByLabelText("Milestone label") as HTMLInputElement).maxLength,
     MAX_LABEL_LENGTH,
   );
 });

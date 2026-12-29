@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import { setSubscriberCheck } from "./broadcaster.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { ConnectionLifecycle } from "./integration-base.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 
@@ -74,7 +74,7 @@ afterEach(() => {
 
 describe("an integration's reconnect back-off", () => {
   it("starts at 3 s, doubles per failure, and stops at the 2 minute active cap", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const w = new Walker();
     w.start();
     await settle();
@@ -85,7 +85,7 @@ describe("an integration's reconnect back-off", () => {
   });
 
   it("stops at the dormant ceiling, not the active cap, when nothing is near and nobody watches", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     serviceWindow.setWindows([{ open: Date.now() + 24 * 60 * MIN, close: Date.now() + 25 * 60 * MIN }]);
     const w = new Walker();
     w.start();
@@ -97,7 +97,7 @@ describe("an integration's reconnect back-off", () => {
   });
 
   it("is held to the active cap while its own channel is watched, though dormant", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     serviceWindow.setWindows([{ open: Date.now() + 24 * 60 * MIN, close: Date.now() + 25 * 60 * MIN }]);
     setSubscriberCheck((channel) => channel === "walker:status");
     const w = new Walker();
@@ -109,7 +109,7 @@ describe("an integration's reconnect back-off", () => {
   });
 
   it("goes back to 3 s after a good answer", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const w = new Walker();
     w.start();
     await settle();
@@ -124,7 +124,7 @@ describe("an integration's reconnect back-off", () => {
   });
 
   it("goes back to 3 s on a fresh start(), though stop() alone keeps the count", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const w = new Walker();
     w.start();
     await settle();
@@ -137,7 +137,7 @@ describe("an integration's reconnect back-off", () => {
   });
 
   it("leaves nothing armed once stopped", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const w = new Walker();
     w.start();
     await settle();
@@ -154,7 +154,7 @@ describe("an integration's reconnect back-off", () => {
   });
 
   it("replaces a pending retry with the later one, and counts both", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const w = new Walker();
     w.start();
     await settle();
@@ -171,7 +171,7 @@ describe("an integration's reconnect back-off", () => {
   });
 
   it("writes an outage once, then its recovery once it has held", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const said = recordConsole(t);
     const w = new Walker();
     w.start();
     await settle();
@@ -180,7 +180,7 @@ describe("an integration's reconnect back-off", () => {
     await fire(w);
     mock.timers.tick(2 * MIN);
     await settle();
-    assert.deepEqual(lines, ["[walker] the box did not answer", "[walker] reachable again after 4 failed attempts (3 min)"]);
+    assert.deepEqual(said.text("log", "warn"), ["[walker] the box did not answer", "[walker] reachable again after 4 failed attempts (3 min)"]);
     w.stop();
   });
 });

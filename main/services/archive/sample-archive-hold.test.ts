@@ -10,7 +10,7 @@ import fsp from "node:fs/promises";
 import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 
 tempDataDir("sample-archive-hold-");
 
@@ -75,7 +75,7 @@ function pauseAtRead(file: string, g: { opened: Promise<void> }, then?: () => ne
 }
 
 test("rows recorded through a long merge all land in the target, in the order they were recorded", async (t) => {
-  captureConsole(t, "log");
+  recordConsole(t);
   const A = "order-src", T = "order-tgt";
   await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
   await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
@@ -103,7 +103,7 @@ test("rows recorded through a long merge all land in the target, in the order th
 // written. Presses of a merged-away service were said only under the service
 // they were written into, which is not the one the timer shows.
 test("rows held for a merged-away service are said as written under the service they were recorded for too", async (t) => {
-  captureConsole(t, "log");
+  recordConsole(t);
   const A = "said-src", T = "said-tgt";
   await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
   await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
@@ -127,7 +127,7 @@ test("rows held for a merged-away service are said as written under the service 
 });
 
 test("a merge reads each of the target's files once", async (t) => {
-  captureConsole(t, "log");
+  recordConsole(t);
   const A = "once-src", T = "once-tgt";
   await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
   await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
@@ -151,7 +151,7 @@ test("a merge reads each of the target's files once", async (t) => {
 });
 
 test("a merge that throws lets go of its folders, and the rows it held are written where they were recorded", async (t) => {
-  captureConsole(t, "log");
+  recordConsole(t);
   const A = "throw-src", T = "throw-tgt";
   await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
   await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
@@ -177,7 +177,7 @@ test("a merge that throws lets go of its folders, and the rows it held are writt
 });
 
 test("a hold still open after warnAfterMs says how many rows are waiting", async (t) => {
-  const lines = captureConsole(t, "warn", "log");
+  const heard = recordConsole(t);
   const saved = { ...holdLimits };
   holdLimits.warnAfterMs = 20;
   t.after(() => Object.assign(holdLimits, saved));
@@ -188,16 +188,17 @@ test("a hold still open after warnAfterMs says how many rows are waiting", async
     await wait(80);
   });
   await sampleArchive.flush(folderOf(K));
-  const text = lines.join("\n");
+  const text = heard.text("warn", "log").join("\n");
   assert.match(text, /has been held by a merge or import for 0 s; 2 row\(s\) recorded since are waiting in memory/);
   assert.match(text, /writing 2 row\(s\) recorded while a merge or import held it, the oldest after \d+\.\d s\./);
   assert.deepEqual(await values(K), ["1", "2"]);
 });
 
 test("a hold with nothing recorded in it writes nothing and says nothing", async (t) => {
-  const lines = captureConsole(t, "warn", "log");
+  const heard = recordConsole(t);
   await sampleArchive.withHold([folderOf("quiet")], async () => {});
-  assert.deepEqual(lines, []);
+  // Nothing said at any level, which takes in the warn and log this test was written for.
+  assert.deepEqual(heard.text(), []);
 });
 
 /** Hold `run` at the first call of fs[fn] on `target` until the gate opens. */
@@ -247,7 +248,7 @@ for (const [where, fn, file] of [
   // CI runner: a way out that stopped waiting while rows were still landing,
   // or judged them by a timer, fails here on the rows on disk.
   test(`on the way out, a merge ${where} leaves no row it held unwritten`, async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
     const savedExit = { ...exitLimits };
     exitLimits.holdWaitMs = 50;
     t.after(() => Object.assign(exitLimits, savedExit));
@@ -270,7 +271,7 @@ for (const [where, fn, file] of [
       await paused.arrived;
       att(A, 61);
       att(T, 62);
-      assert.equal((await sampleArchive.settleForExit()).unwrittenRows, 0, lines.join("\n"));
+      assert.equal((await sampleArchive.settleForExit()).unwrittenRows, 0, heard.text("log", "warn", "error").join("\n"));
       // Before the stuck call returns, as on a real exit: every row is on disk.
       const onDisk = [...(await values(A)), ...(await values(T))];
       assert.ok(onDisk.includes("61") && onDisk.includes("62"), `a held row was not written on the way out: ${onDisk.join(",")}`);
@@ -302,7 +303,7 @@ for (const [where, fn, file] of [
 // copying the group per row, writing them beside took minutes, far past the
 // way out's few seconds; the bound here is generous so load cannot flake it.
 test("on the way out, 200,000 rows held behind a file being replaced are written beside it in seconds", { timeout: 120_000 }, async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const savedExit = { ...exitLimits };
   exitLimits.holdWaitMs = 50;
   t.after(() => Object.assign(exitLimits, savedExit));
@@ -378,7 +379,8 @@ function slowWrites(t: { after: (fn: () => void) => void }, ms: number, stallMs:
 // rows "may be lost" that were on disk. What it says now is counted from what
 // each write answered, and quiet time is counted while the process runs.
 test("on the way out, a stalled event loop is not taken for a disk that does not answer", { timeout: 30_000 }, async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error");
   const savedExit = { ...exitLimits };
   exitLimits.holdWaitMs = 50;
   t.after(() => Object.assign(exitLimits, savedExit));
@@ -397,15 +399,16 @@ test("on the way out, a stalled event loop is not taken for a disk that does not
     return write;
   }) as typeof real);
   const report = await sampleArchive.settleForExit();
-  assert.doesNotMatch(lines.join("\n"), /may be lost|not confirmed/, lines.join("\n"));
-  assert.deepEqual([report.held, report.heldWritten, report.unwrittenRows], [3, 3, 0], lines.join("\n"));
+  assert.doesNotMatch(lines().join("\n"), /may be lost|not confirmed/, lines().join("\n"));
+  assert.deepEqual([report.held, report.heldWritten, report.unwrittenRows], [3, 3, 0], lines().join("\n"));
   assert.deepEqual((await values(A)).slice(1), ["71", "72", "73"]);
 });
 
 // Nothing held, and a write slower than the old 3 s for every step of the way
 // out: the rows are waited for, and no line speaks of a held folder.
 test("on the way out with nothing held, a slow write is waited for and nothing is said about holds", { timeout: 30_000 }, async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error");
   const B = "exit-slow-unheld";
   await seed(B, []); // the header is there, so the row is one append
   wrapAppend(t, (real) => (async (...args: Parameters<typeof real>) => {
@@ -414,8 +417,8 @@ test("on the way out with nothing held, a slow write is waited for and nothing i
   }) as typeof real);
   att(B, 81);
   const report = await sampleArchive.settleForExit();
-  assert.doesNotMatch(lines.join("\n"), /still held|may be lost|not confirmed/, lines.join("\n"));
-  assert.deepEqual([report.held, report.unwrittenRows], [0, 0], lines.join("\n"));
+  assert.doesNotMatch(lines().join("\n"), /still held|may be lost|not confirmed/, lines().join("\n"));
+  assert.deepEqual([report.held, report.unwrittenRows], [0, 0], lines().join("\n"));
   assert.deepEqual(await values(B), ["81"]);
 });
 
@@ -424,7 +427,8 @@ test("on the way out with nothing held, a slow write is waited for and nothing i
 // for the queues as they were when it began, gave up 0.3 s into a 12 s budget,
 // and said the disk had refused a row it never answered for.
 test("on the way out, a row recorded while it waits on a slow disk is waited for too", { timeout: 30_000 }, async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error");
   const B = "exit-late-row";
   await seed(B, []);
   wrapAppend(t, (real) => (async (...args: Parameters<typeof real>) => {
@@ -436,8 +440,8 @@ test("on the way out, a row recorded while it waits on a slow disk is waited for
   await wait(100);
   att(B, 2);
   const report = await settling;
-  assert.deepEqual([report.unwrittenRows, report.bound], [0, null], lines.join("\n"));
-  assert.doesNotMatch(lines.join("\n"), /refused|not confirmed/, lines.join("\n"));
+  assert.deepEqual([report.unwrittenRows, report.bound], [0, null], lines().join("\n"));
+  assert.doesNotMatch(lines().join("\n"), /refused|not confirmed/, lines().join("\n"));
   assert.deepEqual(sampleArchive.keepUnwritten(), { rows: 0, kept: false });
   assert.deepEqual(await values(B), ["1", "2"]);
 });
@@ -446,7 +450,8 @@ test("on the way out, a row recorded while it waits on a slow disk is waited for
 // stall for it, says the disk refused it, and keeps it. A refused write counted
 // as landed would be reported written, and never kept.
 test("on the way out, a row the disk refuses is said as refused and kept", { timeout: 30_000 }, async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error");
   const B = "exit-refused";
   await seed(B, []);
   wrapAppend(t, () => (async () => {
@@ -454,9 +459,9 @@ test("on the way out, a row the disk refuses is said as refused and kept", { tim
   }) as typeof fsp.appendFile);
   att(B, 1);
   const report = await sampleArchive.settleForExit();
-  assert.deepEqual([report.unwrittenRows, report.bound], [1, null], lines.join("\n"));
+  assert.deepEqual([report.unwrittenRows, report.bound], [1, null], lines().join("\n"));
   assert.ok(report.seconds * 1000 < exitLimits.writeStallMs, `waited ${report.seconds} s for a row already refused`);
-  assert.match(lines.join("\n"), /\[archive\] on the way out: 1 row\(s\) queued were not confirmed written after \d+(\.\d)? s: the disk refused them, as the lines above say: 2026-09-13_exit-refused \(1\)\./, lines.join("\n"));
+  assert.match(lines().join("\n"), /\[archive\] on the way out: 1 row\(s\) queued were not confirmed written after \d+(\.\d)? s: the disk refused them, as the lines above say: 2026-09-13_exit-refused \(1\)\./, lines().join("\n"));
   assert.deepEqual(sampleArchive.keepUnwritten(), { rows: 1, kept: true });
   assert.equal((await fsp.readFile(keptFile(), "utf8")).trim().split("\n").length, 1);
   await fsp.rm(keptFile());
@@ -466,7 +471,8 @@ test("on the way out, a row the disk refuses is said as refused and kept", { tim
 // rows recorded for it in memory: they are not on disk, and the way out says so
 // and keeps them (keepUnwritten) rather than counting them written.
 test("on the way out, rows parked by a hold taken after it began are reported unwritten", { timeout: 30_000 }, async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error");
   const B = "exit-late-hold";
   const g = gate();
   t.after(() => g.open()); // let the hold go, so no later flush waits on it
@@ -475,8 +481,8 @@ test("on the way out, rows parked by a hold taken after it began are reported un
   t.after(() => merging);
   att(B, 91);
   const report = await settling;
-  assert.deepEqual([report.unwrittenRows, report.unwritten], [1, [{ folder: folderOf(B), rows: 1 }]], lines.join("\n"));
-  assert.match(lines.join("\n"), /not confirmed written after \d+(\.\d)? s: a merge or import that began on the way out holds them: 2026-09-13_exit-late-hold \(1\)\./);
+  assert.deepEqual([report.unwrittenRows, report.unwritten], [1, [{ folder: folderOf(B), rows: 1 }]], lines().join("\n"));
+  assert.match(lines().join("\n"), /not confirmed written after \d+(\.\d)? s: a merge or import that began on the way out holds them: 2026-09-13_exit-late-hold \(1\)\./);
   const kept = sampleArchive.keepUnwritten();
   assert.deepEqual(kept, { rows: 1, kept: true });
   assert.match(await fsp.readFile(keptFile(), "utf8"), /"row":\["[^"]+","91","91","91"\]/);
@@ -494,17 +500,18 @@ const keptLine = (key: string, n: number) =>
 const keptFile = () => path.join(process.env.STAGE_UTILITY_DATA!, "archive-exit-rows.jsonl");
 
 test("recovering kept rows writes only those not already on disk, then removes the file", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error");
   const K = "kept-half";
   // As a recovery cut short after its first row: row 1 is on disk already.
   await seed(K, [`${DATE}T15:00:01.000Z,1,1,1`]);
   await fsp.writeFile(keptFile(), keptLine(K, 1) + keptLine(K, 2) + keptLine(K, 3));
   const r = await sampleArchive.recoverExitRows();
   await sampleArchive.flush();
-  assert.deepEqual([r.recovered, r.alreadyOnDisk, r.failed, r.unreadable], [2, 1, 0, 0], lines.join("\n"));
+  assert.deepEqual([r.recovered, r.alreadyOnDisk, r.failed, r.unreadable], [2, 1, 0, 0], lines().join("\n"));
   assert.deepEqual(await values(K), ["1", "2", "3"]);
   assert.equal(await fsp.stat(keptFile()).catch(() => null), null, "the file was left after its rows were written");
-  assert.match(lines.join("\n"), /\[archive\] recovered 2 row\(s\) left from the last shutdown; 1 more were already on disk\./);
+  assert.match(lines().join("\n"), /\[archive\] recovered 2 row\(s\) left from the last shutdown; 1 more were already on disk\./);
   // Run again over the same rows (a start cut short before the file was removed): nothing doubles.
   await fsp.writeFile(keptFile(), keptLine(K, 1) + keptLine(K, 2) + keptLine(K, 3));
   const again = await sampleArchive.recoverExitRows();
@@ -514,23 +521,25 @@ test("recovering kept rows writes only those not already on disk, then removes t
 });
 
 test("a kept file with a torn last line writes what reads and is kept aside, renamed", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error");
   const K = "kept-torn";
   await fsp.writeFile(keptFile(), keptLine(K, 1) + keptLine(K, 2) + keptLine(K, 3).slice(0, 20));
   const r = await sampleArchive.recoverExitRows();
   await sampleArchive.flush();
-  assert.deepEqual([r.recovered, r.unreadable], [2, 1], lines.join("\n"));
+  assert.deepEqual([r.recovered, r.unreadable], [2, 1], lines().join("\n"));
   assert.deepEqual(await values(K), ["1", "2"]);
   assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
   const aside = path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!);
   // Only the line not written: the two that were are on disk, not set aside too.
   assert.equal(await fsp.readFile(aside, "utf8"), keptLine(K, 3).slice(0, 20) + "\n");
-  assert.match(lines.join("\n"), /\[archive\] archive-exit-rows\.jsonl: 1 line\(s\) could not be read and were not written; they are kept in archive-exit-rows\.unreadable-\d+\.jsonl\./);
+  assert.match(lines().join("\n"), /\[archive\] archive-exit-rows\.jsonl: 1 line\(s\) could not be read and were not written; they are kept in archive-exit-rows\.unreadable-\d+\.jsonl\./);
   await fsp.rm(aside);
 });
 
 test("kept rows that cannot be written now leave the file for the next start", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error");
   const K = "kept-failing";
   await seed(K, []);
   await fsp.writeFile(keptFile(), keptLine(K, 1) + keptLine(K, 2));
@@ -546,9 +555,9 @@ test("kept rows that cannot be written now leave the file for the next start", a
     (fsp as any).appendFile = real;
     syncBuiltinESMExports();
   }
-  assert.deepEqual([r.recovered, r.failed], [0, 2], lines.join("\n"));
+  assert.deepEqual([r.recovered, r.failed], [0, 2], lines().join("\n"));
   assert.ok(await fsp.stat(keptFile()), "the file was removed with its rows unwritten");
-  assert.match(lines.join("\n"), /\[archive\] 2 row\(s\) left from the last shutdown could not be written; archive-exit-rows\.jsonl is kept and tried again on the next start\./);
+  assert.match(lines().join("\n"), /\[archive\] 2 row\(s\) left from the last shutdown could not be written; archive-exit-rows\.jsonl is kept and tried again on the next start\./);
   const next = await sampleArchive.recoverExitRows();
   await sampleArchive.flush();
   assert.deepEqual([next.recovered, next.alreadyOnDisk], [2, 0]);
@@ -591,13 +600,13 @@ for (const [what, key, metrics, recorded] of [
   ["a reading that is not a number", "kept-nan", { LAeq: Number.NaN }, ["i1", "Song", Number.NaN]],
 ] as const) {
   test(`a kept row that landed after all is not written twice: ${what}`, async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
     const [kept] = await keptThroughRefusingDisk(() => sampleArchive.recordSpl(ctxOf(key), "i1", "Song", metrics));
     await landedAfterAll(key, "spl", kept!, [...recorded]);
     const r = await sampleArchive.recoverExitRows();
     await sampleArchive.flush();
     const onDisk = parseRows(await fsp.readFile(path.join(serviceDirPath(key, DATE), "spl.csv"), "utf8")).slice(1);
-    assert.deepEqual([r.recovered, r.alreadyOnDisk, onDisk.length], [0, 1, 1], `${JSON.stringify(onDisk)}\n${lines.join("\n")}`);
+    assert.deepEqual([r.recovered, r.alreadyOnDisk, onDisk.length], [0, 1, 1], `${JSON.stringify(onDisk)}\n${heard.text("log", "warn", "error").join("\n")}`);
   });
 }
 
@@ -605,13 +614,13 @@ for (const [what, key, metrics, recorded] of [
 // millisecond). Copies are counted: one on disk matches one kept, and the
 // other kept is written. A row on disk matched by its value alone would drop it.
 test("recovering counts copies: of two identical kept rows, one already on disk, the other is written", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
   const K = "kept-twins";
   await seed(K, [`${DATE}T15:00:01.000Z,1,1,1`]);
   await fsp.writeFile(keptFile(), keptLine(K, 1) + keptLine(K, 1));
   const r = await sampleArchive.recoverExitRows();
   await sampleArchive.flush();
-  assert.deepEqual([r.recovered, r.alreadyOnDisk], [1, 1], lines.join("\n"));
+  assert.deepEqual([r.recovered, r.alreadyOnDisk], [1, 1], heard.text("log", "warn", "error").join("\n"));
   assert.deepEqual(await values(K), ["1", "1"]);
 });
 
@@ -621,7 +630,8 @@ test("recovering counts copies: of two identical kept rows, one already on disk,
 // kept aside, and a line names the folder. A folder never made (the service's
 // first rows were the ones kept) is still made: the kept-torn case above.
 test("a kept row for a folder that is gone is not written, and is kept aside with a line naming the folder", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error");
   const K = "kept-folder-gone";
   await seed(K, []);
   const [kept] = await keptThroughRefusingDisk(() => att(K, 1));
@@ -629,10 +639,10 @@ test("a kept row for a folder that is gone is not written, and is kept aside wit
   await fsp.rm(serviceDirPath(K, DATE), { recursive: true });
   const r = await sampleArchive.recoverExitRows();
   await sampleArchive.flush();
-  assert.deepEqual([r.recovered, r.folderGone, r.failed], [0, 1, 0], lines.join("\n"));
+  assert.deepEqual([r.recovered, r.folderGone, r.failed], [0, 1, 0], lines().join("\n"));
   assert.equal(await fsp.stat(serviceDirPath(K, DATE)).catch(() => null), null, "the folder was made again");
-  assert.match(lines.join("\n"), /\[archive\] 2026-09-13_kept-folder-gone: 1 row\(s\) left from the last shutdown were not written: the folder was there when they were kept and is gone now \(merged away or deleted since\)\./);
-  assert.match(lines.join("\n"), /\[archive\] archive-exit-rows\.jsonl: 1 row\(s\) for a folder that is gone were not written; they are kept in archive-exit-rows\.no-folder-\d+\.jsonl\./);
+  assert.match(lines().join("\n"), /\[archive\] 2026-09-13_kept-folder-gone: 1 row\(s\) left from the last shutdown were not written: the folder was there when they were kept and is gone now \(merged away or deleted since\)\./);
+  assert.match(lines().join("\n"), /\[archive\] archive-exit-rows\.jsonl: 1 row\(s\) for a folder that is gone were not written; they are kept in archive-exit-rows\.no-folder-\d+\.jsonl\./);
   assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
   const aside = path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!);
   assert.match(await fsp.readFile(aside, "utf8"), /kept-folder-gone/, "the file kept aside is not the one read");
@@ -643,7 +653,7 @@ test("a kept row for a folder that is gone is not written, and is kept aside wit
 // are written, and only the second set aside, so nothing in the aside file is
 // on disk already.
 test("a kept file for a folder that is there and one that is gone sets aside only the rows not written", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
   const OK = "kept-mixed-ok";
   const GONE = "kept-mixed-gone";
   await seed(OK, []);
@@ -651,7 +661,7 @@ test("a kept file for a folder that is there and one that is gone sets aside onl
   await fsp.writeFile(keptFile(), line(OK, 1) + line(GONE, 2) + line(OK, 3));
   const r = await sampleArchive.recoverExitRows();
   await sampleArchive.flush();
-  assert.deepEqual([r.recovered, r.folderGone, r.failed, r.unreadable], [2, 1, 0, 0], lines.join("\n"));
+  assert.deepEqual([r.recovered, r.folderGone, r.failed, r.unreadable], [2, 1, 0, 0], heard.text("log", "warn", "error").join("\n"));
   assert.deepEqual(await values(OK), ["1", "3"]);
   const aside = path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!);
   assert.equal(await fsp.readFile(aside, "utf8"), line(GONE, 2));
@@ -662,7 +672,7 @@ test("a kept file for a folder that is there and one that is gone sets aside onl
 // A cell with a comma, a quote and a line break goes through the spill and the
 // replay as the file would hold it, written once, and found on disk the second time.
 test("a cell with a comma, a quote and a line break is written once from a kept file", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
   const K = "kept-quoted";
   await fsp.mkdir(serviceDirPath(K, DATE), { recursive: true });
   const detail = 'Lights, "warm"\nthen up';
@@ -674,7 +684,7 @@ test("a cell with a comma, a quote and a line break is written once from a kept 
   const again = await sampleArchive.recoverExitRows();
   await sampleArchive.flush();
   const rows = parseRows(await fsp.readFile(path.join(serviceDirPath(K, DATE), "events.csv"), "utf8")).slice(1);
-  assert.deepEqual([r.recovered, again.recovered, again.alreadyOnDisk], [1, 0, 1], lines.join("\n"));
+  assert.deepEqual([r.recovered, again.recovered, again.alreadyOnDisk], [1, 0, 1], heard.text("log", "warn", "error").join("\n"));
   assert.deepEqual(rows.map((row) => row[3]), [detail]);
 });
 
@@ -682,7 +692,8 @@ test("a cell with a comma, a quote and a line break is written once from a kept 
 // whole file stays for the next start, which tries the first again; the gone
 // folder's row is said, and set aside once nothing else is left to try.
 test("a kept file with a row that cannot be written and one for a gone folder is kept whole", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error");
   const FAIL = "kept-both-fail";
   const GONE = "kept-both-gone";
   await seed(FAIL, []);
@@ -701,9 +712,9 @@ test("a kept file with a row that cannot be written and one for a gone folder is
     (fsp as any).appendFile = real;
     syncBuiltinESMExports();
   }
-  assert.deepEqual([r.recovered, r.failed, r.folderGone, r.keptAs], [0, 1, 1, null], lines.join("\n"));
+  assert.deepEqual([r.recovered, r.failed, r.folderGone, r.keptAs], [0, 1, 1, null], lines().join("\n"));
   assert.equal(await fsp.readFile(keptFile(), "utf8"), text, "the file was not kept whole for the next start");
-  assert.match(lines.join("\n"), /2026-09-13_kept-both-gone: 1 row\(s\) left from the last shutdown were not written: the folder was there/);
+  assert.match(lines().join("\n"), /2026-09-13_kept-both-gone: 1 row\(s\) left from the last shutdown were not written: the folder was there/);
   const next = await sampleArchive.recoverExitRows();
   await sampleArchive.flush();
   assert.deepEqual([next.recovered, next.folderGone], [1, 1]);
@@ -715,13 +726,13 @@ test("a kept file with a row that cannot be written and one for a gone folder is
 // once before it was ever made. With the folder gone now, the first is set
 // aside and the second makes the folder and is written.
 test("one service's kept rows, some kept with its folder there and some before it was made", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
   const K = "kept-mixed-flag";
   const was = (n: number) => keptLine(K, n).replace(/\}\n$/, ',"folderExisted":true}\n');
   await fsp.writeFile(keptFile(), was(1) + keptLine(K, 2));
   const r = await sampleArchive.recoverExitRows();
   await sampleArchive.flush();
-  assert.deepEqual([r.recovered, r.folderGone], [1, 1], lines.join("\n"));
+  assert.deepEqual([r.recovered, r.folderGone], [1, 1], heard.text("log", "warn", "error").join("\n"));
   assert.deepEqual(await values(K), ["2"]);
   assert.equal(await fsp.readFile(path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!), "utf8"), was(1));
   await fsp.rm(path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!));
@@ -730,7 +741,8 @@ test("one service's kept rows, some kept with its folder there and some before i
 // The set-aside file is written before the spill is removed: when writing it
 // fails, the spill is still there whole for the next start, and no row is lost.
 test("a set-aside file that cannot be written leaves the kept file as it was", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error");
   const K = "kept-aside-fails";
   const text = keptLine(K, 1) + keptLine(K, 2).slice(0, 20);
   await fsp.writeFile(keptFile(), text);
@@ -748,15 +760,15 @@ test("a set-aside file that cannot be written leaves the kept file as it was", a
     syncBuiltinESMExports();
   }
   await sampleArchive.flush();
-  assert.equal(await fsp.readFile(keptFile(), "utf8").catch(() => "(gone)"), text, lines.join("\n"));
-  assert.deepEqual([r.recovered, r.unreadable], [1, 1]);
-  assert.match(lines.join("\n"), /archive-exit-rows\.jsonl could not be set aside or removed after its rows were written/);
+  assert.equal(await fsp.readFile(keptFile(), "utf8").catch(() => "(gone)"), text, lines().join("\n"));
+  assert.deepEqual([r.recovered, r.unreadable, r.keptAs], [1, 1, null]);
+  assert.match(lines().join("\n"), /archive-exit-rows\.jsonl could not be set aside or removed after its rows were written/);
   await fsp.rm(keptFile());
 });
 
 // One reader that throws does not keep the next from being told.
 test("a reader that throws does not keep the next reader from being told of held rows", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const K = "held-two-readers";
   await seed(K, []);
   const told: string[] = [];

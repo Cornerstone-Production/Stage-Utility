@@ -6,10 +6,6 @@
 // that contradicts the thing it configures, and the two value rows under it
 // would be settings that cannot change anything.
 //
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND. node:assert builds its
-// failure message by inspecting `actual`, and inspecting a live jsdom element
-// does not terminate in any useful time.
-//
 // The ui `Select` is a NATIVE select (renderer/components/ui/select.tsx), so its
 // options are in the markup and can be asserted — including whether each can be
 // chosen, which is how "there is nothing to clear" is told apart from a real
@@ -21,11 +17,12 @@
 // and reports every offsetHeight as 0.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import type { Rule } from "@main/types/automation";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
@@ -145,25 +142,14 @@ fakeNetwork({
   "GET /api/state": { pcoConfigured: false, outputs: [] },
 });
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { render, act } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
-async function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, {})),
-    ),
-  );
+/** The list of the latest mount: the cue is found in it. The editor opens as a dialog drawn into the body. */
+let page: HTMLElement;
+async function mount(): Promise<void> {
+  page = render(<AutomationSection />).container;
   await settle();
-  return view;
 }
 
 /**
@@ -179,12 +165,12 @@ async function mount() {
  * several nodes, and `getByText` then throws rather than opening anything.
  */
 async function open(name: string): Promise<void> {
-  const pairRow = [...document.querySelectorAll("[data-cue-pair-row]")].find((row) =>
+  const pairRow = [...page.querySelectorAll("[data-cue-pair-row]")].find((row) =>
     [...row.querySelectorAll("span")].some((el) => (el.textContent ?? "").split(" / ").includes(name)),
   );
   const target = pairRow
     ? pairRow.querySelector("button")
-    : document.querySelector(`[data-rule-name="${name}"]`)?.closest("button");
+    : page.querySelector(`[data-rule-name="${name}"]`)?.closest("button");
   assert.ok(target, `no row called ${name}`);
   await act(async () => {
     (target as HTMLElement).click();
@@ -192,17 +178,24 @@ async function open(name: string): Promise<void> {
   await settle();
 }
 
-/** The accessible names of every field the open editor renders. */
-const fieldNames = (): string[] =>
-  [...document.querySelectorAll("input[aria-label], select[aria-label], button[aria-label]")].map(
+/** The open editor, the dialog over the list: what it shows is looked for inside it. */
+const editor = (): HTMLElement => {
+  const el = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(el, "no editor is open");
+  return el;
+};
+
+/** The accessible names of every field under `root`: the editor, for "it has this field", and the whole document for "it has no such field". */
+const fieldNames = (root: ParentNode): string[] =>
+  [...root.querySelectorAll("input[aria-label], select[aria-label], button[aria-label]")].map(
     (el) => el.getAttribute("aria-label") ?? "",
   );
 
-/** The State variable control, or null when it fell back to a text field. */
-const stateVariableSelect = (): HTMLSelectElement | null =>
-  document.querySelector('select[aria-label="State variable"]');
+/** The State variable control under `root`, or null when it fell back to a text field. */
+const stateVariableSelect = (root: ParentNode): HTMLSelectElement | null =>
+  root.querySelector('select[aria-label="State variable"]');
 
-const stateVariableValue = (): string => stateVariableSelect()?.value ?? "MISSING";
+const stateVariableValue = (): string => stateVariableSelect(editor())?.value ?? "MISSING";
 
 /**
  * Every option, and whether it can be CHOSEN.
@@ -213,30 +206,21 @@ const stateVariableValue = (): string => stateVariableSelect()?.value ?? "MISSIN
  * nothing to clear" and `{ value: "", selectable: true }` is the real choice.
  */
 const stateVariableOptions = (): { value: string; selectable: boolean }[] =>
-  [...(stateVariableSelect()?.options ?? [])].map((o) => ({ value: o.value, selectable: !o.disabled }));
+  [...(stateVariableSelect(document)?.options ?? [])].map((o) => ({ value: o.value, selectable: !o.disabled }));
 
 beforeEach(() => {
   RULES = [];
   CONFIGURED = ["reaper"];
   PVP_LAYERS = [];
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("a REAPER Record/Stop pair's state field", () => {
   test("shows the app source as what it reads, with nothing stored", async () => {
     RULES = [transport("reaper_record_on", "record"), transport("reaper_record_off", "stop")];
     await mount();
     await open("reaper_record_on");
-    assert.equal(fieldNames().includes("State variable"), true);
+    assert.equal(fieldNames(editor()).includes("State variable"), true);
     assert.equal(stateVariableValue(), "app:reaper.recording");
     // And "No state" is not offered: nothing is stored, so clearing it would
     // re-render as the app source — a control that visibly does nothing.
@@ -253,7 +237,7 @@ describe("a REAPER Record/Stop pair's state field", () => {
     RULES = [transport("reaper_record_on", "record"), transport("reaper_record_off", "stop")];
     await mount();
     await open("reaper_record_on");
-    const row = [...document.querySelectorAll("label")].find((el) =>
+    const row = [...editor().querySelectorAll("label")].find((el) =>
       (el.textContent ?? "").includes("State variable"),
     );
     assert.equal(row === undefined, false, "no State variable row at all");
@@ -261,8 +245,10 @@ describe("a REAPER Record/Stop pair's state field", () => {
       row?.querySelector("button")?.click();
     });
     await settle();
+    const hint = document.querySelector('[data-radix-popper-content-wrapper] [role="dialog"]');
+    assert.ok(hint, "the hint did not open");
     assert.match(
-      document.body.textContent ?? "",
+      hint.textContent ?? "",
       /Read from Stage Utility's REAPER connection\. Nothing to set up\./,
     );
   });
@@ -280,7 +266,7 @@ describe("a REAPER Record/Stop pair's state field", () => {
     ];
     await mount();
     await open("reaper_record_on");
-    const names = fieldNames();
+    const names = fieldNames(document);
     assert.equal(stateVariableValue(), "app:reaper.recording");
     assert.equal(names.includes("Value meaning on"), false, "an app source's values are fixed");
     assert.equal(names.includes("Value meaning off"), false);
@@ -295,7 +281,7 @@ describe("a REAPER Record/Stop pair's state field", () => {
     ];
     await mount();
     await open("reaper_record_on");
-    const names = fieldNames();
+    const names = fieldNames(editor());
     assert.equal(names.includes("Value meaning on"), true);
     assert.equal(names.includes("Value meaning off"), true);
   });
@@ -304,7 +290,7 @@ describe("a REAPER Record/Stop pair's state field", () => {
     RULES = [transport("reaper_play_on", "play"), transport("reaper_play_off", "stop")];
     await mount();
     await open("reaper_play_on");
-    assert.equal(fieldNames().includes("State variable"), true);
+    assert.equal(fieldNames(editor()).includes("State variable"), true);
     assert.equal(stateVariableValue(), "", "a Play cue was bound to REAPER's recording state");
     // Still OFFERED, because REAPER is set up: an operator who wants it can
     // pick it. Only the implication is absent — and "No state" is a real choice
@@ -322,10 +308,10 @@ describe("a REAPER Record/Stop pair's state field", () => {
     RULES = [transport("reaper_play_on", "play"), transport("reaper_play_off", "stop")];
     await mount();
     await open("reaper_play_on");
-    assert.equal(stateVariableSelect(), null, "an unconfigured integration was offered as a source");
+    assert.equal(stateVariableSelect(document), null, "an unconfigured integration was offered as a source");
     // The field is still there as a text box — an operator can type a Companion
     // variable, which is what it falls back to with nothing to offer.
-    assert.equal(fieldNames().includes("State variable"), true);
+    assert.equal(fieldNames(editor()).includes("State variable"), true);
   });
 
   test("the action's command select is offered, with REAPER's three commands", async () => {
@@ -335,7 +321,7 @@ describe("a REAPER Record/Stop pair's state field", () => {
     RULES = [transport("reaper_record_on", "record"), transport("reaper_record_off", "stop")];
     await mount();
     await open("reaper_record_on");
-    const selects = [...document.querySelectorAll("select")].map((el) => ({
+    const selects = [...editor().querySelectorAll("select")].map((el) => ({
       value: el.value,
       options: [...el.options].map((o) => o.value),
     }));
@@ -422,7 +408,7 @@ describe("a ProVideoPlayer layer pair's state field", () => {
     );
     // And it says so, rather than reading as a layer that is simply there.
     assert.match(
-      [...(stateVariableSelect()?.options ?? [])]
+      [...(stateVariableSelect(editor())?.options ?? [])]
         .filter((o) => o.value === "app:pvp.layer-hidden:Ghost")
         .map((o) => o.textContent ?? "")
         .join(""),

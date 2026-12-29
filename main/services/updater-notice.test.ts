@@ -16,7 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, before, beforeEach, describe, it, type TestContext } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { killIfStillOurs, ownProcess, type OwnedProcess } from "./fixtures/own-process.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { until } from "./fixtures/within.js";
@@ -92,7 +92,7 @@ describe("the notice of an update", () => {
   });
 
   async function apply(t: TestContext, body: string, lagMs = 0) {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const u = updaterRunning(body, lagMs);
     await u.checkForUpdate();
     await u.applyUpdate();
@@ -122,7 +122,7 @@ describe("the notice of an update", () => {
   });
 
   it("is not recorded for an apply that never started its script", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const u = new Updater({
       git: noRepoGit,
       fetchReleases: async () => RELEASES,
@@ -137,7 +137,7 @@ describe("the notice of an update", () => {
   });
 
   it("an earlier update's notice, not yet dismissed, outlives a track switch that fails", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const earlier = { version: "v1.10.0-beta.30", fromVersion: "1.10.0-beta.29", notes: [], lines: [], intro: null, at: "2026-08-12T00:00:00.000Z" };
     await updateNoticesStore.save({ ...UPDATE_NOTICES_DEFAULT, justUpdated: earlier });
     const u = updaterRunning(result(false));

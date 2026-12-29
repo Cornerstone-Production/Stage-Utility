@@ -5,15 +5,15 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { it, mock } from "node:test";
+import { it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-trends-prefs-load-");
 const FILE = path.join(TMP, "trends-prefs.json");
 await fs.writeFile(FILE, JSON.stringify({ soundMetric: "bad\nvalue" }));
 
-const warned: string[] = [];
-mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.map(String).join(" ")));
+const said = recordConsole();
 
 const { TrendsPrefs } = await import("./trends-prefs.js");
 
@@ -21,6 +21,7 @@ it("a bad value on disk is treated as unset, logged, and left in the file", asyn
   const prefs = new TrendsPrefs();
   await prefs.start();
   assert.equal(prefs.state().soundMetric, null);
+  const warned = said.text("warn");
   assert.ok(warned.some((l) => l.startsWith("[history] trends-prefs.json holds a sound metric")), warned.join("\n"));
   assert.ok(!warned.some((l) => l.includes("\n")), "the stored text is scrubbed before it reaches a log line");
   assert.equal(JSON.parse(await fs.readFile(FILE, "utf8")).soundMetric, "bad\nvalue");

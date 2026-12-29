@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { it, mock } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-home-snoozes-load-");
@@ -54,9 +55,9 @@ it("the expiry timer over that file is armed once, not every millisecond", async
 });
 
 it("start() says on /log which rows it skipped as not snoozes, and not the ones that merely lapsed", async (t) => {
-  const warn = t.mock.method(console, "warn", () => {});
+  const said = recordConsole(t);
   await new HomeSnoozes().start();
-  const lines = warn.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.startsWith("[home] skipped"));
+  const lines = said.text("warn").filter((l) => l.startsWith("[home] skipped"));
   assert.equal(lines.length, 1, lines.join("\n"));
   assert.match(lines[0]!, /skipped 3 snoozes/);
   for (const key of ["no spaces allowed", "screen:badsev", "screen:garbled"]) assert.ok(lines[0]!.includes(key), `${key} not named: ${lines[0]}`);

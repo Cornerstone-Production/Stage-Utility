@@ -13,12 +13,6 @@
 //    does nothing is this repo's named scar, and "the dialog has a second
 //    section" is not "the second section imports anything".
 //
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND. node:assert builds its
-// failure message by inspecting `actual`, and inspecting a live jsdom element
-// does not terminate in any useful time — a sibling file ran for 81.5 s on one
-// such assertion and was killed with no line number. Every assertion here is on
-// a string, a number or a boolean.
-//
 // PICK BY PAGE is the dialog's first view, beside the All buttons list, over the SAME selection:
 //
 //  - clicking half of an ON/OFF pair ticks both keys, because it imports as one switch;
@@ -34,11 +28,13 @@
 // observable in it at all.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { useState } from "react";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
-import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { eventually, installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
@@ -134,16 +130,22 @@ const net = fakeNetwork({
   "POST /api/automation/rules/import-pairs": { created: ["x"], skipped: [] },
 });
 
-const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, act, fireEvent, screen, within } = await appProviders();
 const { ImportPairsDialog, importFooterLabel, matchesButtonSearch } = await import("./companion-cues.js");
+
+/** The open dialog, which is where everything here is drawn: what it shows is looked for inside it.
+ *  An exact list or count of rows, tags or selects, and what must not be shown, is read in the whole document. */
+const dialog = (): HTMLElement => {
+  const el = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(el, "the dialog is not open");
+  return el;
+};
 
 /** Several macrotasks: the query, its re-render and the portal are separate turns. */
 
 /** Switch the dialog to a view by the name on its segmented control. */
 async function showView(name: "Pick by page" | "All buttons") {
-  const seg = [...document.querySelectorAll('[aria-label="Import view"] button')].find((b) => b.textContent === name);
+  const seg = [...dialog().querySelectorAll('[aria-label="Import view"] button')].find((b) => b.textContent === name);
   assert.ok(seg, `no "${name}" view`);
   await act(async () => {
     fireEvent.click(seg as HTMLElement);
@@ -151,25 +153,12 @@ async function showView(name: "Pick by page" | "All buttons") {
   await settle();
 }
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
 async function mount(view: "page" | "list" = "list") {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const rendered = render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(ImportPairsDialog, {
-        open: true,
-        onOpenChange: () => {},
-        onImported: () => {},
-      }),
-    ),
-  );
+  const rendered = render(<ImportPairsDialog open onOpenChange={() => {}} onImported={() => {}} />);
   await settle();
   // The dialog opens on Pick by page. Most of what is tested here is the list, so it is the default.
   // (An unreadable Companion shows the reason in its place, with no views to choose between.)
-  if (view === "list" && document.querySelector('[aria-label="Import view"]')) await showView("All buttons");
+  if (view === "list" && dialog().querySelector('[aria-label="Import view"]')) await showView("All buttons");
   return rendered;
 }
 
@@ -191,16 +180,7 @@ beforeEach(() => {
     }),
   ];
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 /** Every checkbox's accessible name and checked state, as strings. */
 function boxes(): { name: string; checked: string; disabled: boolean }[] {
@@ -219,38 +199,39 @@ function singleRowNames(): string[] {
 }
 
 const footer = (): string =>
-  [...document.querySelectorAll("button")]
+  [...dialog().querySelectorAll("button")]
     .map((b) => b.textContent ?? "")
     .find((t) => t.startsWith("Import")) ?? "";
 
 describe("re-opening the dialog", () => {
   /** A parent that owns `open`, as the real one does: closing and re-opening is its doing. */
   function Parent() {
-    const [open, setOpen] = React.useState(true);
-    return React.createElement(
-      React.Fragment,
-      null,
-      React.createElement("button", { "data-reopen": "", onClick: () => setOpen(true) }, "reopen"),
-      React.createElement(ImportPairsDialog, { open, onOpenChange: setOpen, onImported: () => {} }),
+    const [open, setOpen] = useState(true);
+    return (
+      <>
+        <button data-reopen="" onClick={() => setOpen(true)}>
+          reopen
+        </button>
+        <ImportPairsDialog open={open} onOpenChange={setOpen} onImported={() => {}} />
+      </>
     );
   }
 
   test("after an import, the next opening starts from the suggestion, not the pairs just sent", async () => {
-    client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-    render(React.createElement(QueryClientProvider, { client }, React.createElement(Parent)));
+    const view = render(<Parent />);
     await settle();
     await showView("All buttons");
     await act(async () => {
-      screen.getByLabelText("Cam 1 · Room A: Cameras").click();
+      within(dialog()).getByLabelText("Cam 1 · Room A: Cameras").click();
     });
     assert.equal(footer(), "Import 1 pair and 1 button");
     await act(async () => {
-      [...document.querySelectorAll("button")].find((b) => (b.textContent ?? "").startsWith("Import"))!.click();
+      [...dialog().querySelectorAll("button")].find((b) => (b.textContent ?? "").startsWith("Import"))!.click();
     });
     await settle();
     assert.equal(document.querySelector('[role="dialog"]') === null, true, "the import left the dialog open");
     await act(async () => {
-      (document.querySelector("[data-reopen]") as HTMLElement).click();
+      (view.container.querySelector("[data-reopen]") as HTMLElement).click();
     });
     await settle();
     assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
@@ -292,7 +273,7 @@ describe("the import dialog", () => {
     await mount();
     assert.equal(singleRowNames().length, 3);
     assert.equal(document.querySelectorAll("[data-cue-kind='switch']").length, 1);
-    const text = document.body.textContent ?? "";
+    const text = dialog().textContent ?? "";
     assert.ok(text.includes("ON/OFF pairs"), "the pairs heading is missing");
     assert.ok(text.includes("Single buttons"), "the single buttons heading is missing");
   });
@@ -324,7 +305,7 @@ describe("the import dialog", () => {
     // exist to answer.
     await mount();
     await act(async () => {
-      fireEvent.change(screen.getByLabelText("Search buttons"), { target: { value: "cam" } });
+      fireEvent.change(within(dialog()).getByLabelText("Search buttons"), { target: { value: "cam" } });
     });
     assert.deepEqual(singleRowNames(), ["Cam 1"]);
     assert.equal(
@@ -332,7 +313,7 @@ describe("the import dialog", () => {
       0,
       "the pair matches nothing typed, so its row must be gone too",
     );
-    assert.equal(document.querySelector("[data-import-search-count]")?.textContent, "1 of 4");
+    assert.equal(dialog().querySelector("[data-import-search-count]")?.textContent, "1 of 4");
   });
 
   test("a query that matches a pair by its OFF cue name keeps the pair row", async () => {
@@ -340,7 +321,7 @@ describe("the import dialog", () => {
     // is on the row — a matcher reading only the base would not find it.
     await mount();
     await act(async () => {
-      fireEvent.change(screen.getByLabelText("Search buttons"), { target: { value: "projectors_off" } });
+      fireEvent.change(within(dialog()).getByLabelText("Search buttons"), { target: { value: "projectors_off" } });
     });
     assert.equal(document.querySelectorAll("[data-cue-kind='switch']").length, 1);
     assert.deepEqual(singleRowNames(), []);
@@ -349,25 +330,28 @@ describe("the import dialog", () => {
   test("a section with no matches says so under its heading, rather than vanishing", async () => {
     await mount();
     await act(async () => {
-      fireEvent.change(screen.getByLabelText("Search buttons"), { target: { value: "cam" } });
+      fireEvent.change(within(dialog()).getByLabelText("Search buttons"), { target: { value: "cam" } });
     });
     // Both headings are still there — a heading that disappears reads as "this
     // Companion has no pairs", a different answer from "none of them match".
-    const text = document.body.textContent ?? "";
+    const text = dialog().textContent ?? "";
     assert.match(text, /ON\/OFF pairs/);
     assert.match(text, /Single buttons/);
-    assert.match(text, /No matches/);
+    // The sections are filled once Companion has answered.
+    await eventually(() => assert.match(dialog().textContent ?? "", /No matches/));
   });
 
   test("ticking a button changes the footer and posts BOTH lists", async () => {
     await mount();
+    // The buttons are drawn once Companion has answered.
+    const cam = await eventually(() => within(dialog()).getByLabelText("Cam 1 · Room A: Cameras"));
     await act(async () => {
-      screen.getByLabelText("Cam 1 · Room A: Cameras").click();
+      cam.click();
     });
     assert.equal(footer(), "Import 1 pair and 1 button");
 
     await act(async () => {
-      [...document.querySelectorAll("button")]
+      [...dialog().querySelectorAll("button")]
         .find((b) => (b.textContent ?? "").startsWith("Import"))!
         .click();
     });
@@ -404,18 +388,18 @@ describe("the import dialog", () => {
   test("unticking the pair leaves a button-only import, and the grammar follows", async () => {
     await mount();
     await act(async () => {
-      screen.getByLabelText("Projectors · Room A: Screens").click();
+      within(dialog()).getByLabelText("Projectors · Room A: Screens").click();
     });
     await act(async () => {
-      screen.getByLabelText("Take Screens · Room A: Screens").click();
+      within(dialog()).getByLabelText("Take Screens · Room A: Screens").click();
     });
     await act(async () => {
-      screen.getByLabelText("Cam 1 · Room A: Cameras").click();
+      within(dialog()).getByLabelText("Cam 1 · Room A: Cameras").click();
     });
     assert.equal(footer(), "Import 2 buttons");
 
     await act(async () => {
-      [...document.querySelectorAll("button")]
+      [...dialog().querySelectorAll("button")]
         .find((b) => (b.textContent ?? "").startsWith("Import"))!
         .click();
     });
@@ -434,7 +418,7 @@ describe("the import dialog", () => {
   test("an unreachable Companion says so instead of showing two empty sections", async () => {
     ok = false;
     await mount();
-    assert.ok((document.body.textContent ?? "").includes("EHOSTUNREACH"));
+    assert.ok((dialog().textContent ?? "").includes("EHOSTUNREACH"));
     assert.equal(screen.queryAllByRole("checkbox").length, 0);
   });
 });
@@ -453,12 +437,12 @@ describe("Select all / Clear per section", () => {
       await mount();
       // Untick the one suggested pair first, so Select all is doing the work.
       await act(async () => {
-        screen.getByLabelText("Projectors · Room A: Screens").click();
+        within(dialog()).getByLabelText("Projectors · Room A: Screens").click();
       });
       assert.equal(footer(), "Import");
 
       await act(async () => {
-        screen.getByRole("button", { name: "Select all 1 shown pairs" }).click();
+        within(dialog()).getByRole("button", { name: "Select all 1 shown pairs" }).click();
       });
       assert.deepEqual(boxes(), [
         { name: "Projectors · Room A: Screens", checked: "true", disabled: false },
@@ -481,12 +465,12 @@ describe("Select all / Clear per section", () => {
       await mount();
       assert.equal(footer(), "Import 1 pair");
       await act(async () => {
-        fireEvent.change(screen.getByLabelText("Search buttons"), { target: { value: "projectors" } });
+        fireEvent.change(within(dialog()).getByLabelText("Search buttons"), { target: { value: "projectors" } });
       });
       assert.equal(document.querySelectorAll("[data-cue-kind='switch']").length, 1);
 
       await act(async () => {
-        screen.getByRole("button", { name: "Select all 1 shown pairs" }).click();
+        within(dialog()).getByRole("button", { name: "Select all 1 shown pairs" }).click();
       });
       assert.equal(footer(), "Import 1 pair", "the hidden pair must not have been ticked");
     } finally {
@@ -497,12 +481,12 @@ describe("Select all / Clear per section", () => {
   test("pairs Clear unticks only the pairs section", async () => {
     await mount();
     await act(async () => {
-      screen.getByLabelText("Cam 1 · Room A: Cameras").click();
+      within(dialog()).getByLabelText("Cam 1 · Room A: Cameras").click();
     });
     assert.equal(footer(), "Import 1 pair and 1 button");
 
     await act(async () => {
-      screen.getByRole("button", { name: "Clear pairs" }).click();
+      within(dialog()).getByRole("button", { name: "Clear pairs" }).click();
     });
     assert.deepEqual(
       boxes().map((b) => b.checked),
@@ -514,12 +498,12 @@ describe("Select all / Clear per section", () => {
   test("singles Select all with a search active ticks only the shown rows", async () => {
     await mount();
     await act(async () => {
-      fireEvent.change(screen.getByLabelText("Search buttons"), { target: { value: "cam" } });
+      fireEvent.change(within(dialog()).getByLabelText("Search buttons"), { target: { value: "cam" } });
     });
     assert.deepEqual(singleRowNames(), ["Cam 1"]);
 
     await act(async () => {
-      screen.getByRole("button", { name: "Select all 1 shown buttons" }).click();
+      within(dialog()).getByRole("button", { name: "Select all 1 shown buttons" }).click();
     });
     // Take Screens and House Lights ON are hidden by the search, so they are
     // not even rendered here — the assertion that they were never ticked is
@@ -534,7 +518,7 @@ describe("Select all / Clear per section", () => {
 
     // Clear the search and confirm the two hidden rows were never ticked.
     await act(async () => {
-      fireEvent.change(screen.getByLabelText("Search buttons"), { target: { value: "" } });
+      fireEvent.change(within(dialog()).getByLabelText("Search buttons"), { target: { value: "" } });
     });
     assert.deepEqual(
       boxes().map((b) => b.checked),
@@ -546,15 +530,15 @@ describe("Select all / Clear per section", () => {
   test("singles Clear unticks that section only", async () => {
     await mount();
     await act(async () => {
-      screen.getByLabelText("Take Screens · Room A: Screens").click();
+      within(dialog()).getByLabelText("Take Screens · Room A: Screens").click();
     });
     await act(async () => {
-      screen.getByLabelText("Cam 1 · Room A: Cameras").click();
+      within(dialog()).getByLabelText("Cam 1 · Room A: Cameras").click();
     });
     assert.equal(footer(), "Import 1 pair and 2 buttons");
 
     await act(async () => {
-      screen.getByRole("button", { name: "Clear single buttons" }).click();
+      within(dialog()).getByRole("button", { name: "Clear single buttons" }).click();
     });
     assert.deepEqual(
       boxes().map((b) => b.checked),
@@ -589,7 +573,7 @@ describe("Select all / Clear per section", () => {
 describe("the per-pair State select", () => {
   const importNow = async () => {
     await act(async () => {
-      [...document.querySelectorAll("button")]
+      [...dialog().querySelectorAll("button")]
         .find((b) => (b.textContent ?? "").startsWith("Import"))!
         .click();
     });
@@ -599,8 +583,9 @@ describe("the per-pair State select", () => {
     };
   };
 
-  const stateSelect = (): HTMLSelectElement | null =>
-    document.querySelector('select[aria-label="State variable for Projectors · Room A: Screens"]');
+  /** The pair's State select: in the dialog, or, for "there is none", anywhere in the document. */
+  const stateSelect = (root: ParentNode = dialog()): HTMLSelectElement | null =>
+    root.querySelector('select[aria-label="State variable for Projectors · Room A: Screens"]');
 
   test("the accessible name carries the PAGE, so two pairs with one base differ", async () => {
     // The real Companion this was built against has "Projectors" on two pages.
@@ -635,7 +620,7 @@ describe("the per-pair State select", () => {
     // A dropdown whose only entry is None is a control that does nothing.
     CUSTOM_VARIABLES = [];
     await mount();
-    assert.equal(stateSelect() === null, true);
+    assert.equal(stateSelect(document) === null, true);
     const body = await importNow();
     assert.deepEqual(
       body.pairs.map((p) => p.stateVariable),
@@ -714,12 +699,12 @@ describe("the per-pair State select", () => {
 // is a <div> with the label around the checkbox and the words only, and it was
 // driven in a browser.
 describe("the per-button Toggle select", () => {
-  const toggleSelect = (name: string): HTMLSelectElement | null =>
-    document.querySelector(`select[aria-label="Toggle with state for ${name}"]`);
+  const toggleSelect = (name: string, root: ParentNode = dialog()): HTMLSelectElement | null =>
+    root.querySelector(`select[aria-label="Toggle with state for ${name}"]`);
 
   const importNow = async () => {
     await act(async () => {
-      [...document.querySelectorAll("button")]
+      [...dialog().querySelectorAll("button")]
         .find((b) => (b.textContent ?? "").startsWith("Import"))!
         .click();
     });
@@ -756,7 +741,7 @@ describe("the per-button Toggle select", () => {
   test("is not offered at all when Companion has no custom variables", async () => {
     CUSTOM_VARIABLES = [];
     await mount();
-    assert.equal(toggleSelect("House Lights ON · Room A: Screens") === null, true);
+    assert.equal(toggleSelect("House Lights ON · Room A: Screens", document) === null, true);
   });
 
   test("choosing a variable ticks that row, so the choice is not lost", async () => {
@@ -796,7 +781,7 @@ describe("the per-button Toggle select", () => {
     // No click on House Lights: choosing its variable ticked it. Cam 1 is
     // ticked by hand, and is the button that must NOT carry a variable.
     await act(async () => {
-      screen.getByLabelText("Cam 1 · Room A: Cameras").click();
+      within(dialog()).getByLabelText("Cam 1 · Room A: Cameras").click();
     });
     const body = await importNow();
     assert.deepEqual(
@@ -823,7 +808,7 @@ describe("the per-button Toggle select", () => {
         target: { value: "house_lights_state" },
       });
     });
-    const after = document.body.textContent ?? "";
+    const after = dialog().textContent ?? "";
     // The trailing ON comes off the name: the pair is the house lights, and
     // `house_lights_on_off` is what naming it after the whole label would give.
     assert.equal(after.includes("house_lights_on / house_lights_off"), true);
@@ -858,14 +843,15 @@ describe("a button's own inferred state source", () => {
     moduleId: "generic-pjlink",
   };
 
-  const stateSelect = (): HTMLSelectElement | null =>
-    document.querySelector('select[aria-label="State variable for Projectors · Room A: Screens"]');
-  const toggleSelect = (name: string): HTMLSelectElement | null =>
-    document.querySelector(`select[aria-label="Toggle with state for ${name}"]`);
+  /** The pair's State select: in the dialog, or, for "there is none", anywhere in the document. */
+  const stateSelect = (root: ParentNode = dialog()): HTMLSelectElement | null =>
+    root.querySelector('select[aria-label="State variable for Projectors · Room A: Screens"]');
+  const toggleSelect = (name: string, root: ParentNode = dialog()): HTMLSelectElement | null =>
+    root.querySelector(`select[aria-label="Toggle with state for ${name}"]`);
 
   const importNow = async () => {
     await act(async () => {
-      [...document.querySelectorAll("button")]
+      [...dialog().querySelectorAll("button")]
         .find((b) => (b.textContent ?? "").startsWith("Import"))!
         .click();
     });
@@ -1022,8 +1008,8 @@ describe("a button's own inferred state source", () => {
     PAIRS[0]!.learnable = true;
     try {
       await mount();
-      assert.equal(stateSelect(), null, "a select was offered with nothing to choose");
-      assert.equal(document.body.textContent?.includes("will learn"), true);
+      assert.equal(stateSelect(document), null, "a select was offered with nothing to choose");
+      assert.equal(dialog().textContent?.includes("will learn"), true);
     } finally {
       PAIRS[0]!.learnable = false;
     }
@@ -1060,7 +1046,7 @@ describe("a button's own inferred state source", () => {
     ];
     await mount();
     await act(async () => {
-      screen.getByRole("checkbox", { name: "Booth Light ON · Room A: Screens" }).click();
+      within(dialog()).getByRole("checkbox", { name: "Booth Light ON · Room A: Screens" }).click();
     });
     const body = await importNow();
     assert.deepEqual(
@@ -1071,7 +1057,7 @@ describe("a button's own inferred state source", () => {
 });
 
 describe("Pick by page", () => {
-  const keyAt = (where: string) => document.querySelector<HTMLElement>(`[data-companion-key="${where}"]`);
+  const keyAt = (where: string) => dialog().querySelector<HTMLElement>(`[data-companion-key="${where}"]`);
   const tickedKeys = () =>
     [...document.querySelectorAll("[data-companion-key]")]
       .filter((el) => el.querySelector("[data-ticked]") !== null)
@@ -1084,10 +1070,10 @@ describe("Pick by page", () => {
     await settle();
   };
   const pressed = (name: string) =>
-    [...document.querySelectorAll('[aria-label="Import view"] button')].find((b) => b.textContent === name)?.getAttribute("aria-pressed");
-  const pickedCount = () => document.querySelector("[data-picked-count]")?.textContent;
+    [...dialog().querySelectorAll('[aria-label="Import view"] button')].find((b) => b.textContent === name)?.getAttribute("aria-pressed");
+  const pickedCount = () => dialog().querySelector("[data-picked-count]")?.textContent;
   const importNow = async () => {
-    await click([...document.querySelectorAll("button")].find((b) => (b.textContent ?? "").startsWith("Import")));
+    await click([...dialog().querySelectorAll("button")].find((b) => (b.textContent ?? "").startsWith("Import")));
     return net.sent("POST /api/automation/rules/import-pairs")[0]!.body as {
       pairs: { slug: string }[];
       buttons: { slug: string }[];
@@ -1097,7 +1083,7 @@ describe("Pick by page", () => {
   test("opens on Pick by page, beside All buttons, and draws the first page", async () => {
     await mount("page");
     assert.deepEqual([pressed("Pick by page"), pressed("All buttons")], ["true", "false"]);
-    assert.ok(document.querySelector('[data-page-grid="1"]'), "the first page was not drawn");
+    assert.ok(dialog().querySelector('[data-page-grid="1"]'), "the first page was not drawn");
     assert.equal(document.querySelectorAll("[data-cue-kind]").length > 0 && document.querySelector('[aria-label="Search buttons"]') !== null, false, "the list is showing too");
   });
 
@@ -1127,7 +1113,7 @@ describe("Pick by page", () => {
     const state = Object.fromEntries(boxes().map((b) => [b.name, b.checked]));
     assert.equal(state["Take Screens · Room A: Screens"], "true", "a tick in the grid is not ticked in the list");
     assert.equal(state["Cam 1 · Room A: Cameras"], "false");
-    await click(screen.getByLabelText("Select all 3 shown buttons"));
+    await click(within(dialog()).getByLabelText("Select all 3 shown buttons"));
     await showView("Pick by page");
     assert.deepEqual(tickedKeys(), ["p1 r0 c1", "p1 r0 c2", "p1 r2 c1", "p1 r2 c3"], "Select all in the list is not ticked in the grid");
     assert.equal(footer(), "Import 1 pair and 3 buttons");
@@ -1151,12 +1137,12 @@ describe("Pick by page", () => {
     CUSTOM_VARIABLES = ["projectors_state"];
     await mount("page");
     assert.equal(pickedCount(), "1");
-    assert.ok(screen.queryByLabelText("State variable for Projectors · Room A: Screens"), "the pair has no State select under Picked");
+    assert.ok(within(dialog()).queryByLabelText("State variable for Projectors · Room A: Screens"), "the pair has no State select under Picked");
     await click(keyAt("p1 r2 c3"));
     assert.equal(pickedCount(), "2");
-    assert.ok(screen.queryByRole("checkbox", { name: "Take Screens · Room A: Screens" }));
+    assert.ok(within(dialog()).queryByRole("checkbox", { name: "Take Screens · Room A: Screens" }));
     // Unticking from Picked unticks the key.
-    await click(screen.getByRole("checkbox", { name: "Take Screens · Room A: Screens" }));
+    await click(within(dialog()).getByRole("checkbox", { name: "Take Screens · Room A: Screens" }));
     assert.equal(pickedCount(), "1");
     assert.deepEqual(tickedKeys(), ["p1 r0 c1", "p1 r0 c2"]);
   });
@@ -1164,7 +1150,7 @@ describe("Pick by page", () => {
   test("a State chosen under Picked is the one imported", async () => {
     CUSTOM_VARIABLES = ["projectors_state"];
     await mount("page");
-    const select = document.querySelector<HTMLSelectElement>('select[aria-label="State variable for Projectors · Room A: Screens"]')!;
+    const select = dialog().querySelector<HTMLSelectElement>('select[aria-label="State variable for Projectors · Room A: Screens"]')!;
     await act(async () => {
       fireEvent.change(select, { target: { value: "projectors_state" } });
     });
@@ -1178,8 +1164,8 @@ describe("Pick by page", () => {
   test("Import sends what was ticked in the grid, across pages", async () => {
     await mount("page");
     await click(keyAt("p1 r2 c3"));
-    await click(document.querySelector('[aria-label="Next page"]'));
-    assert.ok(document.querySelector('[data-page-grid="3"]'), "the next page was not drawn");
+    await click(dialog().querySelector('[aria-label="Next page"]'));
+    assert.ok(dialog().querySelector('[data-page-grid="3"]'), "the next page was not drawn");
     await click(keyAt("p3 r0 c0"));
     assert.equal(pickedCount(), "3");
     assert.equal(footer(), "Import 1 pair and 2 buttons");

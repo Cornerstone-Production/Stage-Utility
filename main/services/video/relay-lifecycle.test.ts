@@ -10,7 +10,7 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { afterEach, beforeEach, test, type TestContext } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { until, within } from "../fixtures/within.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
@@ -352,7 +352,7 @@ test("the supervisor is handed a rewrite for every respawn: the feeds and push p
 // archive by hand — well past scrub()'s default 200 characters, which cut the
 // line off mid-path and mid-hash.
 test("a long pre-launch failure reaches the log whole: path, both hashes, where to place it", async (t: TestContext) => {
-  const logs = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const downloads = path.join(TMP, "video-relay", "downloads");
   const reason =
     `hand-placed archive at ${path.join(downloads, "mediamtx_v1.21.1_linux_arm64.tar.gz")} does not match the pinned checksum ` +
@@ -363,8 +363,8 @@ test("a long pre-launch failure reaches the log whole: path, both hashes, where 
   const lifecycle = activate(new RelayLifecycle(deps));
   await setRelayFeeds(1);
   lifecycle.setEnabled(true);
-  await waitUntil(() => logs.some((l) => l.includes("hand-placed archive")));
-  const line = logs.find((l) => l.includes("hand-placed archive"))!;
+  await waitUntil(() => said.text("warn").some((l) => l.includes("hand-placed archive")));
+  const line = said.text("warn").find((l) => l.includes("hand-placed archive"))!;
   assert.ok(line.includes(`got ${"b".repeat(64)})`), `the line was cut short: ${line}`);
   assert.ok(line.endsWith(`in ${downloads})`), `the hand-place folder was cut short: ${line}`);
 });
@@ -386,7 +386,7 @@ test("a leftover relay is stopped before the port check, so its ports read free"
 });
 
 test("a leftover that will not stop is the failing reason: its ports are still held", async (t: TestContext) => {
-  const logs = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const { deps, supervisors } = makeDeps({
     stopLeftover: async () => ({ kind: "would-not-stop", pid: 4242, error: "EPERM: operation not permitted" }),
   });
@@ -399,7 +399,7 @@ test("a leftover that will not stop is the failing reason: its ports are still h
   assert.equal(relay.reason, "A relay left over from the last run would not stop, and may still hold the relay's ports.");
   assert.notEqual(relay.retryAt, null);
   assert.equal(supervisors.length, 0, "no relay may be spawned onto ports a leftover still holds");
-  assert.ok(logs.some((l) => l.includes("(pid 4242) would not stop: EPERM")), JSON.stringify(logs));
+  assert.ok(said.text("warn").some((l) => l.includes("(pid 4242) would not stop: EPERM")), JSON.stringify(said.text("warn")));
 });
 
 // ── A throw anywhere in the pre-supervisor steps must
@@ -453,7 +453,7 @@ test("a throw from busyPorts (not from ensureBinary) is caught the same way, by 
 
 test("a busy port, then switched off — the failing status clears and the retry stops", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   const seen: { state: string; message: string | null }[] = [];
   const { deps } = makeDeps({ busyPorts: async () => [{ port: 1935, proto: "tcp", holder: OBS_STUDIO }] });
   const lifecycle = activate(new RelayLifecycle(deps));
@@ -480,7 +480,7 @@ test("a busy port, then switched off — the failing status clears and the retry
   // can land before the first stop line does.
   await idle(lifecycle);
   const before = seen.length;
-  const stops = () => logs.filter((l) => l.includes("relay stopped")).length;
+  const stops = () => said.text("log").filter((l) => l.includes("relay stopped")).length;
   const stopsBefore = stops();
   t.mock.timers.tick(restartDelayMs(0) + 1000);
   await idle(lifecycle);
@@ -509,7 +509,7 @@ test("a busy port, then the last relay feed removed — same clearing", async (t
 
 test("a repeated busy-port failure logs once, not once per retry", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const logs = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const { deps } = makeDeps({ busyPorts: async () => [{ port: 1935, proto: "tcp", holder: OBS_STUDIO }] });
   const lifecycle = activate(new RelayLifecycle(deps));
   await setRelayFeeds(1);
@@ -519,12 +519,12 @@ test("a repeated busy-port failure logs once, not once per retry", async (t: Tes
   await idle(lifecycle);
   t.mock.timers.tick(restartDelayMs(1));
   await idle(lifecycle);
-  const busyLines = logs.filter((l) => l.includes("Port 1935 is in use by OBS Studio"));
+  const busyLines = said.text("warn").filter((l) => l.includes("Port 1935 is in use by OBS Studio"));
   assert.equal(busyLines.length, 1, `expected exactly one busy-port line across three failures, got: ${JSON.stringify(busyLines)}`);
 });
 
 test("a busy port's status names the program only; its pid goes to the server log only", async (t: TestContext) => {
-  const logs = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const { deps } = makeDeps({ busyPorts: async () => [{ port: 1935, proto: "tcp", holder: OBS_STUDIO }] });
   const lifecycle = activate(new RelayLifecycle(deps));
   await setRelayFeeds(1);
@@ -535,12 +535,12 @@ test("a busy port's status names the program only; its pid goes to the server lo
   assert.equal((state.relay as { reason: string }).reason, "Port 1935 is in use by OBS Studio.");
   // "pid", not the number: a retry timestamp can carry any digits.
   assert.equal(JSON.stringify(state).includes("pid"), false, "a host pid reached the state every LAN client reads");
-  assert.ok(logs.some((l) => l.includes("Port 1935 is in use by OBS Studio (pid 812).")), JSON.stringify(logs));
+  assert.ok(said.text("warn").some((l) => l.includes("Port 1935 is in use by OBS Studio (pid 812).")), JSON.stringify(said.text("warn")));
 });
 
 test("downloading MediaMTX logs once per download STREAK, not once per retry", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   let ensureBinaryCalls = 0;
   const { deps } = makeDeps({
     ensureBinary: async (opts) => {
@@ -558,7 +558,7 @@ test("downloading MediaMTX logs once per download STREAK, not once per retry", a
   t.mock.timers.tick(restartDelayMs(1));
   await idle(lifecycle);
   assert.equal(ensureBinaryCalls, 3, "the retry loop itself must still run three times");
-  const downloadLines = logs.filter((l) => l.includes("downloading MediaMTX"));
+  const downloadLines = said.text("log").filter((l) => l.includes("downloading MediaMTX"));
   assert.equal(downloadLines.length, 1, `expected one "downloading" line across three attempts, got: ${JSON.stringify(downloadLines)}`);
 });
 
@@ -567,7 +567,7 @@ test("recovering from a pre-supervisor outage logs once, at the attempt that pas
   // is no stream of successes to wait on for one to hold: the attempt that
   // passes ends the run, as it does for the relay's reconcile.
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   let attempts = 0;
   const { deps, supervisors } = makeDeps({
     busyPorts: async () => {
@@ -584,8 +584,8 @@ test("recovering from a pre-supervisor outage logs once, at the attempt that pas
   t.mock.timers.tick(restartDelayMs(0));
   await waitUntil(() => supervisors.length > 0);
   assert.ok(
-    logs.some((l) => l.includes("pre-launch checks are passing again")),
-    `expected a recovery line, got: ${JSON.stringify(logs)}`,
+    said.text("log").some((l) => l.includes("pre-launch checks are passing again")),
+    `expected a recovery line, got: ${JSON.stringify(said.text("log"))}`,
   );
 });
 
@@ -593,7 +593,7 @@ test("recovering from a pre-supervisor outage logs once, at the attempt that pas
 //    and logs its own reason ────────────────────────────────────────────────
 
 test("a ports change restarts a running relay, logging its own reason (not the generic stop line)", async (t) => {
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   const { deps, supervisors } = makeDeps();
   const lifecycle = activate(new RelayLifecycle(deps));
   await setRelayFeeds(1);
@@ -606,8 +606,9 @@ test("a ports change restarts a running relay, logging its own reason (not the g
 
   assert.equal(supervisors[0]!.stopCalls, 1, "the ports change never stopped the old process");
   assert.equal(supervisors[1]!.startCalls.length, 1);
-  assert.ok(logs.some((l) => l === "[video] relay restarting on new ports"), JSON.stringify(logs));
-  assert.equal(logs.some((l) => l.includes("relay stopped (")), false, "the ports-change restart must not ALSO log the generic stop line");
+  assert.ok(said.text("log").some((l) => l === "[video] relay restarting on new ports"), JSON.stringify(said.text("log")));
+  // Said at no level, so every level is read.
+  assert.equal(said.text().some((l) => l.includes("relay stopped (")), false, "the ports-change restart must not ALSO log the generic stop line");
 
   const relay = (await videoService.state()).relay;
   assert.equal(relay.state, "running");
@@ -688,7 +689,7 @@ test("a step that rejects on the chain reports failing and is tried again — th
 // working again on its next success, so a later failure is news once more.
 test("a step that rejects while the relay is up logs once, stays quiet on a repeat, and logs its recovery", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const lines = captureConsole(t, "warn", "log");
+  const said = recordConsole(t);
   let failReads = false;
   const { deps, supervisors } = makeDeps({
     loadFeedsFile: async () => {
@@ -701,7 +702,7 @@ test("a step that rejects while the relay is up logs once, stays quiet on a repe
   lifecycle.setEnabled(true);
   await waitUntil(() => supervisors.length > 0);
   await waitUntil(() => videoService.current().relay.state === "running");
-  const stepLines = () => lines.filter((l) => l.includes("EIO") || l.includes("steps are working again"));
+  const stepLines = () => said.text("warn", "log").filter((l) => l.includes("EIO") || l.includes("steps are working again"));
 
   failReads = true;
   lifecycle.feedsChanged();
@@ -724,13 +725,13 @@ test("a step that rejects while the relay is up logs once, stays quiet on a repe
 
 test("a stop that rejects logs once, stays quiet on a repeat, and logs its recovery at the next stop that works", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] }); // the failed stop's own retry stays out of it
-  const lines = captureConsole(t, "warn", "log");
+  const said = recordConsole(t);
   const { deps, supervisors } = makeDeps();
   const lifecycle = activate(new RelayLifecycle(deps));
   await setRelayFeeds(1);
   lifecycle.setEnabled(true);
   await waitUntil(() => supervisors.length === 1);
-  const stopLines = () => lines.filter((l) => l.includes("stop blew up") || l.includes("stopping the relay is working again"));
+  const stopLines = () => said.text("warn", "log").filter((l) => l.includes("stop blew up") || l.includes("stopping the relay is working again"));
 
   // A ports change stops the running relay and starts another, keeping the
   // relay wanted throughout, so nothing forgets the run in between. A stop that
@@ -791,7 +792,7 @@ test("a retry whose own step rejects shows the new failure and a new next try, n
 // nobody's to stop again, and the relay read "off" while it may still run.
 test("a rejected stop() keeps the supervisor, reads failing, and stops it again on the backoff", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const { deps, supervisors } = makeDeps();
   const lifecycle = activate(new RelayLifecycle(deps));
   await setRelayFeeds(1);
@@ -812,13 +813,13 @@ test("a rejected stop() keeps the supervisor, reads failing, and stops it again 
   await idle(lifecycle);
   assert.equal((await videoService.state()).relay.state, "off");
   assert.equal(supervisors.length, 1);
-  const stopFailureLines = warns.filter((w) => w.startsWith("[video] could not stop the relay"));
-  assert.equal(stopFailureLines.length, 1, `expected exactly one stop-failure line, got: ${JSON.stringify(warns)}`);
+  const stopFailureLines = said.text("warn").filter((w) => w.startsWith("[video] could not stop the relay"));
+  assert.equal(stopFailureLines.length, 1, `expected exactly one stop-failure line, got: ${JSON.stringify(said.text("warn"))}`);
 });
 
 test("switched back on while a stop has failed, the old relay is stopped before a new one starts", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  captureConsole(t, "warn");
+  recordConsole(t);
   const { deps, supervisors } = makeDeps();
   const lifecycle = activate(new RelayLifecycle(deps));
   await setRelayFeeds(1);
@@ -881,7 +882,7 @@ test("a throw from attachRelay stops the orphaned supervisor and lets the NEXT a
 // fact an operator needs, not silence.
 test("a stop() failure on the orphaned supervisor logs once and is folded into the failing reason, not swallowed", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const supervisors: FakeSupervisor[] = [];
   const { deps } = makeDeps({
     makeSupervisor: () => {
@@ -907,7 +908,7 @@ test("a stop() failure on the orphaned supervisor logs once and is folded into t
   }
   // One line says it: the failing reason, which already carries the stop
   // failure after the attach failure that caused it.
-  const stopFailureLines = warns.filter((w) => w.includes("could not stop the orphaned relay process"));
+  const stopFailureLines = said.text("warn").filter((w) => w.includes("could not stop the orphaned relay process"));
   assert.deepEqual(
     stopFailureLines,
     ["[video] could not start the relay: makeRelay blew up; could not stop the orphaned relay process: stop blew up"],
@@ -972,7 +973,7 @@ test("a makeRelay that keeps throwing backs off between retries, not a flat 1 s 
 // inside its own `spokenAt` window) and stayed silent.
 test("a busy-port outage, switch off, switch back on into the SAME busy port — the second outage logs too", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const logs = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const { deps } = makeDeps({ busyPorts: async () => [{ port: 1935, proto: "tcp", holder: OBS_STUDIO }] });
   const lifecycle = activate(new RelayLifecycle(deps));
   await setRelayFeeds(1);
@@ -987,7 +988,7 @@ test("a busy-port outage, switch off, switch back on into the SAME busy port —
   lifecycle.setEnabled(true);
   await waitUntil(() => videoService.current().relay.state === "failing");
 
-  const busyLines = logs.filter((l) => l.includes("Port 1935 is in use by OBS Studio"));
+  const busyLines = said.text("warn").filter((l) => l.includes("Port 1935 is in use by OBS Studio"));
   assert.equal(busyLines.length, 2, `expected the SECOND switch-on's outage to log its own first failure too, got: ${JSON.stringify(busyLines)}`);
 });
 
@@ -1103,7 +1104,7 @@ test("a respawn whose first reconcile succeeds serves its feeds, with no feed ed
 
 test("a normal start logs no reconcile failure: the first attempt lands before the relay's API is open", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const lines = captureConsole(t, "warn", "log");
+  const said = recordConsole(t);
   // The API is shut for the first attempt, to every call alike, as a real
   // relay's is for the moment after it spawns.
   let reconcileCalls = 0;
@@ -1128,7 +1129,8 @@ test("a normal start logs no reconcile failure: the first attempt lands before t
   t.mock.timers.tick(restartDelayMs(1));
   await waitUntil(() => reconcileCalls === 2);
   await idle(lifecycle);
-  assert.deepEqual(lines.filter((l) => l.includes("reconcil")), [], "the relay opening its API a moment late is not news");
+  // Said at no level, so every level is read.
+  assert.deepEqual(said.text().filter((l) => l.includes("reconcil")), [], "the relay opening its API a moment late is not news");
 });
 
 test("the readiness poll stops on a successful reconcile ALONE, even before the version is known", async (t: TestContext) => {
@@ -1255,7 +1257,7 @@ test("the connection row catches up to the version once the banner line arrives,
 // ── 9: ensureBinary's discriminator reaches the wire unchanged ─────────────
 
 test("a download failure carries assetName and the hand-place folder to RelayStatus, relative to the data folder", async (t: TestContext) => {
-  const logs = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const downloads = path.join(TMP, "video-relay", "downloads");
   const { deps, order } = makeDeps({
     ensureBinary: async () => {
@@ -1274,8 +1276,8 @@ test("a download failure carries assetName and the hand-place folder to RelaySta
   assert.equal((relay as { placeArchiveAt?: string }).placeArchiveAt, path.join("video-relay", "downloads"));
   assert.equal((relay as { assetName?: string }).assetName, "mediamtx.tar.gz");
   assert.ok(
-    logs.some((l) => l.includes(`to place it by hand: mediamtx.tar.gz in ${downloads}`)),
-    `the server log must keep the full path: ${JSON.stringify(logs)}`,
+    said.text("warn").some((l) => l.includes(`to place it by hand: mediamtx.tar.gz in ${downloads}`)),
+    `the server log must keep the full path: ${JSON.stringify(said.text("warn"))}`,
   );
 });
 
@@ -1340,7 +1342,7 @@ test("an unsupported platform never retries — no 'Next try at', and ensureBina
 // ── 5 (log wording): the two stop reasons, and the started line ───────────
 
 test("logs relay stopped, naming which of the two reasons", async (t) => {
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   const { deps, supervisors } = makeDeps();
   const lifecycle = activate(new RelayLifecycle(deps));
   await setRelayFeeds(1);
@@ -1348,21 +1350,21 @@ test("logs relay stopped, naming which of the two reasons", async (t) => {
   await waitUntil(() => supervisors.length > 0);
 
   lifecycle.setEnabled(false);
-  await waitUntil(() => logs.some((l) => l.includes("relay stopped")));
-  assert.ok(logs.some((l) => l.includes("relay stopped (video switched off)")), JSON.stringify(logs));
+  await waitUntil(() => said.text("log").some((l) => l.includes("relay stopped")));
+  assert.ok(said.text("log").some((l) => l.includes("relay stopped (video switched off)")), JSON.stringify(said.text("log")));
 
-  logs.length = 0;
+  said.lines.length = 0;
   lifecycle.setEnabled(true);
   await waitUntil(() => supervisors.length > 1);
   await setRelayFeeds(0);
   lifecycle.feedsChanged();
-  await waitUntil(() => logs.some((l) => l.includes("relay stopped")));
-  assert.ok(logs.some((l) => l.includes("relay stopped (no relay feeds)")), JSON.stringify(logs));
+  await waitUntil(() => said.text("log").some((l) => l.includes("relay stopped")));
+  assert.ok(said.text("log").some((l) => l.includes("relay stopped (no relay feeds)")), JSON.stringify(said.text("log")));
 });
 
 test("logs the relay started line with its version and ports, once per process — a respawn is a new one", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   // The reconcile fake fails until the version is known — the same
   // ordering the real binary always gives (its startup banner, which sets
   // version(), is the very first line it ever prints, strictly before the
@@ -1387,25 +1389,25 @@ test("logs the relay started line with its version and ports, once per process �
   supervisors[0]!.ver = "v1.21.1";
   versionKnown = true;
   t.mock.timers.tick(restartDelayMs(1));
-  await waitUntil(() => logs.some((l) => l.includes("relay started")));
+  await waitUntil(() => said.text("log").some((l) => l.includes("relay started")));
 
-  const started = logs.filter((l) => l.includes("relay started"));
+  const started = said.text("log").filter((l) => l.includes("relay started"));
   assert.equal(started.length, 1, `expected exactly one "relay started" line, got: ${JSON.stringify(started)}`);
   assert.match(started[0]!, /relay started: MediaMTX v1\.21\.1, RTMP 1935, SRT 8890, video to screens UDP 8189/);
 
   // A respawn is a new process, and the log says it came up: after the
   // exit line, a "relay started" for the process now running.
-  logs.length = 0;
+  said.lines.length = 0;
   supervisors[0]!.setStatus({ state: "failing", reason: "exited with code 1", retryAt: Date.now() + 1000, neverStarted: false });
   supervisors[0]!.setStatus({ state: "running", since: Date.now() });
-  await waitUntil(() => logs.some((l) => l.includes("relay started")));
+  await waitUntil(() => said.text("log").some((l) => l.includes("relay started")));
   await idle(lifecycle);
-  assert.equal(logs.filter((l) => l.includes("relay started")).length, 1, "expected the respawned process announced once");
+  assert.equal(said.text("log").filter((l) => l.includes("relay started")).length, 1, "expected the respawned process announced once");
 });
 
 test("a respawned process that exits before its API ever answers is not announced as started", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   let apiOpen = true;
   const { deps, supervisors } = makeDeps({
     makeRelay: () =>
@@ -1416,8 +1418,8 @@ test("a respawned process that exits before its API ever answers is not announce
   const lifecycle = activate(new RelayLifecycle(deps));
   await setRelayFeeds(1);
   lifecycle.setEnabled(true);
-  await waitUntil(() => logs.some((l) => l.includes("relay started")));
-  logs.length = 0;
+  await waitUntil(() => said.text("log").some((l) => l.includes("relay started")));
+  said.lines.length = 0;
 
   apiOpen = false; // the respawned process dies before it opens its API
   supervisors[0]!.ver = "v1.21.1";
@@ -1426,7 +1428,8 @@ test("a respawned process that exits before its API ever answers is not announce
   await idle(lifecycle);
   supervisors[0]!.setStatus({ state: "failing", reason: "exited with code 1", retryAt: Date.now() + 2000, neverStarted: false });
   await idle(lifecycle);
-  assert.deepEqual(logs.filter((l) => l.includes("relay started")), [], "a process that never answered was announced as started");
+  // Said at no level, so every level is read.
+  assert.deepEqual(said.text().filter((l) => l.includes("relay started")), [], "a process that never answered was announced as started");
 });
 
 test("the two 'starting' messages are one wording — the connection row and the status line agree", async () => {
@@ -1485,7 +1488,7 @@ test("without one the relay does not listen for RTSP and its port is not checked
 });
 
 test("ffmpeg becoming usable restarts a running relay once, to turn RTSP on; asking again changes nothing", async (t) => {
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   let capable = false;
   const { deps, supervisors } = makeDeps({ listenCapable: async () => capable });
   const lifecycle = activate(new RelayLifecycle(deps));
@@ -1502,7 +1505,7 @@ test("ffmpeg becoming usable restarts a running relay once, to turn RTSP on; ask
   await waitUntil(() => supervisors.length > 1);
   assert.equal(supervisors[0]!.stopCalls, 1);
   assert.equal((await configOf(supervisors[1]!)).rtsp, true);
-  assert.ok(logs.includes("[video] relay restarting to turn on audio conversion (ffmpeg is usable now)"), JSON.stringify(logs));
+  assert.ok(said.text("log").includes("[video] relay restarting to turn on audio conversion (ffmpeg is usable now)"), JSON.stringify(said.text("log")));
 
   lifecycle.listenCapabilityChanged();
   await idle(lifecycle);
@@ -1524,7 +1527,7 @@ test("ffmpeg changing while the relay is off starts nothing", async () => {
 });
 
 test("a busy RTSP port starts the relay without RTSP, says so once, and never stops the video", async (t) => {
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const { deps, supervisors } = makeDeps({
     listenCapable: async () => true,
     busyPorts: async (ports, rtsp) => (rtsp ? [{ port: ports.rtsp, proto: "tcp" as const, holder: OBS_STUDIO }] : []),
@@ -1539,8 +1542,8 @@ test("a busy RTSP port starts the relay without RTSP, says so once, and never st
   assert.equal("rtspAddress" in config, false);
   await videoService.setPorts({ ...DEFAULT_VIDEO_PORTS, rtmp: 21935 }); // restarts: the same block, said again?
   await waitUntil(() => supervisors.length > 1);
-  assert.equal(warns.filter((l) => l.includes("audio conversion is off")).length, 1, JSON.stringify(warns));
-  assert.match(warns[0] ?? "", /the RTSP port 8554 is in use by/);
+  assert.equal(said.text("warn").filter((l) => l.includes("audio conversion is off")).length, 1, JSON.stringify(said.text("warn")));
+  assert.match(said.text("warn")[0] ?? "", /the RTSP port 8554 is in use by/);
 });
 
 test("another port busy beside RTSP still fails the start as before", async () => {
@@ -1560,7 +1563,7 @@ test("another port busy beside RTSP still fails the start as before", async () =
 });
 
 test("saving ffmpeg's path while the RTSP port is busy does not restart a relay that is running fine", async (t) => {
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   const { deps, supervisors } = makeDeps({
     listenCapable: async () => true,
     busyPorts: async (ports, rtsp) => (rtsp ? [{ port: ports.rtsp, proto: "tcp" as const, holder: OBS_STUDIO }] : []),
@@ -1573,7 +1576,8 @@ test("saving ffmpeg's path while the RTSP port is busy does not restart a relay 
   await idle(lifecycle);
   assert.equal(supervisors.length, 1, "the live relay was restarted for nothing");
   assert.equal(supervisors[0]!.stopCalls, 0);
-  assert.equal(logs.some((l) => l.includes("restarting to turn")), false, JSON.stringify(logs));
+  // Said at no level, so every level is read.
+  assert.equal(said.text().some((l) => l.includes("restarting to turn")), false, JSON.stringify(said.text("log")));
 });
 
 // The real leftover check runs before every start attempt. Built fresh each
@@ -1582,14 +1586,14 @@ test("saving ffmpeg's path while the RTSP port is busy does not restart a relay 
 test("the real leftover check says a relay.pid it cannot read once, not once per attempt", async (t: TestContext) => {
   const pidfile = path.join(relayDir(), "relay.pid");
   await fs.mkdir(pidfile, { recursive: true }); // a directory: EISDIR on read
-  const warned = captureConsole(t, "warn");
+  const said = recordConsole(t);
   try {
     await REAL_DEPS.stopLeftover("mediamtx");
     await REAL_DEPS.stopLeftover("mediamtx");
   } finally {
     await fs.rm(pidfile, { recursive: true, force: true });
   }
-  assert.equal(warned.filter((l) => l.startsWith("[video] could not read relay.pid:")).length, 1, JSON.stringify(warned));
+  assert.equal(said.text("warn").filter((l) => l.startsWith("[video] could not read relay.pid:")).length, 1, JSON.stringify(said.text("warn")));
 });
 
 // relay-lifecycle runs the leftover check itself just before every start, so
@@ -1599,7 +1603,7 @@ test("on a host whose ps cannot run, a start says it could not check for a lefto
   await fs.mkdir(relayDir(), { recursive: true });
   const pidfile = path.join(relayDir(), "relay.pid");
   await fs.writeFile(pidfile, "4242", "utf8");
-  const warned = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const pathWas = process.env.PATH;
   process.env.PATH = ""; // no ps, and no relay binary either: the spawn fails, which is fine here
   const supervisor = REAL_DEPS.makeSupervisor();
@@ -1611,8 +1615,8 @@ test("on a host whose ps cannot run, a start says it could not check for a lefto
     await supervisor.stop();
     await fs.rm(pidfile, { force: true });
   }
-  const lines = warned.filter((l) => l.includes("could not tell whether a relay left over"));
-  assert.equal(lines.length, 1, JSON.stringify(warned));
+  const lines = said.text("warn").filter((l) => l.includes("could not tell whether a relay left over"));
+  assert.equal(lines.length, 1, JSON.stringify(said.text("warn")));
 });
 
 // A stop that has to be retried before each start must not reset the start's
@@ -1646,7 +1650,7 @@ async function supervisorsIn30s(t: TestContext, stopFailsOnce: boolean): Promise
 
 test("an attach that keeps failing backs off the same whether or not each orphan's stop has to be retried", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
-  captureConsole(t, "warn", "log");
+  recordConsole(t);
   const control = await supervisorsIn30s(t, false);
   const probe = await supervisorsIn30s(t, true);
   assert.ok(probe <= control, `${probe} supervisors in 30 s with a retried stop, against ${control} without`);
@@ -1654,7 +1658,7 @@ test("an attach that keeps failing backs off the same whether or not each orphan
 
 test("once a failed stop is retried and lands, a healthy relay is left alone", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  captureConsole(t, "warn", "log");
+  recordConsole(t);
   const { deps, supervisors } = makeDeps();
   const lifecycle = activate(new RelayLifecycle(deps));
   await setRelayFeeds(1);
@@ -1678,7 +1682,7 @@ test("once a failed stop is retried and lands, a healthy relay is left alone", a
 
 test("a stop that keeps failing is retried on a growing backoff", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
-  captureConsole(t, "warn", "log");
+  recordConsole(t);
   const { deps, supervisors } = makeDeps();
   const lifecycle = activate(new RelayLifecycle(deps));
   await setRelayFeeds(1);

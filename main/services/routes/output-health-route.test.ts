@@ -4,9 +4,11 @@
 // with somebody else's secret, would put a number on a screen that is not true.
 
 import assert from "node:assert/strict";
-import { after, beforeEach, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
+const heard = recordConsole();
 tempDataDir("stage-output-health-", { home: true });
 
 const { kioskDeviceRoutes } = await import("./kiosk-device-routes.js");
@@ -316,16 +318,11 @@ describe("switching an output on and off", () => {
 });
 
 describe("the log says what the switch did", () => {
-  const lines: string[] = [];
-  const realLog = console.log;
-  const realWarn = console.warn;
+  const lines = () => heard.text("log", "warn");
   beforeEach(() => {
-    lines.length = 0;
-    console.log = (...a: unknown[]) => { lines.push(a.join(" ")); };
-    console.warn = (...a: unknown[]) => { lines.push(a.join(" ")); };
+    heard.lines.length = 0;
   });
-  after(() => { console.log = realLog; console.warn = realWarn; });
-  const switchLines = () => lines.filter((l) => l.includes("[output-helper]") && l.includes(ID));
+  const switchLines = () => lines().filter((l) => l.includes("[output-helper]") && l.includes(ID));
   const setEnabled = (enabled: boolean) =>
     callRoute(kioskDeviceRoutes, "/api/devices/enabled", { method: "POST", body: { deviceId: ID, enabled } });
 
@@ -352,7 +349,7 @@ describe("the log says what the switch did", () => {
 
   it("says once, after two posts, that the Mac has not answered, and again after it has", async () => {
     await setEnabled(false);
-    lines.length = 0;
+    heard.lines.length = 0;
     await post(ID, { ...REPORT, enabled: true }, { token: SECRET });
     assert.equal(switchLines().length, 0, "warned after one post");
     await post(ID, { ...REPORT, enabled: true }, { token: SECRET });
@@ -362,7 +359,7 @@ describe("the log says what the switch did", () => {
     // The Mac answers; the next disagreement counts again from one.
     await post(ID, { enabled: false }, { token: SECRET });
     await setEnabled(true);
-    lines.length = 0;
+    heard.lines.length = 0;
     await post(ID, { enabled: false }, { token: SECRET });
     assert.equal(switchLines().length, 0);
     await post(ID, { enabled: false }, { token: SECRET });
@@ -374,7 +371,7 @@ describe("the log says what the switch did", () => {
     await post(ID, REPORT, { token: SECRET });
     assert.equal(switchLines().length, 0, "an old helper on an output that is on was warned about");
     await setEnabled(false);
-    lines.length = 0;
+    heard.lines.length = 0;
     await post(ID, REPORT, { token: SECRET });
     await post(ID, REPORT, { token: SECRET });
     assert.match(switchLines().join("\n"), /its helper does not report it/);
@@ -382,8 +379,8 @@ describe("the log says what the switch did", () => {
 
   it("a struggling output that is switched off does not log a recovery", async () => {
     for (const dropped of [0, 5, 10, 15]) await post(ID, { ...REPORT, dropped }, { token: SECRET });
-    lines.length = 0;
+    heard.lines.length = 0;
     await post(ID, { enabled: false }, { token: SECRET });
-    assert.equal(lines.some((l) => l.includes("has recovered")), false, "a switch off was logged as a recovery");
+    assert.equal(lines().some((l) => l.includes("has recovered")), false, "a switch off was logged as a recovery");
   });
 });

@@ -20,6 +20,8 @@
 // test file is named in the report. Only `fetch` and node:https are wrapped; a test that
 // replaces globalThis.fetch with its own answer never reaches the wrapper, as it should.
 //
+// And it starts the watch that stops a test file taking too much memory (test-memory.ts).
+//
 // Listing a directory and a stat are not reads: a test that walks the tree for one
 // kind of file stats every file it passes, and reads only the ones it wants.
 //
@@ -32,6 +34,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { WORKER_TESTS, isDocs, isWorker } from "./ci-scope.ts";
+import { limitMemory } from "./test-memory.ts";
 
 // The modules themselves, not an ESM namespace, whose properties cannot be replaced.
 const require = module.createRequire(import.meta.url);
@@ -178,4 +181,7 @@ function watch(test: string, out: string): void {
 }
 
 const test = OUT ? owner() : undefined;
-if (test !== undefined) watch(test, OUT!);
+if (test !== undefined) {
+  watch(test, OUT!);
+  limitMemory(test, OUT!);
+}

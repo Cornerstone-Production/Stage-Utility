@@ -14,8 +14,11 @@ import { describe, it } from "node:test";
 
 import { rebuildTimelineRecord, type EventRow } from "./rebuild.js";
 import type { ServiceTimeline, ServiceTimelineItem } from "../../types/stage.js";
-import { captureConsoleDuring } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { timelineRecord } from "../fixtures/history-records.js";
+
+// One recorder for the file. The tests that read what a rebuild warned empty it first.
+const heard = recordConsole();
 
 /** at,detail — every `pco item` row of 18 Sep 2026, in the order written. */
 const EVENING: [string, string][] = [
@@ -239,24 +242,17 @@ describe("rebuildTimelineRecord: identity of the items", () => {
         },
       ],
     });
-    const warnings: string[] = [];
-    const realWarn = console.warn;
-    console.warn = (...args: unknown[]) => void warnings.push(args.map(String).join(" "));
-    let out: ServiceTimeline;
-    try {
-      // Doors twice — once here and once as a genuine re-run over an hour later,
-      // so the "once per title" promise is actually exercised.
-      out = rebuildTimelineRecord(
-        prior,
-        oldRows([
-          ["2026-09-17T23:23:48.789Z", "Doors"],
-          ["2026-09-17T23:30:04.452Z", "MESSAGE"],
-          ["2026-09-18T00:50:36.021Z", "Doors"],
-        ]),
-      );
-    } finally {
-      console.warn = realWarn;
-    }
+    heard.lines.length = 0;
+    // Doors twice — once here and once as a genuine re-run over an hour later,
+    // so the "once per title" promise is actually exercised.
+    const out = rebuildTimelineRecord(
+      prior,
+      oldRows([
+        ["2026-09-17T23:23:48.789Z", "Doors"],
+        ["2026-09-17T23:30:04.452Z", "MESSAGE"],
+        ["2026-09-18T00:50:36.021Z", "Doors"],
+      ]),
+    );
 
     // Title match: the stored record's id and planned length come back with it.
     assert.equal(out.items[0].itemId, "pco-77");
@@ -272,17 +268,17 @@ describe("rebuildTimelineRecord: identity of the items", () => {
     assert.equal(out.items[1].plannedLengthSec, null);
     assert.equal(out.items[1].preService, false);
 
-    assert.deepEqual(warnings, [
+    assert.deepEqual(heard.text("warn"), [
       '[service-timeline] rebuild: no item id for "Doors", matched by title',
       '[service-timeline] rebuild: no item id for "MESSAGE", matched by title',
     ]);
   });
 
-  /** Run a rebuild with console.warn captured. */
+  /** Run a rebuild and return what it warned: only the lines it wrote itself. */
   function withWarnings(fn: () => ServiceTimeline): { out: ServiceTimeline; warnings: string[] } {
-    let out!: ServiceTimeline;
-    const warnings = captureConsoleDuring(["warn"], () => { out = fn(); });
-    return { out, warnings };
+    heard.lines.length = 0;
+    const out = fn();
+    return { out, warnings: heard.text("warn") };
   }
 
   /** A stored entry, with only the fields these cases read spelled out. */

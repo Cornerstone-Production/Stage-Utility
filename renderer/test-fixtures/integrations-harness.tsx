@@ -331,15 +331,7 @@ export function actIdle(capMs = 5000): Promise<void> {
 }
 
 
-/**
- * Assert a DOM node is not there.
- *
- * Never `assert.equal(node, null)`: assert renders a diff of whatever it is
- * handed, and serialising a jsdom element — a whole dialog, say — takes long
- * enough that node:test SIGKILLs the file and reports `'test failed'` at line
- * 1:1 instead of the assertion that failed. That has cost real time twice here.
- * Compare booleans, and put a short excerpt of what WAS found in the message.
- */
+/** Assert a DOM node is not there, putting a short excerpt of what WAS found in the message. */
 export function assertAbsent(node: Element | null | undefined, message: string): void {
   assert.equal(
     node == null,

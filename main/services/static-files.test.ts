@@ -16,8 +16,11 @@ import * as path from "node:path";
 import { after, before, test } from "node:test";
 import * as zlib from "node:zlib";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+const said = recordConsole();
 
 const dataDir = tempDataDir("stage-static-files-", { home: true });
 const root = path.join(dataDir, "install");
@@ -176,15 +179,9 @@ const asRoot = process.getuid?.() === 0;
 
 /** console.error's lines while `fn` runs. */
 async function errorLines(fn: () => Promise<void>): Promise<string[]> {
-  const lines: string[] = [];
-  const original = console.error;
-  console.error = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
-  try {
-    await fn();
-  } finally {
-    console.error = original;
-  }
-  return lines;
+  said.lines.length = 0;
+  await fn();
+  return said.text("error");
 }
 
 test("a build file the server cannot read is a 500 and one log line naming it, however often it is asked for", { skip: asRoot }, async () => {

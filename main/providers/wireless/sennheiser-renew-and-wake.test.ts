@@ -16,7 +16,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
-import { captureConsole } from "../../services/fixtures/capture-console.js";
+import { recordConsole } from "../../services/fixtures/console-record.js";
 import { tempDataDir } from "../../services/fixtures/temp-data-dir.js";
 
 tempDataDir("sennheiser-renew-");
@@ -61,7 +61,7 @@ async function renewals(meterRateMs: number, seconds: number): Promise<number[]>
 describe("an EW-DX subscription outlives the meter rate", () => {
   for (const meterRateMs of [20_000, 30_000, 60_000]) {
     it(`is renewed inside its ${LIFETIME_MS / 1000} s lifetime at a meter rate of ${meterRateMs / 1000} s`, async (t) => {
-      captureConsole(t, "log", "warn");
+      recordConsole(t);
       const at = await renewals(meterRateMs, 125);
       const gaps = at.slice(1).map((v, i) => v - at[i]);
       assert.ok(at.length > 10, `only ${at.length} subscribes in 125 s: ${at.join(", ")}`);
@@ -73,7 +73,7 @@ describe("an EW-DX subscription outlives the meter rate", () => {
   }
 
   it("still renews at the meter rate when that is the shorter", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const at = await renewals(3_000, 12);
     // Twice at 0: the connect-time subscribe and the first poll.
     assert.deepEqual(at, [0, 0, 3000, 6000, 9000, 12000], "a 3 s meter rate no longer renews every 3 s");
@@ -102,7 +102,7 @@ function goDormant(): void {
 
 describe("a retry queued while nobody is watching", () => {
   it("is pulled to the active cadence when somebody opens the panel", (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const said = recordConsole(t);
     goDormant();
     const p = new Probe();
     let ran = 0;
@@ -116,7 +116,7 @@ describe("a retry queued while nobody is watching", () => {
     mock.timers.tick(1);
     assert.equal(ran, 1, "a subscriber arrived and the retry still waited out its dormant delay");
     assert.deepEqual(
-      lines.filter((l) => l.startsWith("[probe]")),
+      said.text("log", "warn").filter((l) => l.startsWith("[probe]")),
       ["[probe] a retry queued for later is now due in 0s: the wireless panel is open"],
     );
     p.stop();

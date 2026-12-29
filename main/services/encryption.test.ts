@@ -11,7 +11,7 @@ import { afterEach, describe, test } from "node:test";
 import * as fs from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tearing } from "./fixtures/tear-writes.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -87,12 +87,13 @@ describe("the encryption key", () => {
       assert.deepEqual(await fs.readFile(keyFile), bytes, "the key is untouched, not regenerated");
     });
 
-    test(`a ${how} key file with no secrets.bin is kept aside and a new key generated, said once`, { skip: how === "unreadable" && unreadableSkip }, async () => {
+    test(`a ${how} key file with no secrets.bin is kept aside and a new key generated, said once`, { skip: how === "unreadable" && unreadableSkip }, async (t) => {
+      const heard = recordConsole(t);
       const { keyFile, encrypt } = await fresh();
       const bytes = await spoil(keyFile, how);
-      const lines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
-        await encrypt();
-      });
+      heard.lines.length = 0;
+      await encrypt();
+      const lines = heard.text("log", "warn", "error");
       assert.equal((await fs.readFile(keyFile)).length, 32, "a new key is in place");
       const aside = (await fs.readdir(TMP)).filter((f) => f.startsWith(`${path.basename(keyFile)}.invalid-`));
       assert.equal(aside.length, 1, "the old key is kept, not deleted");
@@ -136,7 +137,8 @@ describe("the encryption key", () => {
     assert.equal((await fs.readFile(keyFile)).length, 32, "the next start generates the key whole");
   });
 
-  test("a key file whose permissions cannot be tightened says so on [encryption]", async () => {
+  test("a key file whose permissions cannot be tightened says so on [encryption]", async (t) => {
+    const heard = recordConsole(t);
     const { keyFile, encrypt } = await fresh();
     const key = Buffer.alloc(32, 9);
     await fs.writeFile(keyFile, key);
@@ -145,19 +147,21 @@ describe("the encryption key", () => {
       throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
     };
     syncBuiltinESMExports();
-    let lines: string[];
     try {
-      lines = await captureConsoleDuringAsync(["warn", "error"], async () => {
-        await encrypt();
-        await new Promise((r) => setImmediate(r));
-      });
+      await encrypt();
+      await new Promise((r) => setImmediate(r));
     } finally {
       fsp.chmod = realChmod;
       syncBuiltinESMExports();
     }
+    const lines = heard.text("warn", "error");
     const said = lines.filter((l) => l.startsWith("[encryption]"));
     assert.equal(said.length, 1, lines.join("\n"));
     assert.match(said[0]!, /EPERM/);
-    assert.ok(!said[0]!.includes(key.toString("hex")) && !said[0]!.includes(key.toString("base64")), "no key material in the log");
+    // No key material in any line at any level.
+    const everything = heard.everything();
+    // As hex, as base64, and as the console writes a Buffer: spaced hex.
+    const hex = key.toString("hex");
+    for (const form of [hex, key.toString("base64"), hex.replace(/..(?!$)/g, "$& ")]) assert.ok(!everything.includes(form), "no key material in the log");
   });
 });

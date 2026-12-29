@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { readForState } from "./fixtures/live-dto.js";
 
 tempDataDir("stage-baptism-autostart-log-", { home: true });
@@ -13,11 +14,10 @@ const { stageController } = await import("./stage-controller.js");
 
 const { baptismTimerService } = await import("./baptism-timer-service.js");
 const { settingsStore } = await import("./settings-store.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 test("an item title with a newline cannot forge a second line when it starts the timer", async (t) => {
   await settingsStore.patch({ baptismAutoStart: { enabled: true, testimonyKeyword: "stories" } });
-  const lines = captureConsole(t, "log", "warn");
+  const wrote = recordConsole(t);
   await baptismTimerService.onLiveTick({
     mode: "item",
     currentItemId: "item-1",
@@ -30,6 +30,7 @@ test("an item title with a newline cannot forge a second line when it starts the
     nextItemTitle: null,
     serviceTimeId: null,
   } as Parameters<typeof baptismTimerService.onLiveTick>[0], readForState(stageController.getState()));
+  const lines = wrote.text("log", "warn");
   const said = lines.filter((l) => l.includes("[baptism] auto-start"));
   assert.equal(said.length, 1, lines.join(" | "));
   assert.ok(!said[0]!.includes("\n"), `the item title reached the log unescaped: ${JSON.stringify(said[0])}`);

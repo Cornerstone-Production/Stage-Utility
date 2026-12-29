@@ -17,23 +17,21 @@
 // computed by the real AppLink/Link, against historyServiceHref's own output.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
-import { installDom, settle, unmountAndTeardown } from "../../../test-dom.js";
+import { installDom, settle } from "../../../test-dom.js";
+import { appProviders } from "../../../test-fixtures/app-providers.js";
 import { routerAt } from "../../../test-fixtures/router.js";
 
 const teardown = installDom();
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost } = await import("../../../components/ui/index.js");
+const { render, fireEvent } = await appProviders();
 const { RouterContextProvider } = await import("@tanstack/react-router");
 const { PastSessionsCard } = await import("./past-sessions.js");
 const { historyServiceHref } = await import("../service-history-section.js");
 const { baptismSessionFixture } = await import("./baptism-session-fixture.js");
 
-afterEach(cleanup);
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 const button = (root: ParentNode, label: string) =>
@@ -63,24 +61,23 @@ function session(overrides: Partial<BaptismSession> = {}): BaptismSession {
   });
 }
 
-/** Mounts the card under a real (memory-history) router plus the tooltip and
- *  confirm hosts every button here depends on. */
+/** The "open in History" link under `root`: the page's own is looked for in its container, and
+ *  "there is none" in the whole document. */
+const historyLink = (root: ParentNode) => [...root.querySelectorAll("a")].find((a) => text(a).includes("open in History"));
+
+/** The button of the open confirm dialog, which a toast cannot carry. */
+const confirmButton = (label: string) => {
+  const dialog = document.querySelector('[role="alertdialog"]');
+  return dialog ? button(dialog, label) : undefined;
+};
+
+/** Mounts the card under a real (memory-history) router. */
 function mount(props: { sessions: readonly BaptismSession[]; loadError?: boolean; onDelete?: (id: string) => void }) {
   const router = routerAt("/baptism", "/history/manage");
   const view = render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(RouterContextProvider, {
-        router,
-        children: React.createElement(PastSessionsCard, {
-          sessions: props.sessions,
-          loadError: props.loadError ?? false,
-          onDelete: props.onDelete ?? (() => {}),
-        }),
-      }),
-      React.createElement(ConfirmHost),
-    ),
+    <RouterContextProvider router={router}>
+      <PastSessionsCard sessions={props.sessions} loadError={props.loadError ?? false} onDelete={props.onDelete ?? (() => {})} />
+    </RouterContextProvider>,
   );
   return { view, router };
 }
@@ -96,7 +93,7 @@ describe("PastSessionsCard — empty and failed states", () => {
     const alert = view.container.querySelector('[role="alert"]');
     assert.ok(alert, "expected a role=alert failure state");
     assert.ok(text(alert).includes("could not be loaded"));
-    assert.equal(text(view.container).includes("No finished sessions yet"), false);
+    assert.equal(text(document.body).includes("No finished sessions yet"), false);
   });
 });
 
@@ -144,7 +141,7 @@ describe("PastSessionsCard — link guard: a row's link is historyServiceHref(se
   test("a keyed session's link resolves to exactly historyServiceHref(serviceKey)", () => {
     const KEY = "weekend:plan-1:1100";
     const { view } = mount({ sessions: [session({ serviceKey: KEY })] });
-    const link = [...view.container.querySelectorAll("a")].find((a) => text(a).includes("open in History"));
+    const link = historyLink(view.container);
     assert.ok(link, "expected an 'open in History' link for a keyed session");
     // The REAL AppLink/Link's own href resolution, not a hand-built string —
     // see the file header for why a click is not driven here instead.
@@ -152,11 +149,8 @@ describe("PastSessionsCard — link guard: a row's link is historyServiceHref(se
   });
 
   test("a session with no serviceKey renders no link at all", () => {
-    const { view } = mount({ sessions: [session({ serviceKey: null })] });
-    const link = [...view.container.querySelectorAll("a")].find((a) => text(a).includes("open in History"));
-    // A boolean, never the node itself: asserting a raw jsdom element as the
-    // "actual" value makes a failure's util.inspect walk the live DOM tree,
-    // which hangs for ~22s instead of reporting the mismatch.
+    mount({ sessions: [session({ serviceKey: null })] });
+    const link = historyLink(document.body);
     assert.equal(link != null, false, "a keyless session has nothing to link to and must not render a broken link");
   });
 });
@@ -167,7 +161,7 @@ describe("PastSessionsCard — delete, behind a confirmation", () => {
     const { view } = mount({ sessions: [session({ id: "bap-9" })], onDelete: (id) => (deleted = id) });
     fireEvent.click(view.container.querySelector('button[aria-label="Delete session"]')!);
     await settle();
-    const cancel = button(document.body, "Cancel");
+    const cancel = confirmButton("Cancel");
     assert.ok(cancel, "expected a Cancel button on the confirm dialog");
     fireEvent.click(cancel!);
     await settle();
@@ -179,7 +173,7 @@ describe("PastSessionsCard — delete, behind a confirmation", () => {
     const { view } = mount({ sessions: [session({ id: "bap-9" })], onDelete: (id) => (deleted = id) });
     fireEvent.click(view.container.querySelector('button[aria-label="Delete session"]')!);
     await settle();
-    const del = button(document.body, "Delete");
+    const del = confirmButton("Delete");
     assert.ok(del, "expected a Delete button on the confirm dialog");
     fireEvent.click(del!);
     await settle();

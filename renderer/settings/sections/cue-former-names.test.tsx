@@ -17,18 +17,14 @@
 // truncates instead of pushing the Test button off the row. jsdom loads no
 // stylesheet and reports every offsetHeight as 0, so neither is observable in it
 // at all.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND. node:assert builds its
-// failure message by inspecting `actual`, and inspecting a live jsdom element
-// does not terminate in any useful time — a sibling file ran for 81.5 s on one
-// such assertion and was killed with no line number.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import type { Rule } from "@main/types/automation";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
@@ -75,30 +71,22 @@ const net = fakeNetwork({
   "PATCH /api/automation/rules/rule-1": (req) => ({ ...RULES.find((r) => r.id === "rule-1"), ...(req.body as object), issues: [] }),
 });
 
-const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { render, fireEvent, screen, within } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
-/** Several macrotasks: the queries, their re-renders and the portals are turns. */
-
-let client: InstanceType<typeof QueryClient> | null = null;
-
-async function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  // The operator app wraps everything in a TooltipProvider (renderer/app/index.tsx),
-  // and the section's InfoHints are tooltips.
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, {})),
-    ),
-  );
+/** The list of the latest mount: what the rows say is looked for inside it. The rule editor opens as a dialog drawn into the body. */
+let page: HTMLElement;
+async function mount(): Promise<void> {
+  page = render(<AutomationSection />).container;
   await settle();
-  return view;
 }
+
+/** The open rule editor: what it shows is looked for inside it. */
+const editor = (): HTMLElement => {
+  const el = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(el, "no editor is open");
+  return el;
+};
 
 /** A renamed cue: it answers to `screens_on` and still to `projectors_on`. */
 const renamed = (aliases = "projectors_on"): Rule => ruleOf({
@@ -111,26 +99,17 @@ const renamed = (aliases = "projectors_on"): Rule => ruleOf({
 
 /** The former names the row says, as one string. */
 const rowSays = (): string =>
-  document.querySelector("[data-cue-former-names]")?.textContent?.trim() ?? "";
+  page.querySelector("[data-cue-former-names]")?.textContent?.trim() ?? "";
 
 /** The chips the editor lists, from the attribute rather than the nodes. */
 const chips = (): string =>
-  document.querySelector("[data-cue-former-list]")?.getAttribute("data-cue-former-list") ?? "";
+  editor().querySelector("[data-cue-former-list]")?.getAttribute("data-cue-former-list") ?? "";
 
 beforeEach(() => {
   net.requests.length = 0;
   RULES = [renamed()];
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("the rules list", () => {
   test("says what a renamed cue used to be called", async () => {
@@ -159,7 +138,7 @@ describe("the rule editor", () => {
   /** Open the rule's editor by pressing its row. */
   async function open(): Promise<void> {
     await mount();
-    fireEvent.click(screen.getByText("Screens ON"));
+    fireEvent.click(within(page).getByText("Screens ON"));
     await settle();
   }
 
@@ -175,12 +154,12 @@ describe("the rule editor", () => {
     RULES = [renamed("projectors_on,beamers_on")];
     await open();
 
-    fireEvent.click(screen.getByLabelText("Remove former name projectors_on"));
+    fireEvent.click(within(editor()).getByLabelText("Remove former name projectors_on"));
     await settle();
     assert.equal(chips(), "beamers_on", "the draft did not change");
 
     net.requests.length = 0;
-    fireEvent.click(screen.getByText("Save"));
+    fireEvent.click(within(editor()).getByText("Save"));
     await settle();
 
     const patch = net.sent("PATCH /api/automation/rules/rule-1")[0];
@@ -196,9 +175,9 @@ describe("the rule editor", () => {
 
   test("removing the last one posts an empty list, not a stale one", async () => {
     await open();
-    fireEvent.click(screen.getByLabelText("Remove former name projectors_on"));
+    fireEvent.click(within(editor()).getByLabelText("Remove former name projectors_on"));
     await settle();
-    fireEvent.click(screen.getByText("Save"));
+    fireEvent.click(within(editor()).getByText("Save"));
     await settle();
 
     const patch = net.sent("PATCH /api/automation/rules/rule-1")[0];
@@ -211,6 +190,7 @@ describe("the rule editor", () => {
     // A comma-joined list of live URLs in an <input> is one typo away from a
     // switch in Home Assistant that stops resolving.
     await open();
+    assert.ok(within(editor()).queryByText("Former names"), "the chips have no label");
     const labels = screen.getAllByText("Former names").length;
     assert.equal(labels, 1, "the generic string field is rendering alongside the chips");
     assert.equal(

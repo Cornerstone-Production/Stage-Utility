@@ -23,7 +23,7 @@ import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { strToU8, unzipSync, zipSync } from "fflate";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { splRecord } from "../fixtures/history-records.js";
 import { feedLiveTick, loadLiveConsumers, makeLive } from "../fixtures/live-dto.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
@@ -184,7 +184,8 @@ const splRowsOf = async (key: string, date: string) =>
 
 for (const mode of ["replace", "merge"] as const) {
   test(`${mode}: a service with an open record is left out whole, and the rest imports`, async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error", "info");
+    const heard = recordConsole(t);
+    const lines = () => heard.text("log", "warn", "error", "info");
     const live = await tick(nextPlan());
     release(t, live.key);
     const other = `st1:pOther-${mode}:t1`;
@@ -214,14 +215,14 @@ for (const mode of ["replace", "merge"] as const) {
     assert.deepEqual(await splRowsOf(other, OTHER_DATE), mode === "replace" ? ["60"] : ["60", "61"]);
     if (mode === "replace") assert.equal((await splHistoryStore.get(other))!.planTitle, "Archived");
     assert.ok(
-      lines.some((l) => l.startsWith(`[archive] import: left out ${live.key} (${live.date}): it is recording right now`)),
-      lines.join("\n"),
+      lines().some((l) => l.startsWith(`[archive] import: left out ${live.key} (${live.date}): it is recording right now`)),
+      lines().join("\n"),
     );
   });
 }
 
 test("a service not yet in the stores, whose recorder has it open, is not added", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const live = await tick(nextPlan());
   release(t, live.key);
   const records = recorded();
@@ -243,7 +244,7 @@ test("a service not yet in the stores, whose recorder has it open, is not added"
 });
 
 test("a service with a baptism session started and not finished is left out, though no recorder has it open", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const live = await tick(nextPlan());
   release(t, live.key);
   baptismTimerService.start();
@@ -260,7 +261,7 @@ test("a service with a baptism session started and not finished is left out, tho
 });
 
 test("a service whose baptism session was finished is replaced as before", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const live = await tick(nextPlan());
   release(t, live.key);
   baptismTimerService.start();
@@ -277,7 +278,8 @@ test("a service whose baptism session was finished is replaced as before", async
 });
 
 test("a service still counting people after it ended (the taper) is left out, with when it ended and when the count stops", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error", "info");
   const live = await tick(nextPlan());
   release(t, live.key);
   const zip = await archiveTakenMidService(live, "st1:pOther-taper:t1", recorded());
@@ -299,18 +301,18 @@ test("a service still counting people after it ended (the taper) is left out, wi
   assert.equal(entry.endedAt, endedAt);
   assert.equal(Date.parse(entry.countingUntil) - Date.parse(endedAt), DEFAULT_TAPER_WINDOW.postMin * 60_000);
   assert.ok(
-    lines.some((l) =>
+    lines().some((l) =>
       l.includes(
         `left out ${live.key} (${live.date}): it ended at ${clockOf(Date.parse(endedAt))} and is still counting attendance until ` +
           `${clockOf(Date.parse(entry.countingUntil))}, so none of it was imported; import the archive again after that.`,
       ),
     ),
-    lines.join("\n"),
+    lines().join("\n"),
   );
 });
 
 test("a service that goes live after the import planned it, before its files, is left out", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   // Not open when the import plans: a closed record here, and one in the archive.
   const planId = nextPlan();
   const live = await tick(planId);
@@ -349,7 +351,7 @@ test("a service that goes live after the import planned it, before its files, is
 });
 
 test("merge: an open service whose file cannot be merged does not refuse the rest of the archive", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const live = await tick(nextPlan());
   release(t, live.key);
   const other = "st1:pOther-columns:t1";
@@ -369,7 +371,7 @@ test("merge: an open service whose file cannot be merged does not refuse the res
 });
 
 test("inspect lists the services an import would leave out, with why", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const live = await tick(nextPlan());
   release(t, live.key);
   const zip = await archiveTakenMidService(live, "st1:pOther-inspect:t1", recorded());
@@ -418,7 +420,7 @@ const SHAPES: { shape: Shape; leftOutIn: ("skip" | "merge" | "replace")[] }[] = 
 
 for (const { shape, leftOutIn } of SHAPES) {
   test(`an open service (${shape}) is left out under ${leftOutIn.join(", ")}, and the preview agrees in each mode`, async (t) => {
-    captureConsole(t, "log", "warn", "error", "info");
+    recordConsole(t);
     const live = await tick(nextPlan());
     release(t, live.key);
     const session = `b-shape-${n}`;
@@ -452,7 +454,7 @@ for (const { shape, leftOutIn } of SHAPES) {
 }
 
 test("the baptism sessions of a service that is not open are added in every mode, and one with no service as always", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const live = await tick(nextPlan());
   const records = recorded();
   for (const r of RECORDERS) r.forget(live.key);
@@ -476,7 +478,8 @@ test("the baptism sessions of a service that is not open are added in every mode
 });
 
 test("a baptism session of an open service the archive's manifest does not list is left out, named from the session", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error", "info");
   const live = await tick(nextPlan());
   release(t, live.key);
   // No record of it in the stores, so the manifest does not list it: only its session is in the archive.
@@ -501,13 +504,13 @@ test("a baptism session of an open service the archive's manifest does not list 
     assert.equal(out.leftOut[0]!.label, null);
     assert.ok(!(await baptismStore.listSessions()).some((x) => x.id === "b-unlisted"), `the session was imported under ${mode}`);
   }
-  assert.ok(lines.some((l) => l.startsWith(`[archive] import: left out ${live.key} (${live.date}): it is recording right now`)), lines.join("\n"));
+  assert.ok(lines().some((l) => l.startsWith(`[archive] import: left out ${live.key} (${live.date}): it is recording right now`)), lines().join("\n"));
 });
 
 // ── The last check before a service's first record, with no raw folder ──
 
 test("a service with no raw files in the archive that goes live before its first record is left out", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const planId = nextPlan();
   const live = await tick(planId);
   const records = recorded();
@@ -552,7 +555,7 @@ test("a service with no raw files in the archive that goes live before its first
 // ── The last check before the sessions are added ──
 
 test("a service that goes live after its other parts were planned, before the sessions are added, keeps its session out", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   // Not open when the import plans: identical here and in the archive, with
   // a session the archive has and this box does not.
   const planId = nextPlan();
@@ -609,7 +612,7 @@ test("a service that goes live after its other parts were planned, before the se
 // ── What inspect counts as missing a file ──
 
 test("an open identical service missing a raw file is counted as left out, not as missing a file", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const live = await tick(nextPlan());
   release(t, live.key);
   const zip = await archiveLive(live, recorded());
@@ -629,7 +632,7 @@ test("an open identical service missing a raw file is counted as left out, not a
 // ── An archive whose only news is baptism sessions ──
 
 test("an import whose only news is baptism sessions adds them in every mode, and leaves out an open service's", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const live = await tick(nextPlan());
   release(t, live.key);
   const closedKey = "st1:pSessionsOnly:t1";
@@ -652,7 +655,8 @@ test("an import whose only news is baptism sessions adds them in every mode, and
 });
 
 test("an import that adds baptism sessions says so on one [archive] line, with those it left out", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error", "info");
   const live = await tick(nextPlan());
   release(t, live.key);
   const closedKey = "st1:pSessionsLog:t1";
@@ -663,14 +667,14 @@ test("an import that adds baptism sessions says so on one [archive] line, with t
   const zip = await archiveLive(live, recorded(), ["b-log-open"]);
   await baptismStore.deleteSession("b-log-1");
   await baptismStore.deleteSession("b-log-2");
-  const sessionLines = () => lines.filter((l) => l.includes("baptism session(s)"));
+  const sessionLines = () => lines().filter((l) => l.includes("baptism session(s)"));
 
   await importAs(zip);
   assert.deepEqual(sessionLines(), [
     "[archive] import: added 2 baptism session(s) of 1 service(s); left out 1 of services whose recording is open (each named above).",
   ]);
   // Nothing new the second time: no line.
-  lines.length = 0;
+  heard.lines.length = 0;
   await importAs(zip);
   assert.deepEqual(sessionLines(), []);
   await baptismStore.deleteSession("b-log-1");
@@ -678,7 +682,7 @@ test("an import that adds baptism sessions says so on one [archive] line, with t
 });
 
 test("the sessions line counts only the sessions added, and does not call a session with no service a service", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const heard = recordConsole(t);
   const a = { key: "st1:pLogA:t1", date: "2026-10-05" };
   const b = { key: "st1:pLogB:t1", date: "2026-10-06" };
   const other = "st1:pLogOther:t1";
@@ -715,7 +719,7 @@ test("the sessions line counts only the sessions added, and does not call a sess
   }
   assert.ok(fired, "the hook never fired");
   assert.deepEqual(
-    lines.filter((l) => l.includes("baptism session(s)")),
+    heard.text("log", "warn", "error", "info").filter((l) => l.includes("baptism session(s)")),
     ["[archive] import: added 2 baptism session(s): 1 of 1 service(s), 1 with no service."],
   );
   for (const id of ["b-cnt-a", "b-cnt-b", "b-cnt-keyless"]) await baptismStore.deleteSession(id);
@@ -724,7 +728,7 @@ test("the sessions line counts only the sessions added, and does not call a sess
 // ── A taper that ends between the two reads ──
 
 test("a taper that ends between the check and the read of its times is imported as a closed service, not a failed import", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const live = await tick(nextPlan());
   release(t, live.key);
   const zip = await archiveTakenMidService(live, "st1:pOther-taper-ends:t1", recorded());
@@ -753,7 +757,7 @@ test("a taper that ends between the check and the read of its times is imported 
 });
 
 test("an attendance record sampled with no end is left out as recording, not a failed import", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const live = await tick(nextPlan());
   release(t, live.key);
   const zip = await archiveTakenMidService(live, "st1:pOther-no-end:t1", recorded());

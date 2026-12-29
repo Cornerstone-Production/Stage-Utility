@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { test } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { splRecord } from "../fixtures/history-records.js";
 
 tempDataDir("rebuild-");
@@ -285,8 +285,7 @@ test("rows are folded in time order, not the order of the files they are in", as
 test("a sample row whose stamp cannot be read starts and ends no item, and is counted", async (t) => {
   // Taken as it was, a torn stamp became an item's endedAt (the last row of
   // a run) or its startedAt (the first), which every chart then placed nowhere.
-  const warned: string[] = [];
-  t.mock.method(console, "warn", (...args: unknown[]) => void warned.push(String(args[0])));
+  const said = recordConsole(t);
   const ctx = { serviceKey: "st1:pTorn:t9", serviceDate: "2026-07-26" };
   await writeSplCsv(ctx, [
     { at: "2026-07-26T09:00:0", itemId: "i1", item: "Welcome", v: 70 },
@@ -299,7 +298,7 @@ test("a sample row whose stamp cannot be read starts and ends no item, and is co
     items.map((i) => [i.startedAt, i.endedAt, i.metrics["SPL A Slow"]!.count]),
     [["2026-07-26T09:00:01.000Z", "2026-07-26T09:00:02.000Z", 2]],
   );
-  assert.deepEqual(warned, ["[spl-history] rebuild of st1:pTorn:t9: skipped 2 sample row(s) with an unreadable timestamp"]);
+  assert.deepEqual(said.text("warn"), ["[spl-history] rebuild of st1:pTorn:t9: skipped 2 sample row(s) with an unreadable timestamp"]);
 });
 
 // A 1 Hz meter writes 120,000 rows in about 33 hours, and a merged target holds
@@ -325,7 +324,7 @@ test("a rebuild reads a raw file of 300,000 rows", async () => {
 });
 
 test("a rebuild from fewer readings than the record holds keeps the record and says so", async (t) => {
-  const lines = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const ctx = { serviceKey: "st1:shrunk:t1", serviceDate: "2026-09-19" };
   await writeSplCsv(ctx, [{ at: "2026-09-19T14:00:00.000Z", itemId: "song", item: "Song", v: 90 }]);
   const stat = (count: number) => ({ "SPL A Slow": { max: 95, avg: null, leq: 92, count } });
@@ -333,7 +332,7 @@ test("a rebuild from fewer readings than the record holds keeps the record and s
   const earlier = priorItem({ itemId: "doors", metrics: stat(40), sampleCount: 40 });
   const later = priorItem({ itemId: "song", title: "Song", sequence: 1, metrics: stat(1), sampleCount: 1 });
   assert.equal(await rebuildSplRecord(priorRecord(ctx, [earlier, later])), null, "rebuilt from fewer readings than stored");
-  assert.match(lines.join("\n"), /st1:shrunk:t1: its raw rows hold 1 reading\(s\), fewer than the 41 its record holds/);
+  assert.match(said.text("warn").join("\n"), /st1:shrunk:t1: its raw rows hold 1 reading\(s\), fewer than the 41 its record holds/);
   // As many as stored, or more: rebuilt.
   assert.ok(await rebuildSplRecord(priorRecord(ctx, [later])), "a rebuild from as many readings was refused");
 });

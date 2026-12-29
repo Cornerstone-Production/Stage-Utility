@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { beforeEach, describe, test } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-utility-update-log-");
@@ -22,7 +22,7 @@ beforeEach(() => fs.rmSync(updateLogPath(), { force: true }));
 
 describe("replaying update.log into /log", () => {
   test("a message of several lines replays as the same lines, each at the time it was logged", (t) => {
-    captureConsole(t, "log");
+    recordConsole(t);
     const before = getLogLines().length;
     logUpdateEvent("git pull failed:\nfatal: unable to access the remote\nhint: check the network");
     // The restart: a later boot replays the file.
@@ -57,7 +57,7 @@ describe("replaying update.log into /log", () => {
 
 test("an update line that cannot be written is reported once per outage, then recovered", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 8, 20, 15) });
-  const lines = captureConsole(t, "error", "log");
+  const said = recordConsole(t);
   // A directory where the file should be: the append fails with EISDIR.
   fs.rmSync(updateLogPath(), { force: true });
   fs.mkdirSync(updateLogPath());
@@ -68,17 +68,17 @@ test("an update line that cannot be written is reported once per outage, then re
   } finally {
     fs.rmdirSync(updateLogPath());
   }
-  const said = lines.filter((l) => l.includes("[update-log] could not write update.log:"));
-  assert.equal(said.length, 1, `once per outage: ${lines.join(" | ")}`);
-  assert.match(said[0]!, /EISDIR/, "the cause is named");
+  const outage = said.text("error", "log").filter((l) => l.includes("[update-log] could not write update.log:"));
+  assert.equal(outage.length, 1, `once per outage: ${said.text("error", "log").join(" | ")}`);
+  assert.match(outage[0]!, /EISDIR/, "the cause is named");
 
   t.mock.timers.tick(3 * 60_000);
   logUpdateEvent("four");
   assert.match(readUpdateLogTail().join("\n"), /four/, "writes resume");
   assert.equal(
-    lines.filter((l) => l.includes("[update-log] could not write update.log: recovered")).length,
+    said.text("error", "log").filter((l) => l.includes("[update-log] could not write update.log: recovered")).length,
     1,
-    `no recovery line: ${lines.join(" | ")}`,
+    `no recovery line: ${said.text("error", "log").join(" | ")}`,
   );
 });
 

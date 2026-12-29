@@ -25,6 +25,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-failed-setter-", { home: true });
@@ -35,7 +36,6 @@ const { rosstalkManager } = await import("./rosstalk-manager.js");
 const { rosstalkSettings } = await import("./rosstalk-store.js");
 const { integrationManager } = await import("./integration-manager.js");
 const { settingsStore } = await import("./settings-store.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 // "scores" with no team followed starts nothing when switched on and stops
 // nothing that runs when switched off, so a save that lands does nothing else.
@@ -238,7 +238,7 @@ describe("rosstalk setSimulate", () => {
 
   it("turning it on applies at once, and stays on when the save fails, saying so on [rosstalk]", async (t) => {
     sim().simulate = false;
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const pending = holdSaves(t, rosstalkSettings, "update");
     const call = rosstalkManager.setSimulate(true);
     assert.equal(rosstalkManager.getSimulate(), true, "simulate ON waited for its save");
@@ -246,8 +246,8 @@ describe("rosstalk setSimulate", () => {
     await assert.rejects(call, /no space left/);
     assert.equal(rosstalkManager.getSimulate(), true);
     assert.ok(
-      warned.some((l) => l.includes("[rosstalk]") && /stays on until/.test(l)),
-      `the failed save was not logged: ${warned.join("|")}`,
+      said.text("warn").some((l) => l.includes("[rosstalk]") && /stays on until/.test(l)),
+      `the failed save was not logged: ${said.text("warn").join("|")}`,
     );
   });
 

@@ -10,8 +10,11 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, test } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// For the whole file, above the dynamic imports. Each test reads the part it needs.
+const said = recordConsole();
 
 const DATA = tempDataDir("history-milestones-");
 
@@ -33,11 +36,14 @@ fs.writeFileSync(
   ]),
 );
 
-let loaded!: typeof import("./history-milestones-store.js");
-const logged = await captureConsoleDuringAsync(["log"], async () => {
-  loaded = await import("./history-milestones-store.js");
-  await loaded.historyMilestonesStore.init();
-});
+said.lines.length = 0;
+const loaded = await import("./history-milestones-store.js");
+await loaded.historyMilestonesStore.init();
+const logged = said.text("log");
+// The checks that something was NOT logged read every level, not only the log the old capture took.
+const loggedAtAnyLevel = said.text();
+// And the check that no entry's content was logged reads every Error's stack too.
+const loggedWithStacks = said.everything();
 const { historyMilestonesStore, partitionMilestones, MAX_LABEL_LENGTH } = loaded;
 const { isCalendarDate } = await import("./calendar-date.js");
 
@@ -66,8 +72,8 @@ describe("reading the list", () => {
     // A null and a string row: neither has a label, and what a row holds is never shown.
     const lines = logged.filter((l) => l.startsWith("[history] a milestone entry"));
     assert.deepEqual(lines, ["[history] a milestone entry with no label has no valid date, skipped", "[history] a milestone entry with no label has no valid date, skipped"]);
-    assert.equal(logged.filter((l) => l.includes("just a string")).length, 0);
-    assert.equal(logged.filter((l) => l.includes('milestone "null"')).length, 0);
+    assert.equal(loggedWithStacks.includes("just a string"), false);
+    assert.equal(loggedAtAnyLevel.filter((l) => l.includes('milestone "null"')).length, 0);
   });
 
   test("a label is scrubbed before it reaches the log", () => {
@@ -78,7 +84,7 @@ describe("reading the list", () => {
     // And the store's own log line carried no raw newline, for the entry above
     // whose label has one. (That entry has a valid date, so it is drawn; this
     // asserts the logger is the only place scrubbing has to happen.)
-    assert.equal(logged.filter((l) => l.includes("Summer\nseries")).length, 0);
+    assert.equal(loggedAtAnyLevel.filter((l) => l.includes("Summer\nseries")).length, 0);
   });
 
   test("a row with no id is given the same id on every read, so it can be deleted after a restart", () => {
@@ -162,13 +168,13 @@ describe("writing one", () => {
       fs.chmodSync(DATA, 0o500);
       t.after(() => fs.chmodSync(DATA, 0o700));
 
-      const logged = await captureConsoleDuringAsync(["error"], async () => {
-        await assert.rejects(
-          () => historyMilestonesStore.save({ date: "2026-04-12", label: "Not saved", serviceTypeId: null }),
-          /EACCES/,
-        );
-        await assert.rejects(() => historyMilestonesStore.remove("keep"), /EACCES/);
-      });
+      said.lines.length = 0;
+      await assert.rejects(
+        () => historyMilestonesStore.save({ date: "2026-04-12", label: "Not saved", serviceTypeId: null }),
+        /EACCES/,
+      );
+      await assert.rejects(() => historyMilestonesStore.remove("keep"), /EACCES/);
+      const logged = said.text("error");
       assert.deepEqual(historyMilestonesStore.all(), before);
       assert.equal(logged.filter((l) => /^\[history\] milestones could not be saved, so the change was not kept: .*EACCES/.test(l)).length, 2);
     },

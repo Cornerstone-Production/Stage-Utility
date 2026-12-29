@@ -7,6 +7,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, before, beforeEach } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-board-integrity-", { home: true });
@@ -214,24 +215,24 @@ describe("a layout save refused for a stale revision", () => {
 
   it("a views save that fails after the cues were written names them, and refuses", async (t) => {
     const { viewsStore } = await import("../views-store.js");
-    const { captureConsole } = await import("../fixtures/capture-console.js");
     const withButton = layoutOf([{
       id: "o-stream", x: 0, y: 0, w: 1, h: 1, z: 1,
       config: { type: "action-button", actionId: "obs.stream", params: { mode: "toggle" }, label: "Stream" },
     }]);
     const realSave = viewsStore.save.bind(viewsStore);
     viewsStore.save = (async () => { throw new Error("disk full"); }) as typeof viewsStore.save;
-    const lines = captureConsole(t, "log", "error");
+    const said = recordConsole(t);
     try {
       await assert.rejects(stageController.setViewLayout("pad", withButton as never, 0), /disk full/);
     } finally {
       viewsStore.save = realSave;
     }
     assert.ok(
-      lines.some((l) => /^\[automation\] layout save failed after its cues were written; kept btn_stream\S* with no Button/.test(l)),
-      JSON.stringify(lines),
+      said.text("log", "error").some((l) => /^\[automation\] layout save failed after its cues were written; kept btn_stream\S* with no Button/.test(l)),
+      JSON.stringify(said.text("log", "error")),
     );
-    assert.ok(!lines.some((l) => l.includes("converted") && l.includes("on save")), "a conversion was announced for a layout that did not land");
+    // Not announced at any level, not only at log and error.
+    assert.ok(!said.text().some((l) => l.includes("converted") && l.includes("on save")), "a conversion was announced for a layout that did not land");
   });
 });
 

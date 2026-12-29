@@ -14,14 +14,14 @@
 //
 // NOT asserted, because jsdom loads no stylesheet and does no layout: that the
 // controls are vertically centred in the header, and what the menu looks like.
-// Measured in a real browser instead (see the PR). NOTHING BELOW PASSES A DOM
-// NODE AS AN ASSERT OPERAND.
+// Measured in a real browser instead (see the PR).
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, isPlumbing, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { eventually, installRenderDom, isPlumbing, settle, resetClientCaches } from "../test-dom.js";
 import { alerts } from "../test-fixtures/alerts.js";
 import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
@@ -29,19 +29,13 @@ import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, screen, cleanup, client, fireEvent, act, within } = await appProviders();
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider, useParams } = await import("@tanstack/react-router");
 const { ServiceCuePlan } = await import("./servicecue-plan-view.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 beforeEach(() => localStorage.clear());
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(resetClientCaches);
 
 const FUTURE = "2099-01-01T00:00:00Z";
 
@@ -137,21 +131,18 @@ function stubServer(o: Opts = {}) {
 /** The real route shape: /servicecue/$serviceType/$layout, mounted at `url`. */
 function PageRoute() {
   const p = useParams({ strict: false }) as { serviceType?: string; layout?: string };
-  return React.createElement(ServiceCuePlan, { serviceTypeParam: p.serviceType ?? "", layoutParam: p.layout ?? "" });
+  return <ServiceCuePlan serviceTypeParam={p.serviceType ?? ""} layoutParam={p.layout ?? ""} />;
 }
 
+let container: HTMLElement;
+
+/** A page load at `url`: what an earlier page in the same test read is not carried over. */
 async function mountAt(url: string) {
+  client().clear();
   const rootRoute = createRootRoute({});
   const route = createRoute({ getParentRoute: () => rootRoute, path: "/servicecue/$serviceType/$layout", component: PageRoute });
   const router = createRouter({ routeTree: rootRoute.addChildren([route]), history: createMemoryHistory({ initialEntries: [url] }) });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router } as never)),
-    ),
-  );
+  ({ container } = render(<RouterProvider router={router} />));
   for (let i = 0; i < 6; i++) await settle();
   return router;
 }
@@ -159,7 +150,8 @@ async function mountAt(url: string) {
 const page = () => document.body.textContent ?? "";
 const badge = () => document.querySelector("[data-plan-badge]")?.getAttribute("data-plan-badge") ?? null;
 const button = (label: string) => screen.queryByLabelText(label) as HTMLButtonElement | null;
-const hasText = (t: string) => [...document.querySelectorAll("button")].some((b) => (b.textContent ?? "").trim() === t);
+/** The button on the page itself: one on a toast goes away. */
+const backToLive = () => within(container).queryByRole("button", { name: "Back to live" });
 const planParam = (router: { state: { location: { search: Record<string, unknown> } } }) => router.state.location.search.plan;
 /** Every request that was not a read. The event stream's own subscription POST is
  *  not one that writes anything the operator owns (it registers which channels
@@ -178,7 +170,7 @@ test("on the plan the app follows it says Following, with no way back to live", 
   const f = stubServer();
   await mountAt("/servicecue/weekend/audio");
   await eventually(() => assert.equal(badge(), "following"));
-  assert.equal(hasText("Back to live"), false);
+  assert.equal(screen.queryByText("Back to live"), null);
   await eventually(() => assert.ok(page().includes("Sunday"), "the followed plan's own title is on the page"));
   assert.equal(
     f.calls.some((c) => c.url.includes("/api/servicecue/rundown") && c.url.includes("planId")),
@@ -195,7 +187,7 @@ test("an arrow moves the page to the next plan, in the address, and it reads Bro
   assert.ok(router.state.location.href.includes("plan=303"), router.state.location.href);
   assert.ok(!router.state.location.href.includes("%22"), "an id is not quoted in the address");
   await eventually(() => assert.equal(badge(), "browsing"));
-  await eventually(() => assert.equal(hasText("Back to live"), true));
+  await eventually(() => assert.notEqual(backToLive(), null));
   await eventually(() => assert.ok(f.calls.some((c) => c.url.includes("/api/servicecue/rundown") && c.url.includes("planId=303")), "the rundown was asked for that plan"));
   await eventually(() => assert.ok(page().includes("Special"), "and that plan is what is drawn"));
 });
@@ -204,7 +196,7 @@ test("Back to live drops the param and reads Following again", async () => {
   stubServer();
   const router = await mountAt("/servicecue/weekend/audio?plan=303");
   await eventually(() => assert.equal(badge(), "browsing"));
-  await click([...document.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Back to live") ?? null);
+  await click(backToLive());
   await eventually(() => assert.equal(planParam(router), undefined));
   await eventually(() => assert.equal(badge(), "following"));
 });
@@ -255,7 +247,7 @@ test("nothing it does writes the app's plan: no request but GETs, through step, 
   await act(async () => void fireEvent.keyDown(field, { key: "Enter" }));
   for (let i = 0; i < 6; i++) await settle();
   await eventually(() => assert.equal(String(planParam(router)), "301"));
-  await click([...document.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Back to live") ?? null);
+  await click(backToLive());
   await eventually(() => assert.equal(planParam(router), undefined));
   assert.deepEqual(writes(f.calls), [], "a write went out");
   assert.equal(f.calls.some((c) => /\/api\/(plan|service-type)(\/|$|\?)/.test(c.url) && c.method !== "GET"), false);
@@ -332,7 +324,7 @@ test("a link whose plan this type does not have says so on the page, and reaches
   assert.match(alerts(), /isn't one of this service type's plans/i);
   assert.ok(f.logs.some((l) => l.tag === "servicecue" && /plan 777/.test(l.message)), `expected a [servicecue] line, got ${JSON.stringify(f.logs)}`);
   await eventually(() => assert.equal(badge(), "browsing", "an unresolved plan is not the followed one"));
-  await eventually(() => assert.equal(hasText("Back to live"), true, "and the way out is there"));
+  await eventually(() => assert.notEqual(backToLive(), null, "and the way out is there"));
 });
 
 test("the menu lists this type's plans, the current one selected", async () => {
@@ -374,8 +366,9 @@ test("an empty list is not an error: disabled arrows and a plain line in the men
   assert.equal(alerts(), "");
   assert.equal(button("Next plan")?.disabled, true);
   await click(button("Choose a plan"));
-  await eventually(() => assert.ok(page().includes("No plans for this service type")));
-  assert.ok(screen.getByLabelText("Paste a Planning Center plan link"), "pasting still works with no list");
+  const menu = screen.getByLabelText("Paste a Planning Center plan link").closest<HTMLElement>('[role="dialog"]');
+  assert.ok(menu, "pasting still works with no list");
+  await eventually(() => assert.match(menu.textContent ?? "", /No plans for this service type/));
 });
 
 test("with Planning Center not connected there is no switcher and no plan list asked for", async () => {

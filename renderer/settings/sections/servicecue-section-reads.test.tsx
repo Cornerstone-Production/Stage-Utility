@@ -16,16 +16,16 @@
 // service types answer 502 and the rest answer empty, so none of them is asked
 // for, the preview says to connect, and the layouts editor still works.
 //
-// Driven through the real component with the network stood in for. NOTHING BELOW PASSES
-// A DOM NODE AS AN ASSERT OPERAND — node:assert inspects `actual` to build its
-// failure message, and inspecting a live jsdom element does not finish in any
-// useful time. Every query is coerced to a boolean or a string first.
+// Driven through the real component with the network stood in for. What the page shows is
+// looked for inside it, so a toast saying the same does not count; what it must not show is
+// looked for on the whole document.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../../test-dom.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { alerts } from "../../test-fixtures/alerts.js";
 import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
@@ -35,20 +35,15 @@ const teardown = installRenderDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, screen, fireEvent, act, within } = await appProviders();
 const React = await import("react");
 const { ServiceCueSection } = await import("./servicecue-section.js");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 // The stage state is one cache for the whole page, and the stream replays its
 // last frame to a late subscriber; without both resets, one case's
 // `pcoConfigured` is the next case's starting state.
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(() => resetClientCaches());
 
 const RUNDOWN: ServiceCueRundownDTO = {
   serviceTypeId: "st1",
@@ -128,13 +123,19 @@ function stubFetch(t: TestContext, { failing, pcoConfigured = true, noteCats, ru
   };
 }
 
-const previewWith = () => (screen.getByRole("combobox", { name: "Preview with" }) as HTMLSelectElement).value;
+/** The section as last drawn: what it shows is looked for inside it. */
+let page: ReturnType<typeof render>;
+const here = () => within(page.container);
+/** The alerts the page itself draws, as text. `alerts()` reads the whole document, for "no alert at all". */
+const pageAlerts = () => here().queryAllByRole("alert").map((n) => n.textContent ?? "").join(" | ");
+
+const preview = () => here().getByRole("combobox", { name: "Preview with" }) as HTMLSelectElement;
+const previewWith = () => preview().value;
 /** What the Preview with picker reads as: its selected option's text. */
-const previewShows = () =>
-  (screen.getByRole("combobox", { name: "Preview with" }) as HTMLSelectElement).selectedOptions[0]?.textContent ?? "";
+const previewShows = () => preview().selectedOptions[0]?.textContent ?? "";
 
 async function mount(): Promise<void> {
-  render(React.createElement(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) }, React.createElement(TooltipProvider, null, React.createElement(ServiceCueSection))));
+  page = render(React.createElement(ServiceCueSection));
   await settle();
   await settle();
   await settle();
@@ -142,14 +143,14 @@ async function mount(): Promise<void> {
 
 /** Open the Audio layout's card, which is where its preview, and Preview with, draw. */
 async function openLayout(): Promise<void> {
-  fireEvent.click(await eventually(() => screen.getByRole("button", { name: /^Audio,/ })));
+  fireEvent.click(await eventually(() => here().getByRole("button", { name: /^Audio,/ })));
   await settle();
 }
 
 /** The Audio layout is on the page: a shut card's title, or the open card's name field. */
 const audioListed = () =>
-  [...document.querySelectorAll("[data-layout-name]")].some((n) => n.textContent === "Audio") ||
-  !!screen.queryByDisplayValue("Audio");
+  [...page.container.querySelectorAll("[data-layout-name]")].some((n) => n.textContent === "Audio") ||
+  !!here().queryByDisplayValue("Audio");
 
 const logged = (logs: { tag: string; message: string }[], re: RegExp) =>
   logs.some((l) => l.tag === "servicecue" && re.test(l.message));
@@ -157,7 +158,7 @@ const logged = (logs: { tag: string; message: string }[], re: RegExp) =>
 test("a failed settings read says so, and offers no empty list to add a layout to", async (t) => {
   const f = stubFetch(t, { failing: "layouts" });
   await mount();
-  await eventually(() => assert.match(alerts(), /Couldn't load the ServiceCue layouts/i));
+  await eventually(() => assert.match(pageAlerts(), /Couldn't load the ServiceCue layouts/i));
   assert.equal(!!screen.queryByText(/No layouts yet/i), false, "a failed read is not an empty layout list");
   assert.equal(
     !!screen.queryByRole("button", { name: /New layout/i }),
@@ -186,7 +187,7 @@ test("while the settings read is still in flight, no New layout button can post 
 test("a failed service-type read costs the previews, never the layouts editor", async (t) => {
   const f = stubFetch(t, { failing: "types" });
   await mount();
-  await eventually(() => assert.match(alerts(), /Couldn't load the service types/i));
+  await eventually(() => assert.match(pageAlerts(), /Couldn't load the service types/i));
   assert.equal(/ServiceCue layouts/i.test(alerts()), false, "the layouts themselves loaded");
   await eventually(() => assert.equal(audioListed(), true, "the layout is there to edit"));
   await eventually(() => assert.ok(logged(f.logs, /the service types/i), `expected a [servicecue] line — got ${JSON.stringify(f.logs)}`));
@@ -197,7 +198,7 @@ test("Planning Center not connected: the editor works, nothing alerts or logs, n
   await mount();
   await openLayout();
   await eventually(() => assert.equal(audioListed(), true, "the layouts editor works without Planning Center"));
-  await eventually(() => assert.equal(!!screen.queryByText(/Connect Planning Center to preview a plan/i), true));
+  await eventually(() => assert.equal(!!here().queryByText(/Connect Planning Center to preview a plan/i), true));
   assert.equal(alerts(), "", "not connected is a state, not a failure");
   assert.deepEqual(f.logs, []);
   for (const route of ["/api/service-types", "/api/servicecue/note-categories", "/api/servicecue/rundown"]) {
@@ -208,7 +209,7 @@ test("Planning Center not connected: the editor works, nothing alerts or logs, n
 test("a failed note-category read says so, by service type, above the previews and inside the roles section", async (t) => {
   const f = stubFetch(t, { failing: "noteCats" });
   await mount();
-  await eventually(() => assert.match(alerts(), /Couldn't load the note categories for Weekend, so its preview is missing them\./));
+  await eventually(() => assert.match(pageAlerts(), /Couldn't load the note categories for Weekend, so its preview is missing them\./));
   assert.equal(
     screen.queryAllByRole("alert").filter((n) => /note categories for Weekend/.test(n.textContent ?? "")).length,
     3,
@@ -229,7 +230,7 @@ test("a slow failure for the type the operator left does not land on the type th
   });
   await mount();
   await openLayout();
-  fireEvent.change(screen.getByRole("combobox", { name: "Preview with" }), { target: { value: "st2" } });
+  fireEvent.change(preview(), { target: { value: "st2" } });
   await settle();
   await settle();
   await act(async () => failWeekend(new TypeError("fetch failed")));
@@ -247,9 +248,9 @@ test("a note-category failure for the type the operator left goes with it", asyn
     noteCats: (typeId) => (typeId === "st1" ? Promise.reject(new TypeError("fetch failed")) : ok(["Video"])),
   });
   await mount();
-  await eventually(() => assert.match(alerts(), /note categories/i));
+  await eventually(() => assert.match(pageAlerts(), /note categories/i));
   await openLayout();
-  fireEvent.change(screen.getByRole("combobox", { name: "Preview with" }), { target: { value: "st2" } });
+  fireEvent.change(preview(), { target: { value: "st2" } });
   await settle();
   await settle();
   await eventually(() => assert.equal(alerts(), "", "Youth's categories loaded"));
@@ -265,12 +266,12 @@ test("the plan the operator left, answering late, is not previewed as the one th
   });
   await mount();
   await openLayout();
-  fireEvent.change(screen.getByRole("combobox", { name: "Preview with" }), { target: { value: "st2" } });
+  fireEvent.change(preview(), { target: { value: "st2" } });
   await settle();
   await settle();
   await act(async () => answerWeekend({ ...RUNDOWN, planTitle: "Weekend service" }));
   await settle();
-  await eventually(() => assert.equal(!!screen.queryByText("Youth night"), true, "the preview is Youth's plan"));
+  await eventually(() => assert.equal(!!here().queryByText("Youth night"), true, "the preview is Youth's plan"));
   assert.equal(!!screen.queryByText("Weekend service"), false, "Weekend's late answer no longer applies");
 });
 
@@ -282,7 +283,7 @@ test("the landing page's first enabled type is the preview default, whichever re
   stubFetch(t, {
     config: () => new Promise((resolve) => { answerConfig = () => resolve(ok({ serviceTypeIds: ["st2"] })); }),
   });
-  render(React.createElement(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) }, React.createElement(TooltipProvider, null, React.createElement(ServiceCueSection))));
+  page = render(React.createElement(ServiceCueSection));
   await settle();
   await settle();
   await act(async () => answerConfig());
@@ -324,7 +325,7 @@ test("a failure from before the state said not connected gives way to the connec
     types: () => reply(502, { error: "PCO not configured — add App ID and Secret in Integrations settings" }),
   });
   await mount();
-  await eventually(() => assert.match(alerts(), /Couldn't load the service types/i, "tried while the state was unknown, and failed"));
+  await eventually(() => assert.match(pageAlerts(), /Couldn't load the service types/i, "tried while the state was unknown, and failed"));
   await act(async () => FakeEventSource.last?.push("stage:state-changed", { pcoConfigured: false }));
   await settle();
   await eventually(() => assert.equal(alerts(), "", "not connected is a state, not a failure"));
@@ -337,10 +338,10 @@ test("a failed settings read still says so once the state says Planning Center i
   // are this app's own, and clearing theirs left a skeleton where the failure was.
   stubFetch(t, { failing: "layouts" });
   await mount();
-  await eventually(() => assert.match(alerts(), /Couldn't load the ServiceCue layouts/i));
+  await eventually(() => assert.match(pageAlerts(), /Couldn't load the ServiceCue layouts/i));
   await act(async () => FakeEventSource.last?.push("stage:state-changed", { pcoConfigured: false }));
   for (let i = 0; i < 3; i++) await settle();
-  assert.match(alerts(), /Couldn't load the ServiceCue layouts/i, "the failure gave way to a skeleton that never loads");
+  assert.match(pageAlerts(), /Couldn't load the ServiceCue layouts/i, "the failure gave way to a skeleton that never loads");
 });
 
 test("a stage state that cannot be read does not leave the page waiting for ever", async (t) => {
@@ -348,14 +349,14 @@ test("a stage state that cannot be read does not leave the page waiting for ever
   await mount();
   await eventually(() => assert.equal(f.asked.some((u) => u.includes("/api/service-types")), true, "the service types are still tried"));
   await openLayout();
-  await eventually(() => assert.equal(!!screen.queryByRole("option", { name: "Weekend" }), true, "and the picker fills"));
+  await eventually(() => assert.equal(!!here().queryByRole("option", { name: "Weekend" }), true, "and the picker fills"));
 });
 
 test("a failed plan read says so in the preview, not 'Loading plan…' for ever", async (t) => {
   const f = stubFetch(t, { failing: "rundown" });
   await mount();
   await openLayout();
-  await eventually(() => assert.match(alerts(), /Couldn't load the plan to preview/i));
+  await eventually(() => assert.match(pageAlerts(), /Couldn't load the plan to preview/i));
   assert.equal(!!screen.queryByText(/Loading plan/i), false, "the read has finished; it failed");
   assert.equal(!!screen.queryByText(/No upcoming plan/i), false, "and it is not an empty plan either");
   await eventually(() => assert.ok(logged(f.logs, /plan/i), `expected a [servicecue] line — got ${JSON.stringify(f.logs)}`));
@@ -365,7 +366,7 @@ test("control: every read loads, the preview reaches its own empty state, nothin
   const f = stubFetch(t);
   await mount();
   await openLayout();
-  await eventually(() => assert.equal(!!screen.queryByText(/No upcoming plan for this service type/i), true));
+  await eventually(() => assert.equal(!!here().queryByText(/No upcoming plan for this service type/i), true));
   assert.equal(alerts(), "");
   assert.deepEqual(f.logs, []);
 });

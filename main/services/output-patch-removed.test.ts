@@ -15,12 +15,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-out-patch-removed-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Mutable = {
   state: { views: unknown[]; outputs: { id: string; name: string; viewId: string | null; textSize?: number }[]; [k: string]: unknown };
@@ -74,7 +74,7 @@ describe("two edits of one field in one turn", () => {
   ];
   for (const [name, first, back, read, was] of CASES) {
     it(`${name}: the second, which puts it back, is the one the screen keeps`, async (t) => {
-      captureConsole(t, "log");
+      recordConsole(t);
       ctl.state = {
         ...ctl.state,
         views: [],
@@ -97,14 +97,14 @@ describe("a screen edit queued behind a remove of that screen", () => {
           { id: "display-2", name: "Lobby", viewId: null },
         ],
       };
-      const lines = captureConsole(t, "log");
+      const said = recordConsole(t);
       // Both asked in one turn: the edit joins the queue behind the remove.
       const removing = stageController.removeOutput("display-2");
       const editing = call("display-2");
       await removing;
       await assert.rejects(editing, /not found/, `${name}: answered as saved for a screen that is gone`);
       assert.deepEqual(
-        lines.filter((l) => l.includes("display-2") && !l.includes("removeOutput")),
+        said.text("log").filter((l) => l.includes("display-2") && !l.includes("removeOutput")),
         [],
         `${name}: an edit that changed nothing was logged`,
       );

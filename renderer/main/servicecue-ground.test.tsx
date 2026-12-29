@@ -17,28 +17,24 @@
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
+import type { ReactElement } from "react";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup } = await import("@testing-library/react");
-const React = await import("react");
+const { render } = await appProviders();
 const { ServiceCue } = await import("./servicecue-view.js");
 const { ServiceCuePlan } = await import("./servicecue-plan-view.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(resetClientCaches);
 
 const RUNDOWN: ServiceCueRundownDTO = {
   serviceTypeId: "st1",
@@ -74,32 +70,31 @@ function tableGround(): { table: boolean; ground: boolean } {
   return { table: !!table, ground: !!table?.closest(".kiosk-surface") };
 }
 
-async function mountInto(element: React.ReactElement): Promise<void> {
-  render(React.createElement(TooltipProvider, null, element));
+async function mountInto(element: ReactElement): Promise<void> {
+  render(element);
   await settle();
   await settle();
   await settle();
 }
 
 /** The page reads its plan from the URL and its plan list through React Query, so
- *  it mounts the way the app does: under a router and a query client. */
+ *  it mounts the way the app does: under a router. */
 async function mountPage(): Promise<void> {
   const rootRoute = createRootRoute({});
   const route = createRoute({
     getParentRoute: () => rootRoute,
     path: "/servicecue/$serviceType/$layout",
-    component: () => React.createElement(ServiceCuePlan, { serviceTypeParam: "weekend", layoutParam: "audio" }),
+    component: () => <ServiceCuePlan serviceTypeParam="weekend" layoutParam="audio" />,
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([route]),
     history: createMemoryHistory({ initialEntries: ["/servicecue/weekend/audio"] }),
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  await mountInto(React.createElement(QueryClientProvider, { client }, React.createElement(RouterProvider, { router } as never)));
+  await mountInto(<RouterProvider router={router} />);
 }
 
 test("the ServiceCue view draws its rundown on a kiosk ground", async () => {
-  await mountInto(React.createElement(ServiceCue, { serviceCueLayoutId: "svl1" }));
+  await mountInto(<ServiceCue serviceCueLayoutId="svl1" />);
   await eventually(() => assert.deepEqual(tableGround(), { table: true, ground: true }));
 });
 

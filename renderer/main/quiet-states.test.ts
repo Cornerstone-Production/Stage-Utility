@@ -21,9 +21,10 @@
 // checked in a browser.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
 import { installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const BOX_PX = 240;
 const teardown = installRenderDom({ clientHeight: BOX_PX });
@@ -34,15 +35,12 @@ for (const [prop, px] of [["offsetHeight", BOX_PX], ["offsetWidth", 520]] as con
   Object.defineProperty(HTMLElement.prototype, prop, { get: () => px, configurable: true });
 }
 
-const { render, cleanup } = await import("@testing-library/react");
+const { render, act } = await appProviders();
 const React = (await import("react")).default;
-const { act } = await import("react");
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
 const { makeRenderCtx } = await import("./test-render-ctx.js");
 const { ObjectContent } = await import("./layout-renderer.js");
 
-after(async () => { await settle(); teardown(); });
-afterEach(async () => { cleanup(); await settle(); });
+after(teardown);
 
 const NOW = Date.parse("2026-09-06T14:05:00.000Z");
 const ago = (sec: number) => new Date(NOW - sec * 1000).toISOString();
@@ -57,9 +55,7 @@ const obj = (config: Record<string, unknown>) =>
 async function valueStyle(config: Record<string, unknown>, ctx: unknown): Promise<{ opacity: string; color: string }> {
   let container!: HTMLElement;
   await act(async () => {
-    container = render(
-      React.createElement(TooltipProvider as never, null, React.createElement(ObjectContent, { o: obj(config), ctx } as never)),
-    ).container;
+    container = render(React.createElement(ObjectContent, { o: obj(config), ctx } as never)).container;
     await settle();
   });
   const el = container.querySelector<HTMLElement>("[data-readout-value] [style*='font-size']");

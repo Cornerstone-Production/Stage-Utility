@@ -15,9 +15,9 @@ import { syncBuiltinESMExports } from "node:module";
 
 import type { BaptismSpan } from "../archive/baptism-lane.js";
 import { sleep } from "../baptism-save-harness.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
-import { captureConsole } from "../fixtures/capture-console.js";
 
 tempDataDir("stage-baptism-lane-hold-", { home: true });
 
@@ -101,7 +101,7 @@ async function importHeldAt(zip: Uint8Array, key: string, during: () => Promise<
 }
 
 test("a lane read is not held up by an import of another service", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const A = "st1:plan1:3101", B = "st1:plan1:3102";
   const zip = await archived([A, B]);
   let answer: unknown = null;
@@ -113,7 +113,7 @@ test("a lane read is not held up by an import of another service", async (t) => 
 });
 
 test("a lane read on a held folder answers what is on disk within the bound, and is pushed again once the press is written", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const saved = { ...laneLimits };
   laneLimits.waitMs = 100;
   t.after(() => Object.assign(laneLimits, saved));

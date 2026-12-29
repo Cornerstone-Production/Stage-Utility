@@ -18,24 +18,22 @@ import { after, afterEach, describe, test } from "node:test";
 import type { LayoutObjectType } from "../../main/types/stage.js";
 import { LAYOUT_OBJECTS } from "../main/layout-objects.js";
 import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
-import { installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { installRenderDom, mountInAct, settle, resetClientCaches } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
-const { render, cleanup, fireEvent, within, queryAllByRole } = await import("@testing-library/react");
+const { render, fireEvent, within, queryAllByRole } = await appProviders();
 const React = await import("react");
 const { Inspector } = await import("./inspector.js");
 const { RowSwitch, RowText, RowNumber, RowSelect, RowToggle, choiceLayout, PixelField, TypeSizeRows, NumberField, NumberInput } =
   await import("./inspector-rows.js");
 const { CuePicker } = await import("./cue-picker.js");
 const { PlanAttachmentConfig } = await import("./inspector.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 /** The roles a form control can take in the inspector. */
 const CONTROL_ROLES = ["switch", "checkbox", "textbox", "spinbutton", "combobox", "slider", "radio"] as const;
@@ -238,38 +236,31 @@ async function mountInspector(type: LayoutObjectType, configOver?: Partial<Layou
   const spec = LAYOUT_OBJECTS[type];
   const config = { ...spec.config(), ...configOver } as LayoutObjectConfig;
   const o: LayoutObject = { id: "o1", x: 0.1, y: 0.1, w: 0.5, h: 0.5, z: 0, config, style: spec.style() };
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const utils = render(
-    React.createElement(
-      QueryClientProvider,
-      { client: qc },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(Inspector, {
-          o,
-          viewId: "v1",
-          viewName: "Test",
-          draftObjects: [],
-          canvas: { width: 1920, height: 1080 },
-          parentW: 1920,
-          parentH: 1080,
-          nested: false,
-          locked: false,
-          onGeom: noop,
-          onStyle: noop,
-          onResetLook: noop,
-          onConfig: noop,
-          onReorder: noop,
-          onDuplicate: noop,
-          onRemove: noop,
-          onReparentOut: noop,
-          onToggleLock: noop,
-          onSaveGroup: noop,
-          onSnapToGrid: noop, onBound: noop,
-        }),
-      ),
-    ),
+  const utils = await mountInAct(
+    render,
+    React.createElement(Inspector, {
+      o,
+      viewId: "v1",
+      viewName: "Test",
+      draftObjects: [],
+      canvas: { width: 1920, height: 1080 },
+      parentW: 1920,
+      parentH: 1080,
+      nested: false,
+      locked: false,
+      onGeom: noop,
+      onStyle: noop,
+      onResetLook: noop,
+      onConfig: noop,
+      onReorder: noop,
+      onDuplicate: noop,
+      onRemove: noop,
+      onReparentOut: noop,
+      onToggleLock: noop,
+      onSaveGroup: noop,
+      onSnapToGrid: noop,
+      onBound: noop,
+    }),
   );
   await settle();
   await settle();
@@ -332,17 +323,13 @@ describe("the Plan file inspector, once Planning Center has files to pick from",
     attachments = [{ id: "f1", filename: "stage plot.pdf", contentType: "application/pdf", sourceLabel: "Sunday" }];
     try {
       const { container, getByRole } = render(
-        React.createElement(
-          TooltipProvider,
-          null,
-          React.createElement(PlanAttachmentConfig as never, {
-            c: { type: "plan-attachment", match: "stage plot" },
-            onConfig: noop,
-            o: { id: "o1", x: 0, y: 0, w: 0.5, h: 0.5 },
-            canvas: { width: 1920, height: 1080, background: null },
-            onGeom: noop,
-          }),
-        ),
+        React.createElement(PlanAttachmentConfig as never, {
+          c: { type: "plan-attachment", match: "stage plot" },
+          onConfig: noop,
+          o: { id: "o1", x: 0, y: 0, w: 0.5, h: 0.5 },
+          canvas: { width: 1920, height: 1080, background: null },
+          onGeom: noop,
+        }),
       );
       await settle();
       await settle();

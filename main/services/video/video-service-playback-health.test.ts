@@ -14,7 +14,7 @@
 import { strict as assert } from "node:assert";
 import { test, type TestContext } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { addRelayFeed, report, settle, settleUntil } from "../fixtures/video-playback.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
@@ -66,7 +66,7 @@ test("recordPlaybackReports records nothing for an outputId that names no real o
 test("recordPlaybackReports publishes only when playbackHealth.record() reports a change", async (t: TestContext) => {
   const id = await addRelayFeed("Publish-gated feed");
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
-  captureConsole(t, "log"); // this test crosses into struggling on purpose; not asserting on the line
+  recordConsole(t); // this test crosses into struggling on purpose; not asserting on the line
   try {
     const before = frames.length;
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 1000, dropped: 51 })]);
@@ -87,8 +87,7 @@ test("recordPlaybackReports publishes only when playbackHealth.record() reports 
 
 test("a report that cannot be recorded logs once per outage naming the screen, and once when it records again", async (t: TestContext) => {
   const id = await addRelayFeed("Unrecordable feed");
-  const warnings = captureConsole(t, "warn");
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
   const health = (videoService as unknown as { playbackHealth: { record: (...args: unknown[]) => boolean } }).playbackHealth;
   const realRecord = health.record;
@@ -101,7 +100,7 @@ test("a report that cannot be recorded logs once per outage naming the screen, a
       await settle();
       t.mock.timers.tick(10_000);
     }
-    assert.deepEqual(warnings.filter((l) => l.includes("playback report")), [
+    assert.deepEqual(said.text("warn").filter((l) => l.includes("playback report")), [
       `[video] could not record ${OUTPUT_NAME}'s playback report: disk on fire`,
     ]);
 
@@ -112,7 +111,7 @@ test("a report that cannot be recorded logs once per outage naming the screen, a
       await settle();
       t.mock.timers.tick(10_000);
     }
-    assert.deepEqual(lines.filter((l) => l.includes("playback reports is working again")), [
+    assert.deepEqual(said.text("log").filter((l) => l.includes("playback reports is working again")), [
       `[video] recording ${OUTPUT_NAME}'s playback reports is working again after 3 failed attempts (2 min)`,
     ]);
   } finally {
@@ -123,7 +122,7 @@ test("a report that cannot be recorded logs once per outage naming the screen, a
 
 test("removeFeed forgets that feed's playback health — a struggling feed deleted and re-added under the same name does not inherit the old one's struggling read", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
-  captureConsole(t, "log"); // this test crosses into struggling on purpose; not asserting on the line
+  recordConsole(t); // this test crosses into struggling on purpose; not asserting on the line
   const made = await videoService.addFeed({ name: "Repeat name", source: { kind: "external", url: "https://relay.example/repeat" } });
   assert.ok(made.ok);
   const id = (made as { feed: { id: string } }).feed.id;
@@ -149,7 +148,7 @@ test("removeFeed forgets that feed's playback health — a struggling feed delet
 
 test("logs the struggling and smoothly-again flips, and only the flips — never a repeat while the state holds", async (t: TestContext) => {
   const id = await addRelayFeed("Narthex wall");
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 1000, dropped: 51, stalls: 0 })]);
@@ -185,7 +184,7 @@ test("logs the struggling and smoothly-again flips, and only the flips — never
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 10_000, dropped: 0, stalls: 0 })]);
     await settle();
 
-    const own = lines.filter((l) => l.includes("Narthex wall"));
+    const own = said.text("log").filter((l) => l.includes("Narthex wall"));
     assert.deepEqual(own, [
       `[video] ${OUTPUT_NAME} is struggling with Narthex wall: dropped 51 frames for 1000 decoded, 0 stalls in the last minute`,
       `[video] ${OUTPUT_NAME} is playing Narthex wall smoothly again`,
@@ -204,7 +203,7 @@ test("a heartbeat whose own record() call clears the sticky flag in its sweep an
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 1000, dropped: 51, stalls: 0 })], 0);
     await settle();
 
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     // A second heartbeat landing exactly CLEAR_AFTER_MS after the first bad
     // sample, a few ms ahead of where the expiry timer would otherwise have
     // swept it on its own — record()'s own sweep(), which runs before this
@@ -217,7 +216,7 @@ test("a heartbeat whose own record() call clears the sticky flag in its sweep an
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 1000, dropped: 51, stalls: 0 })], CLEAR_AFTER_MS);
     await settle();
 
-    assert.deepEqual(lines, [
+    assert.deepEqual(said.text("log"), [
       `[video] ${OUTPUT_NAME} is playing Overflow screen smoothly again`,
       `[video] ${OUTPUT_NAME} is struggling with Overflow screen: dropped 51 frames for 1000 decoded, 0 stalls in the last minute`,
     ]);
@@ -229,7 +228,7 @@ test("a heartbeat whose own record() call clears the sticky flag in its sweep an
 test("removeFeed and a departed pair's own cleanup both forget the struggling bookkeeping", async (t: TestContext) => {
   const removed = await addRelayFeed("Removed screen");
   const departed = await addRelayFeed("Departed screen");
-  captureConsole(t, "log"); // both feeds cross into struggling on purpose; not asserting on the lines
+  recordConsole(t); // both feeds cross into struggling on purpose; not asserting on the lines
   const episodeIds = (videoService as unknown as { struggleLog: { announced: ReadonlyMap<string, unknown> } }).struggleLog.announced;
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: removed, decoded: 1000, dropped: 51, stalls: 0 })], 0);
@@ -264,11 +263,11 @@ test("a screen name and a feed name carrying a control character are scrubbed be
   const made = await videoService.addFeed({ name: raw, source: { kind: "external", url: "https://relay.example/whep2" } });
   assert.ok(made.ok);
   const id = (made as { feed: { id: string } }).feed.id;
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 1000, dropped: 51 })]);
     await settle();
-    const struggling = lines.find((l) => l.includes("is struggling with"));
+    const struggling = said.text("log").find((l) => l.includes("is struggling with"));
     assert.ok(struggling, "expected a struggling line");
     assert.equal(struggling!.includes("\n"), false, "a raw newline from the feed name must never reach a log line");
   } finally {
@@ -292,7 +291,7 @@ const LAG_SUFFIX = "The delay is held on this screen: check its network or decod
 
 test("logs the lagging and no-longer-lagging flips, once per episode, naming how much", async (t: TestContext) => {
   const id = await addRelayFeed("Lag wall");
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, jitterBufferMs: 1400 })], 0);
     await settle();
@@ -310,7 +309,7 @@ test("logs the lagging and no-longer-lagging flips, once per episode, naming how
     await settle();
 
     assert.deepEqual(
-      lines.filter((l) => l.includes("Lag wall")),
+      said.text("log").filter((l) => l.includes("Lag wall")),
       [
         `[video] ${OUTPUT_NAME} is lagging on Lag wall: holding 1.4 s in its own buffer. ${LAG_SUFFIX}`,
         `[video] ${OUTPUT_NAME} is no longer lagging on Lag wall`,
@@ -323,14 +322,15 @@ test("logs the lagging and no-longer-lagging flips, once per episode, naming how
 
 test("a healthy WebRTC feed, both figures well under the line, logs nothing at all", async (t: TestContext) => {
   const id = await addRelayFeed("Healthy wall");
-  const lines = captureConsole(t, "log", "warn");
+  const said = recordConsole(t);
   try {
     for (let i = 0; i < 8; i++) {
       videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, via: "webrtc", jitterBufferMs: 12 + i })], i * 10_000);
       await settle();
     }
     // Over the whole minute, and past the point a hold would have cleared.
-    assert.deepEqual(lines.filter((l) => l.includes("Healthy wall") || l.includes("lagging")), [], "healthy is not news");
+    // Said at no level, so every level is read.
+    assert.deepEqual(said.text().filter((l) => l.includes("Healthy wall") || l.includes("lagging")), [], "healthy is not news");
     const pair = (await videoService.state()).screens.find((s) => s.feedId === id);
     assert.equal(pair?.lagging, false);
   } finally {
@@ -343,10 +343,10 @@ test("a heartbeat whose own sweep clears the lagging flag and whose own report r
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, jitterBufferMs: 1500 })], 0);
     await settle();
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, jitterBufferMs: 1800 })], CLEAR_AFTER_MS);
     await settle();
-    assert.deepEqual(lines, [
+    assert.deepEqual(said.text("log"), [
       `[video] ${OUTPUT_NAME} is no longer lagging on Relag wall`,
       `[video] ${OUTPUT_NAME} is lagging on Relag wall: holding 1.8 s in its own buffer. ${LAG_SUFFIX}`,
     ]);
@@ -357,12 +357,12 @@ test("a heartbeat whose own sweep clears the lagging flag and whose own report r
 
 test("lagging and struggling are separate lines: a pair over both lines logs each once", async (t: TestContext) => {
   const id = await addRelayFeed("Both wall");
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 1000, dropped: 51, jitterBufferMs: 1500 })], 0);
     await settle();
     assert.deepEqual(
-      lines.filter((l) => l.includes("Both wall")),
+      said.text("log").filter((l) => l.includes("Both wall")),
       [
         `[video] ${OUTPUT_NAME} is struggling with Both wall: dropped 51 frames for 1000 decoded, 0 stalls in the last minute`,
         `[video] ${OUTPUT_NAME} is lagging on Both wall: holding 1.5 s in its own buffer. ${LAG_SUFFIX}`,
@@ -375,7 +375,7 @@ test("lagging and struggling are separate lines: a pair over both lines logs eac
 
 test("a lagging screen is exposed in video state with its figures and episode, and publishes only on a flip or a rising peak", async (t: TestContext) => {
   const id = await addRelayFeed("Exposed wall");
-  captureConsole(t, "log");
+  recordConsole(t);
   try {
     const before = frames.length;
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, jitterBufferMs: 1500 })], Date.now());
@@ -402,7 +402,7 @@ test("a lagging screen is exposed in video state with its figures and episode, a
 test("removeFeed and a departed pair's own cleanup both forget the lagging-episode bookkeeping", async (t: TestContext) => {
   const removed = await addRelayFeed("Removed lag");
   const departed = await addRelayFeed("Departed lag");
-  captureConsole(t, "log");
+  recordConsole(t);
   const ids = (videoService as unknown as { lagLog: { announced: ReadonlyMap<string, unknown> } }).lagLog.announced;
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: removed, jitterBufferMs: 1500 })], 0);

@@ -16,14 +16,13 @@
 // NOT unit-tested here, and driven in a browser instead (jsdom loads no stylesheet): that
 // the message and the link are actually centred, how it wraps at 390px, the image's size
 // at phone and desktop widths, and that a monochrome image is visible on the dark theme.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
@@ -56,18 +55,18 @@ class FakeImage {
 (globalThis as unknown as { Image: unknown }).Image = FakeImage;
 
 
-const { render, renderHook, screen, cleanup } = await import("@testing-library/react");
-const React = await import("react");
+const { render, renderHook, screen } = await appProviders();
 const { ServiceCueIndex } = await import("./servicecue-index-view.js");
 const { useImageLoad } = await import("../lib/use-image-load.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 afterEach(async () => {
-  cleanup();
   images.clear();
   await resetClientCaches();
 });
+
+/** The page's own element: a line the page says is in it, and a toast is not. */
+let page: HTMLElement;
 
 type Brand = { emptySlotLogo?: string | null; appLogo?: string | null; appLogoMonochrome?: boolean };
 function stub(t: TestContext, setup: { pcoConfigured: boolean; shown: string[]; brand?: Brand }) {
@@ -86,9 +85,7 @@ function stub(t: TestContext, setup: { pcoConfigured: boolean; shown: string[]; 
   );
 }
 async function mount(standalone = false): Promise<void> {
-  // The optional props object defeats createElement's inference; the cast names the one prop.
-  const Index = ServiceCueIndex as (props: { standalone?: boolean }) => ReturnType<typeof ServiceCueIndex>;
-  render(React.createElement(TooltipProvider, null, React.createElement(Index, { standalone })));
+  page = render(<ServiceCueIndex standalone={standalone} />).container;
   for (let i = 0; i < 3; i++) await settle();
 }
 const hrefOf = (name: RegExp) => screen.getByRole("link", { name }).getAttribute("href");
@@ -97,7 +94,7 @@ test("Planning Center not connected: Connect Planning Center links to Integratio
   stub(t, { pcoConfigured: false, shown: [] });
   await mount();
   await eventually(() => assert.equal(hrefOf(/^Connect Planning Center$/), "/settings/integrations"));
-  assert.match(document.body.textContent ?? "", /Connect Planning Center to use ServiceCue\./);
+  assert.match(page.textContent ?? "", /Connect Planning Center to use ServiceCue\./);
   assert.match(screen.getByRole("link", { name: "Edit layouts" }).className, /\bself-center\b/);
 });
 
@@ -105,7 +102,7 @@ test("no service types enabled: the sentence links to the layouts page with Land
   stub(t, { pcoConfigured: true, shown: [] });
   await mount();
   await eventually(() => assert.equal(hrefOf(/^Choose them on the ServiceCue layouts page, under Landing page\.$/), "/servicecue/presets#landing"));
-  assert.match(document.body.textContent ?? "", /No service types enabled\. Choose them/);
+  assert.match(page.textContent ?? "", /No service types enabled\. Choose them/);
   assert.match(screen.getByRole("link", { name: "Edit layouts" }).className, /\bself-center\b/);
 });
 
@@ -131,7 +128,7 @@ test("while the service types are still loading, Edit layouts is already at the 
     },
     t,
   );
-  render(React.createElement(TooltipProvider, null, React.createElement(ServiceCueIndex)));
+  render(<ServiceCueIndex />);
   for (let i = 0; i < 4; i++) await settle();
   const cls = screen.getByRole("link", { name: "Edit layouts" }).className;
   assert.match(cls, /\bself-start\b/);
@@ -153,7 +150,9 @@ async function mountListed(standalone = true): Promise<void> {
 /** The drawn image's markup, or null when none is drawn. */
 const logoHtml = (): string | null => document.querySelector("[data-landing-logo]")?.outerHTML ?? null;
 const headingClass = (): string => screen.getByRole("heading", { name: "ServiceCue" }).className;
-const ledeShown = (): boolean => (document.body.textContent ?? "").includes(LEDE);
+const ledeShown = (): boolean => (page.textContent ?? "").includes(LEDE);
+/** Anywhere at all, for where the line must not be. */
+const ledeAnywhere = (): boolean => (document.body.textContent ?? "").includes(LEDE);
 
 test("the empty slot image is drawn above the list, recoloured to the theme, and the heading is only for screen readers", async (t) => {
   images.set(EMPTY, { w: 300, h: 100 });
@@ -167,7 +166,7 @@ test("the empty slot image is drawn above the list, recoloured to the theme, and
   assert.doesNotMatch(html, /fedcba9876543210/);
   assert.match(html, /aspect-ratio: 3/);
   assert.match(headingClass(), /\bsr-only\b/);
-  assert.equal(ledeShown(), false);
+  assert.equal(ledeAnywhere(), false);
   // The list still works under it.
   assert.equal(screen.getByRole("link", { name: "Open Weekend" }).getAttribute("href")?.startsWith("/servicecue/weekend/"), true);
 });
@@ -226,7 +225,7 @@ test("until the state answers, a branded page draws neither the heading nor an i
     t,
   );
   await mount(true);
-  assert.equal(ledeShown(), false);
+  assert.equal(ledeAnywhere(), false);
   assert.match(headingClass(), /\bsr-only\b/);
   assert.equal(logoHtml(), null);
 });
@@ -236,7 +235,7 @@ test("while the image is still loading, neither it nor the heading is drawn", as
   brand(t, { emptySlotLogo: EMPTY, appLogo: null });
   await mountListed();
   assert.equal(logoHtml(), null);
-  assert.equal(ledeShown(), false);
+  assert.equal(ledeAnywhere(), false);
   assert.match(headingClass(), /\bsr-only\b/);
 });
 

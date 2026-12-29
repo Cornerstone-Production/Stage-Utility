@@ -7,11 +7,12 @@
 // NOT unit-tested here: how the dialog looks (verified in a browser).
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
-import { installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installDom();
 
@@ -41,57 +42,58 @@ class FakeEventSource {
 }
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, fireEvent, act, screen } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { ConfirmHost } = await import("../../components/ui/index.js");
+const { render, fireEvent, act, within } = await appProviders();
 const { CueAccessCard } = await import("./companion-cues.js");
-const { withQueryClient, actUntil } = await import("../../test-fixtures/integrations-harness.js");
+const { actUntil } = await import("../../test-fixtures/integrations-harness.js");
 
-const text = () => document.body.textContent ?? "";
+/** The card of the latest mount: what it shows is looked for inside it, and the confirm, drawn into the body, in its own dialog. */
+let card: HTMLElement;
+const cardText = () => card.textContent ?? "";
+const confirmDialog = () => {
+  const el = document.querySelector<HTMLElement>('[role="alertdialog"]');
+  assert.ok(el, "no confirm is open");
+  return el;
+};
 
 beforeEach(() => {
   net.requests.length = 0;
   mintGate = null;
   releaseMint = null;
 });
-afterEach(async () => {
-  cleanup();
-  await settle();
-});
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 function mount() {
-  render(withQueryClient(React.createElement(React.Fragment, null, React.createElement(ConfirmHost), React.createElement(CueAccessCard))));
+  card = render(<CueAccessCard />).container;
 }
-const mintButton = () => [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("Mint")) as HTMLElement;
+const mintButton = () => [...card.querySelectorAll("button")].find((b) => b.textContent?.includes("Mint")) as HTMLElement;
 
 describe("revoking a token", () => {
   test("asks first, names the token and what stops working, and revokes only on yes", async () => {
     mount();
-    await actUntil(() => !!screen.queryByLabelText("Revoke Home Assistant"), () => "the token never listed");
+    await actUntil(() => !!within(card).queryByLabelText("Revoke Home Assistant"), () => "the token never listed");
     await act(async () => {
-      fireEvent.click(screen.getByLabelText("Revoke Home Assistant"));
+      fireEvent.click(within(card).getByLabelText("Revoke Home Assistant"));
     });
     await settle();
-    assert.match(text(), /Revoke Home Assistant\?/);
-    assert.match(text(), /stops working/i);
+    assert.match(confirmDialog().textContent ?? "", /Revoke Home Assistant\?/);
+    assert.match(confirmDialog().textContent ?? "", /stops working/i);
     assert.deepEqual(tokenCalls(), [], "revoked before anyone said yes");
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+      fireEvent.click(within(confirmDialog()).getByRole("button", { name: "Revoke" }));
     });
     await actUntil(() => tokenCalls().includes("revoke"), () => "confirming never revoked");
   });
 
   test("cancelling revokes nothing", async () => {
     mount();
-    await actUntil(() => !!screen.queryByLabelText("Revoke Home Assistant"), () => "the token never listed");
+    await actUntil(() => !!within(card).queryByLabelText("Revoke Home Assistant"), () => "the token never listed");
     await act(async () => {
-      fireEvent.click(screen.getByLabelText("Revoke Home Assistant"));
+      fireEvent.click(within(card).getByLabelText("Revoke Home Assistant"));
     });
     await settle();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(within(confirmDialog()).getByRole("button", { name: "Cancel" }));
     });
     await settle();
     assert.deepEqual(tokenCalls(), []);
@@ -102,19 +104,19 @@ describe("minting a token", () => {
   test("two clicks before the first answer make one token", async () => {
     mintGate = new Promise<void>((r) => (releaseMint = r));
     mount();
-    fireEvent.change(document.querySelector("input") as HTMLInputElement, { target: { value: "Script" } });
+    fireEvent.change(card.querySelector("input") as HTMLInputElement, { target: { value: "Script" } });
     await act(async () => {
       fireEvent.click(mintButton());
       fireEvent.click(mintButton());
     });
     await act(async () => releaseMint?.());
-    await actUntil(() => /secret-\d/.test(text()), () => "the minted secret never appeared");
+    await actUntil(() => /secret-\d/.test(cardText()), () => "the minted secret never appeared");
     assert.deepEqual(tokenCalls(), ["mint"], "a double click minted two tokens");
   });
 
   test("the label box stops at the 80 characters the server accepts", async () => {
     mount();
     await settle();
-    assert.equal((document.querySelector("input") as HTMLInputElement).maxLength, 80);
+    assert.equal((card.querySelector("input") as HTMLInputElement).maxLength, 80);
   });
 });

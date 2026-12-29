@@ -17,7 +17,7 @@ import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { attendanceRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 
 tempDataDir("archive-hold-merge-", { home: true });
 
@@ -84,7 +84,7 @@ async function pair(prefix: string) {
 }
 
 test("a row recorded for the SOURCE after the merge read it lands in the target, and the source is not recreated", async (t) => {
-  captureConsole(t, "log", "warn");
+  recordConsole(t);
   const { A, T, aDir, tDir } = await pair("g1");
   const undo = afterRead(path.join(aDir, "attendance.csv"), async () => {
     // What attendance-recorder.ts calls on its tick.
@@ -104,7 +104,7 @@ test("a row recorded for the SOURCE after the merge read it lands in the target,
 });
 
 test("a row recorded for the TARGET after the merge read it is not written over", async (t) => {
-  captureConsole(t, "log", "warn");
+  recordConsole(t);
   const { A, T, tDir } = await pair("g2");
   // The last moment before the rewritten file replaces the target's: after
   // every read of it, whichever the merge makes.
@@ -133,7 +133,7 @@ test("a row recorded for the TARGET after the merge read it is not written over"
 });
 
 test("a source row landing as the merge writes the TARGET's file still reaches the target", async (t) => {
-  captureConsole(t, "log", "warn");
+  recordConsole(t);
   const { A, T, aDir, tDir } = await pair("g1l");
   const realRename = fsp.rename;
   let fired = false;
@@ -159,7 +159,7 @@ test("a source row landing as the merge writes the TARGET's file still reaches t
 });
 
 test("a source row recorded while the merge writes the records, after the raw rows moved, still reaches the target", async (t) => {
-  captureConsole(t, "log", "warn");
+  recordConsole(t);
   const { A, T, aDir, tDir } = await pair("g1r");
   const realUpsert = attendanceStore.upsert.bind(attendanceStore);
   let fired = false;
@@ -179,7 +179,7 @@ test("a source row recorded while the merge writes the records, after the raw ro
 });
 
 test("an archive import started during a merge waits for it, and both finish", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const A = "g1i-src", T = "g1i-tgt";
   await attendanceStore.upsert(rec(T, 0));
   await attendanceStore.upsert(rec(A, 10));
@@ -212,7 +212,7 @@ test("an archive import started during a merge waits for it, and both finish", a
 });
 
 test("a merge naming a live service takes no hold, closes no writer and marks no key", async (t) => {
-  captureConsole(t, "log", "warn");
+  recordConsole(t);
   const { A, T, aDir } = await pair("live");
   // A writer open on the live service, as its recorder leaves one.
   sampleArchive.recordAttendance({ serviceKey: A, serviceDate: DATE }, { attendance: 5, occupancy: 5, rawAttendance: 5 });
@@ -233,7 +233,7 @@ test("a merge naming a live service takes no hold, closes no writer and marks no
 });
 
 test("a service that comes live during the merge's checks is refused before the hold", async (t) => {
-  captureConsole(t, "log", "warn");
+  recordConsole(t);
   const { A, T, aDir } = await pair("late-live");
   let live = false;
   t.mock.method(splRecorder, "isRecording", (k: string) => live && k === A);
@@ -251,7 +251,7 @@ test("a service that comes live during the merge's checks is refused before the 
 });
 
 test("once the raw rows have moved, a source row is written to the target at once, not held to the end of the merge", async (t) => {
-  captureConsole(t, "log", "warn");
+  recordConsole(t);
   const { A, T, tDir } = await pair("through");
   const realUpsert = attendanceStore.upsert.bind(attendanceStore);
   let onDisk = -1;
@@ -274,7 +274,7 @@ test("once the raw rows have moved, a source row is written to the target at onc
 // (the Baptisms lane, flushWithin) has nothing to wait for, and waited its
 // whole bound for the merge to end.
 test("once the raw rows have moved, a read of either folder waits only for its rows, not for the merge", async (t) => {
-  const lines = captureConsole(t, "log", "warn");
+  const heard = recordConsole(t);
   const { A, T, tDir } = await pair("readthrough");
   const realUpsert = attendanceStore.upsert.bind(attendanceStore);
   let reached!: () => void;
@@ -298,13 +298,14 @@ test("once the raw rows have moved, a read of either folder waits only for its r
   const read = await sampleArchive.flushWithin(path.basename(tDir), 1_000);
   assert.equal(read, true, "the read waited out its bound for a merge already through with the raw files");
   assert.equal(await count(tDir, "attendance"), 5, "the row was not on disk when the read went ahead");
-  assert.ok(!lines.some((l) => l.includes("a read waited")), "a read was said to have waited");
+  // At every level, not only the two the old capture read: nothing may say a read waited.
+  assert.ok(!heard.text().some((l) => l.includes("a read waited")), "a read was said to have waited");
   go();
   await merging;
 });
 
 test("a read that began while the merge read its files goes ahead once the raw rows have moved", async (t) => {
-  captureConsole(t, "log", "warn");
+  recordConsole(t);
   const { A, T, aDir, tDir } = await pair("readwait");
   const realUpsert = attendanceStore.upsert.bind(attendanceStore);
   let go!: () => void;
@@ -339,7 +340,7 @@ test("a read that began while the merge read its files goes ahead once the raw r
 });
 
 test("a baptism rebuild reads rows still on their way to disk", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const { rebuildServiceBaptisms } = await import("../history-edit.js");
   const K = "rebuild-queued";
   await attendanceStore.upsert(rec(K, 0));
@@ -368,7 +369,8 @@ test("a baptism rebuild reads rows still on their way to disk", async (t) => {
 
 for (const [label, date] of [["an empty", ""], ["a null", null]] as const) {
   test(`a merge whose source has ${label} service date merges the records and leaves both raw folders as they were`, async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
+    const lines = () => heard.text("log", "warn");
     const { A, T, aDir, tDir } = await pair(`nd-${label.split(" ")[1]}`);
     await attendanceStore.upsert({ ...rec(A, 10), serviceDate: date } as never);
     const outcome = await mergeServiceRecords(A, T);
@@ -379,7 +381,7 @@ for (const [label, date] of [["an empty", ""], ["a null", null]] as const) {
     await sampleArchive.flush();
     assert.equal(await count(aDir, "attendance"), 2, "the source's raw rows were moved or lost");
     assert.equal(await count(tDir, "attendance"), 2, "the target's raw rows changed");
-    assert.equal(lines.filter((l) => l.includes("no service date on one side")).length, 1, lines.join("\n"));
+    assert.equal(lines().filter((l) => l.includes("no service date on one side")).length, 1, lines().join("\n"));
   });
 }
 
@@ -394,7 +396,7 @@ test(
     skip: "accepted limitation of the hold PR; closed by the archive rewrite's step 3 (an import leaves out the source of an unfinished merge); remove the skip in that step",
   },
   async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const { A, T, aDir, tDir } = await pair("stopimp");
     const zip = await buildArchive(); // holds A, with its two rows
     // The merge stops at its first record leg, after the raw rows moved: A's record stays.

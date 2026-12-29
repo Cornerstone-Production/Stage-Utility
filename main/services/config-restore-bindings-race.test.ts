@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { after, describe, it, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-restore-bindings-", { home: true });
@@ -81,7 +81,7 @@ describe("a restore landing while a bound screen checks in", () => {
 // the restored file.
 describe("a restore landing while a removal's save is still owed", () => {
   it("keeps the restored targets on disk through a write that lands after it", async (t) => {
-    captureConsole(t, "warn", "log");
+    recordConsole(t);
     const TARGETS = path.join(TMP, "osc-targets.json");
     const id = (await oscManager.addTarget({ name: "Removed while full" })).at(-1)!.id;
     // The removal's save fails: a non-empty directory sits where the file was.

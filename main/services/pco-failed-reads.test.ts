@@ -14,6 +14,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { PlanDTO } from "../types/stage.js";
@@ -28,7 +29,6 @@ const { pcoLive } = await import("./pco-live.js");
 const { pcoServicesApi } = await import("./pco-services-api.js");
 const { serviceWindow } = await import("./service-window.js");
 const { callRoute } = await import("./routes/route-harness.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { OutageLog } = await import("./repeat-log.js");
 const { appTimeZone } = await import("./app-timezone.js");
 const { appSource } = await import("./servicecue-publisher-instance.js");
@@ -91,11 +91,11 @@ afterEach(() => {
 
 describe("team names", () => {
   it("a failed read is 502 on the checklist picker's route, never a picker with no teams", async (t) => {
-    const lines = captureConsole(t, "warn", "log", "error");
+    const said = recordConsole(t);
     failing = ["/teams"];
     const res = await callRoute(historyRoutes, "/api/pco/checklist-sources", { method: "GET" });
     assert.equal(res.status, 502, `answered as if the service type had no teams: ${JSON.stringify(res.json)}`);
-    assert.match(lines.join("\n"), /\[pco\] checklist sources read failed/);
+    assert.match(said.text("warn", "log", "error").join("\n"), /\[pco\] checklist sources read failed/);
   });
 
   it("answers the teams when Planning Center does", async () => {
@@ -106,7 +106,7 @@ describe("team names", () => {
 
 describe("plan times", () => {
   it("a failed read leaves the reconnect windows unknown, not 'nothing planned'", async (t) => {
-    captureConsole(t, "warn", "log", "error");
+    recordConsole(t);
     failing = ["/plan_times"];
     serviceWindow.setWindows([]);
     await stageController.refreshServiceWindows();
@@ -114,28 +114,30 @@ describe("plan times", () => {
   });
 
   it("a rundown still answers without them, and says so once on [pco]", async (t) => {
-    const lines = captureConsole(t, "warn", "log", "error");
+    const said = recordConsole(t);
     failing = ["/plan_times"];
     const first = await stageController.getServiceCueRundown(TYPE);
     await stageController.getServiceCueRundown(TYPE);
     assert.equal(first.planId, PLAN);
     assert.deepEqual(first.serviceTimes, []);
-    const said = lines.filter((l) => l.includes("[pco] service times for service type"));
-    assert.equal(said.length, 1, `one outage, one line: ${JSON.stringify(lines)}`);
+    const lines = said.text("warn", "log", "error");
+    const outage = lines.filter((l) => l.includes("[pco] service times for service type"));
+    assert.equal(outage.length, 1, `one outage, one line: ${JSON.stringify(lines)}`);
   });
 
   it("the live reading still answers without them, its service time unknown, said once", async (t) => {
-    const lines = captureConsole(t, "warn", "log", "error");
+    const said = recordConsole(t);
     failing = ["/plan_times"];
     const live = await pcoLive.getLive(TYPE, PLAN);
     await pcoLive.getLive(TYPE, PLAN);
     assert.equal(live.serviceTimeId ?? null, null);
-    const said = lines.filter((l) => l.includes("[pco] plan times unavailable to the live reading"));
-    assert.equal(said.length, 1, `one outage, one line: ${JSON.stringify(lines)}`);
+    const lines = said.text("warn", "log", "error");
+    const outage = lines.filter((l) => l.includes("[pco] plan times unavailable to the live reading"));
+    assert.equal(outage.length, 1, `one outage, one line: ${JSON.stringify(lines)}`);
   });
 
   it("a failure is held, not asked again on every tick", async (t) => {
-    captureConsole(t, "warn", "log", "error");
+    recordConsole(t);
     failing = ["/plan_times"];
     await pcoLive.getLive(TYPE, PLAN);
     await pcoLive.getLive(TYPE, PLAN);
@@ -146,7 +148,7 @@ describe("plan times", () => {
 
 describe("the organization's time zone", () => {
   it("a failed read, with none read before, leaves a rundown in this server's zone, said once on [pco], and held", async (t) => {
-    const lines = captureConsole(t, "warn", "log", "error");
+    const said = recordConsole(t);
     // The organization is the API root: matched on the bare root URL exactly.
     answer = ((inner) => async (url: string) => {
       if (/\/services\/v2\/?$/.test(String(url))) {
@@ -158,6 +160,7 @@ describe("the organization's time zone", () => {
     const first = await stageController.getServiceCueRundown(TYPE);
     await stageController.getServiceCueRundown(TYPE);
     assert.equal(first.timeZone, appTimeZone());
+    const lines = said.text("warn", "log", "error");
     assert.equal(lines.filter((l) => l.includes("[pco] the time zone could not be read")).length, 1, JSON.stringify(lines));
     assert.equal(asked.filter((u) => /\/services\/v2\/?$/.test(u)).length, 1, "every rundown asked again");
   });
@@ -165,13 +168,14 @@ describe("the organization's time zone", () => {
 
 describe("service types, read for a rundown's row colours", () => {
   it("a failed read leaves the rundown without row colours, never failed", async (t) => {
-    const lines = captureConsole(t, "warn", "log", "error");
+    const said = recordConsole(t);
     svc.listServiceTypes = async () => {
       throw new Error("Planning Center returned 503");
     };
     const r = await stageController.getServiceCueRundown(TYPE);
     assert.equal(r.planId, PLAN);
     assert.deepEqual(r.itemTypeColors, []);
+    const lines = said.text("warn", "log", "error");
     assert.equal(lines.filter((l) => l.includes("[pco] service types could not be read")).length, 1, JSON.stringify(lines));
   });
 });
@@ -183,7 +187,7 @@ describe("a part that fails after a good read", () => {
   const COLOURS = [{ id: TYPE, name: "Sunday", itemTypeColors: [{ itemType: "song", color: "#123456" }] }];
 
   it("answers with its last good value, so the publisher's copy is not replaced by an emptied one", async (t) => {
-    const lines = captureConsole(t, "warn", "log", "error");
+    const said = recordConsole(t);
     svc.listServiceTypes = async () => COLOURS;
     const good = await appSource.rundown(TYPE, null);
     assert.deepEqual(good.serviceTimes, [SOON]);
@@ -202,6 +206,7 @@ describe("a part that fails after a good read", () => {
     };
     const degraded = await appSource.rundown(TYPE, null);
     assert.deepEqual(degraded, good, "a degraded rundown is not the one last served");
+    const lines = said.text("warn", "log", "error");
     assert.ok(lines.some((l) => l.includes("rundowns still answer, with the service times last read")), JSON.stringify(lines));
   });
 });

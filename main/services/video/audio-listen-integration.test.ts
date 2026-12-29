@@ -5,7 +5,7 @@
 //
 // Skipped, with the reason printed, only when a binary is not available: no
 // ffmpeg that passes ffmpeg-system.ts's checks (or no ffprobe beside it), or the
-// pinned MediaMTX cannot be downloaded. Everything runs on 127.0.0.1 and on
+// pinned MediaMTX cannot be downloaded. Everything talks over 127.0.0.1, on
 // ports the OS hands out; no encoder, no LAN.
 
 import { strict as assert } from "node:assert";
@@ -93,31 +93,51 @@ async function converters(rtspPort: number): Promise<number> {
   return stdout.split("\n").filter((l) => l.includes(`rtsp://127.0.0.1:${rtspPort}/cam-listen`) && l.includes("-f rtsp") && !l.includes("ffprobe")).length;
 }
 
+/** MediaMTX started on ports of its own, and answering. */
+async function startRelay(feeds: RelayFeed[]): Promise<{ relay: InstanceType<typeof MediaMtxRelay>; rtsp: number }> {
+  assert.ok(binary?.ok);
+  const apiPass = "apipass".padEnd(20, "x");
+  // Another process can take a port between free-port.ts closing it and MediaMTX
+  // binding it, and MediaMTX then exits: started again on fresh ports. Any other
+  // early exit is a real failure.
+  for (let attempt = 1; ; attempt++) {
+    // RTMP, SRT and WebRTC's UDP are the ones mediamtx-config.ts binds on every address.
+    const [api, rtsp, hls, webrtcHttp, rtmp, srt, webrtcUdp] = await Promise.all([
+      tcpPort(), tcpPort(), tcpPort(), tcpPort(), tcpPort("0.0.0.0"), udpPort(), udpPort(),
+    ]);
+    const ports = { api, rtsp, rtmp, hls, webrtcHttp, webrtcUdp, srt };
+    const configPath = path.join(TMP, `mediamtx-${api}.yml`);
+    await fs.writeFile(configPath, JSON.stringify(relayConfig({ ports, lanIp: "127.0.0.1", users: relayUsers(feeds, apiPass), rtsp: true })));
+    const mediamtx = start(binary.path, [configPath]);
+    // "close", not the exit: by then everything it printed has been read.
+    let ended = false;
+    mediamtx.once("close", () => (ended = true));
+    const relay = new MediaMtxRelay(api, apiPass);
+    await untilValue(
+      async () => {
+        if (ended) return true;
+        await relay.status();
+        return true;
+      },
+      () => `the relay's API, MediaMTX ${described(mediamtx)}`,
+      15_000,
+      150,
+    );
+    if (!ended) return { relay, rtsp };
+    if (attempt === 5 || !output.get(mediamtx)?.includes("address already in use")) {
+      throw new Error(`MediaMTX ended before it answered (attempt ${attempt}): ${described(mediamtx)}`);
+    }
+  }
+}
+
 /** A relay with one push feed "cam" fed by a real AAC + H.264 test source. */
 async function withRelay(
   run: (ctx: { rtsp: number; relay: InstanceType<typeof MediaMtxRelay>; reconcile: (feed: Partial<RelayFeed>) => Promise<void> }) => Promise<void>,
   ffmpegPath: string,
   settings: { audioSourceUrl?: string },
 ): Promise<void> {
-  assert.ok(binary?.ok);
-  const [api, rtsp, rtmp, hls, whep, udp] = await Promise.all([tcpPort(), tcpPort(), tcpPort(), tcpPort(), tcpPort(), udpPort()]);
-  const ports = { api, rtsp, rtmp, hls, webrtcHttp: whep, webrtcUdp: udp, srt: await udpPort() };
   const password = "integrationpass".padEnd(19, "1");
-  const apiPass = "apipass".padEnd(20, "x");
-  const feeds0: RelayFeed[] = [{ id: "cam", kind: "push", password }];
-  const configPath = path.join(TMP, `mediamtx-${api}.yml`);
-  await fs.writeFile(configPath, JSON.stringify(relayConfig({ ports, lanIp: "127.0.0.1", users: relayUsers(feeds0, apiPass), rtsp: true })));
-  const mediamtx = start(binary.path, [configPath]);
-  const relay = new MediaMtxRelay(api, apiPass);
-  await untilValue(
-    async () => {
-      await relay.status();
-      return true;
-    },
-    () => `the relay's API, MediaMTX ${described(mediamtx)}`,
-    15_000,
-    150,
-  );
+  const { relay, rtsp } = await startRelay([{ id: "cam", kind: "push", password }]);
   const reconcile = async (feed: Partial<RelayFeed>) => relay.reconcile([{ id: "cam", kind: "push", password, ...feed } as RelayFeed]);
   await reconcile({});
   start(ffmpeg.ok ? ffmpeg.resolvedPath : "", [
