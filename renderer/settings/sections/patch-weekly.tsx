@@ -7,7 +7,7 @@ import { pcoConnected, useStageState } from "../../main/use-stage-state";
 import { ErrorNote, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
 import { plural } from "@main/services/plural";
 import { EYEBROW } from "./patch-device-manager";
-import { goneTypes } from "./pco-options";
+import { goneTypes, inactiveTypes } from "./pco-options";
 
 const WA_ROW = "flex items-center justify-between gap-2 border-t border-line py-1.5 text-caption1";
 const WA_SELECT = "h-6 max-w-[9.5rem] shrink-0 px-2";
@@ -69,8 +69,9 @@ export function PatchWeekly({
     };
   }, [pcoConfigured, fail, clear]);
   const visibleTypes = !types ? [] : allowed.length === 0 ? types : types.filter((t) => allowed.includes(t.id));
-  // An assigned type Planning Center no longer lists keeps a row, so it can be cleared.
-  const rows = [...visibleTypes, ...goneTypes(Object.keys(assignments.byServiceType), types)];
+  // An assigned type that is switched off on the Plan tab, or that Planning Center no longer lists, keeps a row, so it can be cleared.
+  const assigned = Object.keys(assignments.byServiceType);
+  const rows = [...visibleTypes, ...inactiveTypes(assigned, types ?? [], allowed), ...goneTypes(assigned, types)];
 
   function setStanding(stId: string, variantId: string) {
     onChange((a) => {

@@ -211,9 +211,19 @@ test("it is a row when Planning Center lists no types at all", async (t) => {
   assert.deepEqual((await mountEditing({ "99": "v1" })).rows(), [`${GONE}: Acoustic`]);
 });
 
-test("a type the Plan tab has switched off is not called gone", async (t) => {
+test("an assignment for a type the Plan tab has switched off is a row by its name, and Default patch clears it", async (t) => {
   stubNetwork(t, { allowed: ["st1"] });
-  assert.deepEqual((await mountEditing({ st2: "v1" })).rows(), ["Weekend: Default patch"]);
+  const panel = await mountEditing({ st2: "v1" });
+  assert.deepEqual(panel.rows(), ["Weekend: Default patch", "Youth (inactive): Acoustic"]);
+  assert.deepEqual(panel.assigned(), { st2: "v1" }, "drawing the row changed what is saved");
+  await panel.clear(1);
+  assert.deepEqual(panel.assigned(), {});
+  assert.deepEqual(panel.rows(), ["Weekend: Default patch"]);
+});
+
+test("with every type active, none is called inactive", async (t) => {
+  stubNetwork(t);
+  assert.deepEqual((await mountEditing({ st2: "v1" })).rows(), ["Weekend: Default patch", "Youth: Acoustic"]);
 });
 
 for (const [when, setup] of [["after a failed read", { failing: "types" }], ["with Planning Center not connected", { pcoConfigured: false }]] as const) {

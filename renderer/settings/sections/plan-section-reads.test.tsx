@@ -310,8 +310,27 @@ describe("the Active Service Types card", () => {
   });
 });
 
+/** The service type the Manual picker shows as chosen, and every one it offers. */
+const picker = () => document.querySelector("select")!;
+const chosen = () => picker().selectedOptions[0]?.textContent;
+const offered = () => [...picker().options].map((o) => o.textContent);
+
 test("the Manual picker marks a chosen type Planning Center no longer lists, once the list is read", async () => {
-  const shown = () => [...document.querySelectorAll("select")].flatMap((s) => [...s.selectedOptions].map((o) => o.textContent));
   await mountPlan({ serviceTypeId: "99" });
-  await eventually(() => assert.equal(shown()[0], "99 (not in Planning Center)"));
+  await eventually(() => assert.equal(chosen(), "99 (not in Planning Center)"));
+});
+
+test("switching off the chosen type keeps its name in the Manual picker, marked inactive, and leaves the choice as it was", async () => {
+  await mountPlan({ serviceTypeId: "st-2", allowedServiceTypeIds: ["st-1", "st-2"] });
+  await eventually(() => assert.equal(chosen(), "Youth"));
+  await act(async () => screen.getByRole("switch", { name: "Activate Youth" }).click());
+  await eventually(() => assert.equal(chosen(), "Youth (inactive)"));
+  assert.deepEqual(offered().slice(1), ["Sunday", "Youth (inactive)"]);
+  assert.equal(state.serviceTypeId, "st-2");
+});
+
+test("a switched-off type that is not the chosen one is not offered, and the chosen one is offered once", async () => {
+  await mountPlan({ serviceTypeId: "st-1", allowedServiceTypeIds: ["st-1"] });
+  await eventually(() => assert.equal(chosen(), "Sunday"));
+  assert.deepEqual(offered().slice(1), ["Sunday"]);
 });
