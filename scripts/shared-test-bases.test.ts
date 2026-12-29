@@ -251,12 +251,6 @@ const BASES: Base[] = [
     word: /mkdtemp|STAGE_UTILITY_DATA/,
     byHandIn: (file, text) => makesFolder(file, text) || setsDataDir(file, text),
     byHand: [
-      "main/services/boot-stored-shapes.test.ts",
-      "scripts/check-beta-only.test.ts",
-      "scripts/check-commit-subjects.test.ts",
-      "scripts/check-display-bundle.test.ts",
-      "scripts/check-public-hygiene.test.ts",
-      "scripts/commit-types.test.ts",
       "scripts/docs-screenshots/preload.test.ts",
       "scripts/docs-screenshots/run-guards.test.ts",
       "scripts/helper-macos-workflow.test.ts",

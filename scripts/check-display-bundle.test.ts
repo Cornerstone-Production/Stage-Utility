@@ -8,21 +8,15 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import { scanDisplayBundle, viewportUnitsWithoutFallback } from "./check-display-bundle.ts";
-
-const dirs: string[] = [];
-after(() => {
-  for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
-});
 
 /** A renderer build: `files` maps a path under it to its text. */
 function build(files: Record<string, string>): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "display-bundle-"));
-  dirs.push(dir);
+  const dir = scratchDir();
   for (const [name, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
     fs.writeFileSync(path.join(dir, name), text);
