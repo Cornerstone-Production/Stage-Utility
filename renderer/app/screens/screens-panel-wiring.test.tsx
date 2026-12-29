@@ -1230,6 +1230,16 @@ describe("a new view from a card's picker", () => {
     assert.equal((patch?.body as { expectSurface?: string }).expectSurface, "display");
   });
 
+  test("+ New wall view… on a control surface, made as a Dashboard, asks with the truth about its buttons", async () => {
+    await mountScreens();
+    await choose(cardPicker("Booth panel"), "__new_wall__");
+    const dlg = await eventually(() => screen.getByRole("dialog"));
+    await choose(dlg.querySelector("select")!, "dashboard");
+    await createViewNamed("Booth board");
+    const d = await dialog();
+    assert.ok(d.getByText('"Booth board" is a wall view. Its Previous, Next and Reset pacing buttons will work on this screen, for anyone standing at it.'));
+  });
+
   test("the panel's picker sends the kind it asked about too", async () => {
     await mountScreens();
     await openSettings("Lobby TV");
