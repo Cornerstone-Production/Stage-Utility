@@ -29,7 +29,7 @@ tempDataDir("stage-obs-anchor-", { home: true });
 const { obsService } = await import("./obs-service.js");
 const { ObsTimeoutError } = await import("./obs-protocol.js");
 import type { ObsStatusDTO } from "../types/stage.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 /** The private surface this drives. readStatus() is the whole subject. */
 type Anchorer = {
@@ -67,10 +67,12 @@ const RECORDING: ObsStatusDTO = {
 
 const realNow = Date.now;
 let clock = Date.parse("2026-09-11T15:20:00.000Z");
-let logs: string[] = [];
+let said: ReturnType<typeof recordConsole>;
+/** What the service wrote at warn and log, as it stands. */
+const logs = (): string[] => said.text("warn", "log");
 
-const failed = (): string[] => logs.filter((l) => l.includes("record anchor") && l.includes("failed"));
-const recovered = (): string[] => logs.filter((l) => l.includes("the record anchor is being read again"));
+const failed = (): string[] => logs().filter((l) => l.includes("record anchor") && l.includes("failed"));
+const recovered = (): string[] => logs().filter((l) => l.includes("the record anchor is being read again"));
 
 /** One anchor read that OBS rejects, or (`silent`) never answers. */
 const miss = (why = "timed out", silent = false): Promise<string | null> => {
@@ -97,7 +99,7 @@ describe("the record anchor's failure log", () => {
     clock = Date.parse("2026-09-11T15:20:00.000Z");
     closed = 0;
     Date.now = () => clock;
-    logs = captureConsole(t, "warn", "log");
+    said = recordConsole(t);
     svc.clearPoll();
     svc.adapter = adapter;
     svc.last = { ...RECORDING };
@@ -125,11 +127,11 @@ describe("the record anchor's failure log", () => {
     }
 
     assert.equal(closed, 0, "a link that answered every other read was dropped as dead");
-    assert.equal(failed().length, 1, `six alternating misses wrote ${failed().length} lines:\n${logs.join("\n")}`);
+    assert.equal(failed().length, 1, `six alternating misses wrote ${failed().length} lines:\n${logs().join("\n")}`);
     assert.equal(
       recovered().length,
       0,
-      `a success inside the settle window was announced as a recovery:\n${logs.join("\n")}`,
+      `a success inside the settle window was announced as a recovery:\n${logs().join("\n")}`,
     );
   });
 
@@ -146,7 +148,7 @@ describe("the record anchor's failure log", () => {
     assert.equal(
       failed().length,
       2,
-      `twenty minutes of steady failure wrote ${failed().length} lines:\n${logs.join("\n")}`,
+      `twenty minutes of steady failure wrote ${failed().length} lines:\n${logs().join("\n")}`,
     );
     assert.match(failed()[1], /still failing after 16 attempts/);
   });
@@ -169,7 +171,7 @@ describe("the record anchor's failure log", () => {
     clock += 3 * 60_000;
     await hit(900_000);
 
-    assert.equal(recovered().length, 1, `expected one recovery line:\n${logs.join("\n")}`);
+    assert.equal(recovered().length, 1, `expected one recovery line:\n${logs().join("\n")}`);
     assert.match(recovered()[0], /after 2 failed attempts/);
   });
 
@@ -188,7 +190,7 @@ describe("the record anchor's failure log", () => {
     assert.equal(failed().length, 1);
 
     svc.clearPoll(); // what a close or a stop does
-    logs.length = 0;
+    said.lines.length = 0;
     clock += 1000;
     await miss();
 

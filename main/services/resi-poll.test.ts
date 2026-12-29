@@ -5,6 +5,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test, type TestContext } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { fakeNetwork, type FakeNetwork } from "./fixtures/fake-network.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -37,24 +38,17 @@ function fakeResi(t: TestContext, status: () => Response, events: () => Response
   );
 }
 
-let lines: string[] = [];
-const { log, warn } = console;
+let said: ReturnType<typeof recordConsole>;
+/** What the service said at log and warn, tagged [resi]. */
+const lines = (): string[] => said.text("log", "warn").filter((l) => l.startsWith("[resi]"));
 let account = 0;
 
-beforeEach(() => {
-  lines = [];
-  const keep = (...a: unknown[]) => {
-    const line = a.map(String).join(" ");
-    if (line.startsWith("[resi]")) lines.push(line);
-  };
-  console.log = keep;
-  console.warn = keep;
+beforeEach((t) => {
+  said = recordConsole(t);
 });
 
 afterEach(() => {
   resiService.stop();
-  console.log = log;
-  console.warn = warn;
 });
 
 async function settle(): Promise<void> {
@@ -99,8 +93,8 @@ test("an encoder status that is not a list is a failed read, not zero encoders",
   await poll(0);
   assert.equal(resiService.getLatest().connected, false, "a 200 that is not a list read as Connected with no encoders");
   assert.ok(
-    lines.some((l) => l.includes("status unavailable") && l.includes("not a list")),
-    `no [resi] line said the encoder status was unreadable:\n${lines.join("\n")}`,
+    lines().some((l) => l.includes("status unavailable") && l.includes("not a list")),
+    `no [resi] line said the encoder status was unreadable:\n${lines().join("\n")}`,
   );
 });
 
@@ -109,15 +103,15 @@ test("a broadcast list that is not a list is said once, like any failed join", a
   await poll(0);
   assert.equal(resiService.getLatest().connected, true, "the join is allowed to fail without taking the readout down");
   assert.ok(
-    lines.some((l) => l.includes("broadcast list unavailable") && l.includes("not a list")),
-    `no [resi] line said the broadcast list was unreadable:\n${lines.join("\n")}`,
+    lines().some((l) => l.includes("broadcast list unavailable") && l.includes("not a list")),
+    `no [resi] line said the broadcast list was unreadable:\n${lines().join("\n")}`,
   );
 });
 
 test("RESI_DEBUG dumps one encoder once per connection, from the poll", async (t) => {
   let up = true;
   fakeResi(t, () => (up ? answer([ENCODER]) : answer({}, 503)));
-  const dumps = () => lines.filter((l) => l.includes("encoder payload shape")).length;
+  const dumps = () => lines().filter((l) => l.includes("encoder payload shape")).length;
 
   await poll(1);
   assert.equal(dumps(), 1, "the poll connected and the payload was not dumped once");

@@ -9,7 +9,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 import {
   __resetForTests,
@@ -280,10 +280,11 @@ describe("polling", () => {
     });
     handlers[CHANNELS] = () => ({ status: 403, body: { error: { message: "insufficient scope" } } });
 
-    const warnings = captureConsole(t, "warn");
+    const said = recordConsole(t);
     await advance(5000);
 
     assert.deepEqual(saved, [{ refreshToken: "refresh-1", channelTitle: "" }]);
+    const warnings = said.text("warn");
     assert.ok(
       warnings.some((w) => /\[youtube\] connect: channel name unavailable:/.test(w)),
       `expected a 'channel name unavailable' warning, got: ${warnings.join(" | ")}`,

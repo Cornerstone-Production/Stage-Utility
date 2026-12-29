@@ -14,6 +14,7 @@
 import { strict as assert } from "node:assert";
 import { describe, test, beforeEach } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { PVP_ACTIONS, pvpDeps } from "./pvp-actions.js";
 import { AUTOMATION_CONDITIONS } from "./automation-conditions.js";
 import { AUTOMATION_TRIGGERS } from "./automation-triggers.js";
@@ -77,26 +78,18 @@ describe("a duplicated PVP layer name is refused, whatever PVP's order", () => {
 });
 
 describe("the duplicate is said in the server log, once", () => {
-  test("named on the first read, quiet while it lasts, and said again when it is gone", async () => {
+  test("named on the first read, quiet while it lasts, and said again when it is gone", async (t) => {
     const { pvpService } = await import("./pvp-service.js");
     // Through emitFresh, which every successful read goes through, so a read
     // path that stopped asking would fail here.
     let readAt = Date.now();
     const note = (layers: PvpLayerDTO[]) =>
       (pvpService as unknown as { emitFresh(l: PvpLayerDTO[], at: number): void }).emitFresh(layers, ++readAt);
-    const lines: string[] = [];
-    const { warn, log } = console;
-    console.warn = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
-    console.log = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
-    try {
-      note([shown, hidden]);
-      note([hidden, shown]);
-      note([shown, layer({ uuid: "c", name: "Graphics" })]);
-    } finally {
-      console.warn = warn;
-      console.log = log;
-    }
-    assert.deepEqual(lines, [
+    const said = recordConsole(t);
+    note([shown, hidden]);
+    note([hidden, shown]);
+    note([shown, layer({ uuid: "c", name: "Graphics" })]);
+    assert.deepEqual(said.text("log", "warn"), [
       '[pvp] more than one layer is called "Lyrics": cues, rules, switches and widgets that name it will not pick one until it is renamed',
       "[pvp] every layer name is unique again",
     ]);
