@@ -67,8 +67,11 @@ unavailable* until the previews are started again.
 
 ### Audio meters
 
-One meter for each channel of the stream, in the order the browser hands them over, which
-may not be the order of the encoder's inputs. A channel the stream has
+One meter for each channel of the stream. The numbers follow the order the browser decodes
+to, and **have not been confirmed against a real encoder**: with more than two channels, put
+a tone on one input and see which meter moves before trusting them. A stream coded as 7.1
+also has one low-frequency channel, which carries only the bottom of its input. A channel
+the stream has
 [lost](#problems) is drawn as a dashed outline. A line under the meters says when they do
 not tell the whole story:
 
@@ -78,10 +81,12 @@ not tell the whole story:
 | This browser cannot split 8 channels | the copy has all 8, and the browser hands over fewer |
 | The backup stream has 2 of 8 channels | the HLS copy itself carries fewer |
 | Showing 2 of 8 channels | fewer arrive, and it cannot be told which of the two it is |
-| No audio to show | no sound reaches the page |
+| No sound measured. Safari does not share it; try Chrome. | nothing but silence since the preview started |
+| No sound measured | the browser would not let the page listen; `/log` says why |
+| No audio to show | the stream has no audio |
 
 Safari's engine gives a page no sound from either copy, so its pictures play with empty
-meters. Use Chrome or Edge on a computer to see levels.
+meters. A stream that is truly silent reads the same, in any browser.
 
 ## Why it wants an account login
 

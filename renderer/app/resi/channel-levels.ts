@@ -2,24 +2,35 @@
 //
 // Through its element source, which is the only one that gives more than two channels.
 // The sound is never sent on to the speakers. The element has to be unmuted for it: a
-// muted one gives silence. Safari gives this silence for every stream a script feeds it.
+// muted one gives silence. Safari's engine gives that silence for every stream a script
+// feeds it, so silence from the start is never put down to the stream.
+//
+// CHANNEL ORDER. The levels are in the order the browser decodes to: left, right, centre,
+// LFE, back pair, side pair. An 8-channel AAC stream is coded centre first, and FFmpeg,
+// which Chrome decodes with, puts it back in that order taking its first pair as left and
+// right (ff_aac_set_default_channel_config in libavcodec/aac/aacdec.c, ISO/IEC 14496-3
+// table 1.19). That is the order an encoder is ordinarily fed in, so a level's place is its
+// input's number, except from an encoder that takes the first pair to be the centre-left
+// and centre-right ones: then 1 and 2 are its inputs 7 and 8. The stream does not say which.
 
 import { errorMessage } from "@main/services/errors";
 import { logToServer } from "../../lib/client-log";
 
 export const FLOOR_DB = -60;
-const EVERY_MS = 140;
+export const EVERY_MS = 140;
 /** About a sixth of a second at 48 kHz, so no moment between two reads goes unread. */
 const WINDOW = 8192;
-/** No sample but zero for this long: nothing is reaching the page. */
-const SILENT_READS = Math.round(5_000 / EVERY_MS);
+/** No sample but zero for this long since it began to play: nothing is reaching the page. */
+const HAVE_FUTURE_DATA = 3;
+export const SILENT_READS = Math.round(5_000 / EVERY_MS);
 
 export interface ChannelLevels {
   /** Hands each read's levels, in dB, to one listener. */
   listen: (onLevels: (db: number[]) => void) => () => void;
   /** Channels the browser is handing over, or null when it cannot be told. */
   handed: () => number | null;
-  silent: () => boolean;
+  /** Why there is nothing to draw: the context is not running, or it has given nothing but zeros since the start. */
+  unheard: () => "unread" | "silent" | null;
   stop: () => void;
 }
 
@@ -88,6 +99,7 @@ export function attachChannels(ctx: AudioContext, video: HTMLVideoElement, decla
   const probes = [probe(0), probe(2), probe(3)] as const;
 
   let onLevels: ((db: number[]) => void) | null = null;
+  let heard = false;
   let quiet = 0;
   const timer = setInterval(() => {
     const db = channels.map((read) => {
@@ -95,7 +107,9 @@ export function attachChannels(ctx: AudioContext, video: HTMLVideoElement, decla
       for (const v of read()) if (Math.abs(v) > peak) peak = Math.abs(v);
       return Math.max(FLOOR_DB, 20 * Math.log10(peak));
     });
-    quiet = channels.some((read) => read().some((v) => v !== 0)) ? 0 : quiet + 1;
+    heard ||= channels.some((read) => read().some((v) => v !== 0));
+    // A stopped context and a picture that is waiting for more give zeros of their own.
+    if (!heard && ctx.state === "running" && !video.paused && video.readyState >= HAVE_FUTURE_DATA) quiet++;
     onLevels?.(db);
   }, EVERY_MS);
 
@@ -106,8 +120,9 @@ export function attachChannels(ctx: AudioContext, video: HTMLVideoElement, decla
         if (onLevels === cb) onLevels = null;
       };
     },
-    handed: () => channelsHanded(probes[0](), probes[1](), probes[2](), declared),
-    silent: () => quiet >= SILENT_READS,
+    // Not before there is sound: a browser that gives none would be said to give two.
+    handed: () => (heard ? channelsHanded(probes[0](), probes[1](), probes[2](), declared) : null),
+    unheard: () => (heard ? null : ctx.state !== "running" ? "unread" : quiet >= SILENT_READS ? "silent" : null),
     stop() {
       clearInterval(timer);
       onLevels = null;
