@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
-import { onNotification } from "../lib/api";
+import { getStreamStatus, onNotification, onStreamStatusChange } from "../lib/api";
 import { logReadFailure } from "../lib/client-log";
+import { withJitter } from "../lib/retry-delay";
 import { useLatestRef } from "../lib/use-latest-ref";
 import { useResyncOn } from "../lib/use-resync-on";
 
@@ -66,6 +67,10 @@ import { useResyncOn } from "../lib/use-resync-on";
  *   when the answer's scope does (wireless: connections added or removed). A real
  *   input, not a `void rev` inside `read`: the React Compiler drops that and
  *   hoists `read`, so nothing would ever re-run this.
+ * @param options.rereadOnReconnect  open a fresh window, re-subscribe and re-read, when the
+ *   stream returns after a drop or after a failed read, a jittered moment later (at most
+ *   RECONNECT_REREAD_MS). For a channel the server's connect-time snapshot does not carry, whose
+ *   pushes sent while the stream was down are otherwise lost. The value on screen stays.
  * @param options.onReadFailure  told why a hydrate failed, INSTEAD of the generic
  *   [status-channel] /log line: for a caller that says it in its own words
  *   (logReadFailure), as the stage plots document does. Read when the failure
@@ -112,6 +117,10 @@ function revOf(frame: unknown): number | null {
   return typeof rev === "number" ? rev : null;
 }
 
+/** How long after the stream returns a window reads again, at most; a wall of displays that
+ *  lost it together reads over the half of this before. */
+const RECONNECT_REREAD_MS = 2000;
+
 export interface StatusChannelResult<T> {
   value: T | null;
   /** Whether any answer — a read (success or failure) or a push (replayed or
@@ -143,6 +152,7 @@ export function useStatusChannel<T extends object>(
     onReadFailure?: (err: unknown) => void;
     skipReplay?: boolean;
     onValue?: (value: T) => void;
+    rereadOnReconnect?: boolean;
   } = {},
 ): StatusChannelRead<T> {
   // Destructured, not carried as an object: an options literal is a new object
@@ -153,11 +163,14 @@ export function useStatusChannel<T extends object>(
   const onReadFailure = useLatestRef(options.onReadFailure);
   const skipReplay = options.skipReplay ?? false;
   const onValue = useLatestRef(options.onValue);
+  const rereadOnReconnect = options.rereadOnReconnect ?? false;
   const [value, setValue] = useState<T | null>(null);
   const [known, setKnown] = useState(false);
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  // Bumped to open a fresh window: by `retry`, and when the stream returns (see rereadOnReconnect).
   const [attempt, setAttempt] = useState(0);
+  const failedNow = useLatestRef(failed);
 
   // Highest rev applied from a push during THIS hydration window.
   const pushedRev = useRef<number | null>(null);
@@ -177,6 +190,31 @@ export function useStatusChannel<T extends object>(
     setFailed(false);
     setError(null);
   });
+
+  // A channel whose current value the server does not send on connect (patch:updated) misses
+  // whatever was saved while the stream was down, so when the stream comes back from a drop, or
+  // after a read that failed, the window opens afresh and reads again. Once per return: the one
+  // timer is not a poll. What is on screen stays, as for any window.
+  useEffect(() => {
+    if (!enabled || !rereadOnReconnect) return;
+    // Whether the stream has been up before: its first connect is not a return.
+    let wasUp = getStreamStatus().up || getStreamStatus().downSince !== null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const off = onStreamStatusChange(() => {
+      if (!getStreamStatus().up) return;
+      const returned = wasUp;
+      wasUp = true;
+      if (timer || !(returned || failedNow.current)) return;
+      timer = setTimeout(() => {
+        timer = null;
+        setAttempt((n) => n + 1);
+      }, withJitter(RECONNECT_REREAD_MS));
+    });
+    return () => {
+      off();
+      if (timer) clearTimeout(timer);
+    };
+  }, [enabled, rereadOnReconnect, failedNow]);
 
   useEffect(() => {
     if (!enabled) return;
