@@ -13,6 +13,7 @@ tempDataDir("stage-utility-resi-devices-");
 const broadcaster = await import("./broadcaster.js");
 const { resiService } = await import("./resi-service.js");
 const { resiDevices } = await import("./resi-devices.js");
+const { serviceWindow } = await import("./service-window.js");
 const { resiHistory } = await import("./resi-history-store.js");
 
 const inner = resiService as unknown as { connect(): Promise<void>; clearReconnect(): void };
@@ -97,6 +98,8 @@ let account = 0;
 beforeEach(() => {
   resi = calm();
   named = true;
+  // Between services: the next window is known, and far off.
+  serviceWindow.setWindows([{ open: Date.now() + 1_000 * MIN, close: Date.now() + 1_100 * MIN }]);
   broadcaster.setSubscriberCheck(() => false);
   broadcaster.setNamedSubscriberCheck((channel) => named && channel === "resi:devices");
 });
@@ -268,6 +271,59 @@ describe("history, with nobody looking", () => {
     await start();
     assert.deepEqual(waits, [2 * MIN]);
     assert.equal(net.sent(DECODERS).length, 0);
+  });
+
+  describe("a decoder that starts with no encoder live", () => {
+    const inWindow = () => serviceWindow.setWindows([{ open: Date.now() - MIN, close: Date.now() + 100 * MIN }]);
+    const idle = () => [{ venue: { uuid: "juniper" }, decoderStatus: { status: "stopped" } }, { venue: { uuid: "unwatched" }, decoderStatus: { status: "playing" } }];
+
+    test("around a service: the list alone is read once a minute, and it is recorded from the next", async (t) => {
+      const net = fakeResi(t);
+      const { waits, after } = clocked(t);
+      inWindow();
+      offAir();
+      const playing = resi.decoders;
+      resi.decoders = idle;
+      await start();
+      await after(MIN);
+      assert.deepEqual([net.sent(DECODERS).length, net.sent(TELEMETRY).length, await recorded("juniper")], [2, 0, 0]);
+      resi.decoders = playing;
+      await after(MIN);
+      await after(MIN);
+      assert.deepEqual(waits, [MIN, MIN, MIN, MIN]);
+      assert.equal(await recorded("juniper"), 1);
+    });
+
+    test("while a screen polls every 15 seconds, the list is still read once a minute", async (t) => {
+      const net = fakeResi(t);
+      const { after } = clocked(t);
+      inWindow();
+      offAir();
+      resi.decoders = idle;
+      broadcaster.setSubscriberCheck((channel) => channel === "resi:status");
+      await start();
+      for (let i = 0; i < 4; i++) await after(15_000);
+      assert.equal(net.sent(DECODERS).length, 2);
+    });
+
+    test("with no schedule known, as around a service", async (t) => {
+      const net = fakeResi(t);
+      clocked(t);
+      serviceWindow.setWindows([]);
+      offAir();
+      resi.decoders = idle;
+      await start();
+      assert.equal(net.sent(DECODERS).length, 1);
+    });
+
+    test("no decoder watched: nothing is read for it", async (t) => {
+      const net = fakeResi(t);
+      const { waits } = clocked(t);
+      inWindow();
+      offAir();
+      await start({ ...WATCH, devices: WATCH.devices.slice(0, 2) });
+      assert.deepEqual([waits, net.sent(DECODERS).length], [[2 * MIN], 0]);
+    });
   });
 
   test("a decoder list that never reads again ends it after ten minutes", async (t) => {

@@ -39,7 +39,8 @@ derived from Planning Center — the earliest plan time minus a lead (**Lead tim
 before rehearsal**, default 120 minutes) through the last plus a tail (**Keep
 active after service ends**, default 60 minutes) — and connections back off
 toward a dormant ceiling outside them (**Idle retry interval**, default 30
-minutes). The Planning Center poll stretches from 4 seconds to 5 minutes.
+minutes). The Planning Center poll stretches from 4 seconds to 5 minutes, and Resi's decoder list
+is not [looked at for its history](../integrations/resi.md#history).
 
 Windows are recomputed on boot, hourly with the plan refresh, and when the schedule
 settings change. Two safeguards: nothing sleeps past the moment the next window

@@ -57,6 +57,7 @@ class ResiDevices {
   private reading: ResiPollResult | null = null;
   /** When a watched decoder was last read as playing, 0 once a list says none is. */
   private playingAt = 0;
+  private lookedAt = 0;
   private readonly readings = new Map<string, EncoderReadings>();
   private readonly problems = new ResiProblems();
   private readonly outages = new OutageLog();
@@ -104,7 +105,7 @@ class ResiDevices {
     const streams = await this.readStreams(client, [...encoderEvents, ...decoderEvents]);
     // Replaced, or Resi went out of reach or unread while these were out.
     if (this.reading !== poll || !poll.current()) return;
-    if (decoders?.[0]) this.playingAt = venueOf.some((v) => v?.state === "playing") ? now : 0;
+    if (decoders?.[0]) this.notePlaying(decoders[0], watch, now);
     this.problems.keepOnly(encoders.map((e) => e.entry.id));
 
     const liveCount = encoders.filter((e) => e.live).length;
@@ -151,6 +152,20 @@ class ResiDevices {
     resiHistory.record(devices, now);
   }
 
+  /** The decoder list alone, once a minute: whether a decoder has started playing while no encoder is live. */
+  async lookForPlaying({ client, watch, current }: ResiPollResult): Promise<void> {
+    const now = Date.now();
+    if (Math.abs(now - this.lookedAt) < OFF_AIR_READ_MS) return;
+    this.lookedAt = now;
+    const [rows] = await this.read("decoder list", [client.decoders()]);
+    if (rows && current()) this.notePlaying(rows, watch, now);
+  }
+
+  private notePlaying(rows: readonly unknown[], watch: ResiWatch, now: number): void {
+    const watched = entriesOf(watch, "decoder").map((d) => d.id);
+    this.playingAt = rows.map(readDecoder).some((d) => d?.state === "playing" && watched.includes(d.id)) ? now : 0;
+  }
+
   /** Resi is out of reach. The devices stay by name; what they last read is not shown as if it were now. */
   unreachable(): void {
     this.reading = null;
@@ -176,6 +191,7 @@ class ResiDevices {
   stop(): void {
     this.reading = null;
     this.playingAt = 0;
+    this.lookedAt = 0;
     resiHistory.setRecording(false);
     this.readings.clear();
     this.problems.clear();
