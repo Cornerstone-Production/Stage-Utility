@@ -12,14 +12,17 @@ import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } fro
  *  and the browser gives up on that at 15 s. */
 const WATCH_MS = 20_000;
 
-/** `el` and what is around it, nearest first. A dropdown menu's item goes with its menu,
- *  so the button that opened the menu, which Radix names in aria-labelledby, stands for
- *  it. Our own ContextMenu names none: a dialog that is already mounted opens after that
- *  menu has closed and given focus back, but one mounted as it opens finds no path. */
+/** What had focus before a menu that names no button opened, by the menu: ContextMenu keeps
+ *  it here. In this file and not that one, which the public pages do not load. */
+export const menuOpeners = new WeakMap<Element, HTMLElement>();
+
+/** `el` and what is around it, nearest first. A menu's item goes with its menu, so what
+ *  opened the menu stands for it: the button Radix names in aria-labelledby, or, for our
+ *  own ContextMenu, what had focus before it. */
 function pathFrom(el: Element | null): HTMLElement[] {
   let from = el;
   for (let menu = from?.closest('[role="menu"]'); menu; menu = from?.closest('[role="menu"]')) {
-    from = document.getElementById(menu.getAttribute("aria-labelledby") ?? "");
+    from = menuOpeners.get(menu) ?? document.getElementById(menu.getAttribute("aria-labelledby") ?? "");
   }
   const path: HTMLElement[] = [];
   for (let at = from; at && at !== document.body; at = at.parentElement) if (at instanceof HTMLElement) path.push(at);

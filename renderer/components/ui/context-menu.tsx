@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as Rea
 import { CheckIcon } from "lucide-react";
 
 import { cn } from "../../lib/cn";
+import { menuOpeners } from "./return-focus";
 
 export interface ContextMenuItem {
   /** A separator; every other field is ignored. */
@@ -345,6 +346,7 @@ export function ContextMenu({
     if (!hasItems) return;
     const before = document.activeElement as HTMLElement | null;
     const menu = ref.current?.querySelector<HTMLElement>('[role="menu"]');
+    if (menu && before) menuOpeners.set(menu, before); // for a dialog an item opens
     if (menu) rowsOf(menu)[0]?.focus();
     return () => {
       // Only when focus has nowhere better to be: an item that opened a field
