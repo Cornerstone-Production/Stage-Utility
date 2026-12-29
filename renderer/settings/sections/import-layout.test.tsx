@@ -165,6 +165,50 @@ describe("the service type picker", () => {
     m.unmount();
   });
 
+  describe("when the service types may not have been read", () => {
+    const text = () => document.body.textContent ?? "";
+    type Read = NonNullable<ComponentProps<typeof ImportLayout>["serviceTypesRead"]>;
+    const read = (over: Partial<Read>): Read => ({
+      loading: false, error: null, hasRows: true, onRetry: (): void => {}, ...over,
+    });
+
+    test("before the answer: neither none nor failed", async () => {
+      const m = mount(planFile(), { serviceTypes: [], serviceTypesRead: read({ loading: true, hasRows: false }) } as Partial<typeof PAGE>);
+      await m.take();
+      assert.doesNotMatch(text(), /No types here|Couldn.t load|No type here has that id/);
+      m.unmount();
+    });
+
+    test("an empty answer says none", async () => {
+      const m = mount(planFile(), { serviceTypes: [], serviceTypesRead: read({}) } as Partial<typeof PAGE>);
+      await m.take();
+      assert.match(text(), /No types here/);
+      m.unmount();
+    });
+
+    test("a failed read says so with the reason, and Retry asks again; once the types come the picker is on the file's type", async () => {
+      let asked = 0;
+      const failed = read({ error: new Error("types unreachable"), hasRows: false, onRetry: () => { asked++; } });
+      const m = mount(planFile(), { serviceTypes: [], serviceTypesRead: failed } as Partial<typeof PAGE>);
+      await m.take();
+      assert.match(text(), /Couldn.t load the service types\./);
+      assert.match(text(), /types unreachable/);
+      assert.doesNotMatch(text(), /No types here|No type here has that id/, "a failed read was called none");
+      await act(async () => { screen.getByRole("button", { name: "Retry" }).click(); });
+      assert.equal(asked, 1);
+      // The answer arrives after the review opened: the default is worked out again.
+      m.rerender(
+        React.createElement(
+          RouterContextProvider as unknown as React.FunctionComponent<Record<string, unknown>>,
+          { router: testRouter },
+          <ImportLayout serviceTypes={TYPES} serviceTypesRead={read({})} currentServiceTypeId="st-other" {...PAGE} />,
+        ),
+      );
+      assert.equal(chosenTypeId(), "st-here");
+      m.unmount();
+    });
+  });
+
   test("is not offered at all for a plain view export", async () => {
     const file = planFile() as Record<string, unknown>;
     delete file.plan;

@@ -49,7 +49,7 @@ export function listLoadState(o: { loading: boolean; error: unknown; hasRows: bo
  *  error it last had, so a caller whose query can be disabled hands this nothing while
  *  it is, and says what it says for "not set up". */
 export function queryReadState(q: Pick<UseQueryResult<unknown>, "isFetching" | "error" | "data" | "refetch">) {
-  return { loading: q.isFetching, error: q.error, hasRows: q.data !== undefined, onRetry: () => void q.refetch() };
+  return { loading: q.isFetching, error: q.error, hasRows: q.data !== undefined, onRetry: (): void => void q.refetch() };
 }
 
 /** What a list's read is doing, for a component that is handed the list. */

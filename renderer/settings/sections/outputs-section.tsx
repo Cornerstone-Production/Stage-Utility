@@ -819,6 +819,7 @@ export function OutputsSection({
   onRemoveScreen,
   onDeleteView,
   serviceTypes = [],
+  serviceTypesRead,
   banner,
 }: Pick<SectionProps, "stageState" | "handlers"> & {
   /** Something to say above the cards, under the hint: the Screens page's banner
@@ -841,6 +842,7 @@ export function OutputsSection({
   /** For a plan import's service type picker. Defaulted so the one other
    *  caller — none today — is not forced to thread it. */
   serviceTypes?: SectionProps["serviceTypes"];
+  serviceTypesRead?: SectionProps["serviceTypesRead"];
   /** Open the layout editor for a view. Absent when there is nowhere to open. */
   onEditLayout?: (viewId: string) => void;
 }) {
@@ -1052,6 +1054,7 @@ export function OutputsSection({
             where you would look for one. */}
         <ImportLayout
           serviceTypes={serviceTypes}
+          serviceTypesRead={serviceTypesRead}
           currentServiceTypeId={stageState.serviceTypeId ?? null}
           outputs={outputs}
           views={views}
