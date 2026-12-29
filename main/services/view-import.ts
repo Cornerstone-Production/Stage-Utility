@@ -673,30 +673,33 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     } catch (err) {
       const msg = errorMessage(err);
       skipped.push(`${what} — could not be saved: ${replyText(msg)}`);
-      console.error(`[view-import] ${scrubCause(`${what} could not be saved: ${msg}`)}`);
+      console.error(`[view-import] ${scrubCause(`could not save (${msg}): ${what}`)}`);
       return null;
     }
   };
 
   const used = new Set(feedPlan.filter((p) => p.outcome === "same" || p.outcome === "here").map((p) => p.to));
   let feeds: ImportReport["feeds"] = { added: [], used: [], needPassword: [], newPushPasswords: [] };
+  const feedsLeftOut: string[] = [];
   const feedNames = new Map((bundle.feeds ?? []).map((f) => [f.id, cutText(f.name, 80)]));
   if (feedPlan.some((p) => p.outcome === "add")) {
     const names = feedPlan.flatMap((p) => (p.outcome === "add" ? [`"${p.as ?? feedNames.get(p.from)}"`] : []));
     const landed = await afterViews(`${names.length === 1 ? "the video feed" : "the video feeds"} ${names.join(", ")}`, () => addFeeds(bundle, feedPlan));
     if (landed) {
       feeds = landed.feeds;
-      skipped.push(...landed.skipped);
+      feedsLeftOut.push(...landed.skipped);
     }
   }
   feeds.used = feedsHere.filter((f) => used.has(f.id)).map(({ id, name }) => ({ id, name }));
   if (opts.feeds) {
-    for (const p of feedPlan) if (p.problem) skipped.push(`video feed "${feedNames.get(p.from)}" — left out: ${p.problem}`);
+    for (const p of feedPlan) if (p.problem) feedsLeftOut.push(`video feed "${feedNames.get(p.from)}" — left out: ${p.problem}`);
   }
+  for (const line of feedsLeftOut) console.warn(`[view-import] ${scrubCause(line)}`);
+  skipped.push(...feedsLeftOut);
 
   const screens = incomingScreens.length > 0
     ? await afterViews(
-      `${incomingScreens.length === 1 ? "the screen" : "the screens"} ${incomingScreens.map((s) => `"${s.name}"`).join(", ")}`,
+      `${incomingScreens.length === 1 ? "the screen" : "the screens"} ${incomingScreens.map((s) => `"${cutText(s.name, 80)}"`).join(", ")}`,
       () => landScreens(incomingScreens, outputIdMap, viewIdMap),
     )
     : null;

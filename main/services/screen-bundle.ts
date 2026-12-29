@@ -6,7 +6,8 @@
 import { isRotation, isVideoMode } from "../types/output-format.js";
 import { isStorableTextSize } from "../types/text-size.js";
 import { isVideoQuality } from "../types/video.js";
-import { cutText, isRecord, isStringList } from "../types/is-record.js";
+import { cutText, isNameList, isRecord, isStringList } from "../types/is-record.js";
+import { GROUP_NAME_MAX, GROUPS_MAX } from "../types/messages.js";
 import type { BundleInclude, BundleScreen, ViewBundle } from "../types/view-bundle.js";
 import type { Output } from "../types/views.js";
 import { SLUG_PATTERN } from "./reserved-slugs.js";
@@ -63,6 +64,11 @@ export function bundleScreenProblem(raw: unknown, i: number, viewIds: ReadonlySe
   const what = `screen "${cutText(raw.name, 80)}"`;
   const problem = screenOptionProblem(raw, what);
   if (problem) return problem;
+  // An export's names fit: a group's own save holds it to the same bounds. Only here, as a
+  // restore keeps ids it is given.
+  if (raw.groups !== undefined && !isNameList(raw.groups, GROUPS_MAX, GROUP_NAME_MAX)) {
+    return `${what} may name at most ${GROUPS_MAX} message groups, each one line of at most ${GROUP_NAME_MAX} characters`;
+  }
   if (raw.viewId === undefined || (raw.viewId !== null && !viewIds.has(raw.viewId as string))) {
     return `${what} shows a view that is not in the file`;
   }
@@ -94,8 +100,7 @@ export function pruneBundle(bundle: ViewBundle, include: BundleInclude): ViewBun
 
   const cues = new Set(adoptLegacyViewFields(views).map((v) => v.serviceCueLayoutId));
   const images = new Set(refs.imageFiles);
-  // A file from before boards keys its slot rows by the view or widget that shows them.
-  const boards = new Set([...refs.boardIds, ...kept, ...refs.objectIds]);
+  const boards = new Set(refs.boardIds);
   const side = bundle.sideData;
   return {
     ...bundle,

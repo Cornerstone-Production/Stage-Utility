@@ -1351,7 +1351,7 @@ describe("a bundle a restore could not take back whole", () => {
     }
     assert.equal((await viewsStore.load()).length, 1, "the retry stored the views a second time");
     assert.match(report.skipped.join("\n"), /the notes in "Odd" — could not be saved: disk full/);
-    assert.deepEqual(said.text("error").filter((l) => l.startsWith("[view-import]")), ["[view-import] the notes in \"Odd\" could not be saved: disk full"]);
+    assert.deepEqual(said.text("error").filter((l) => l.startsWith("[view-import]")), ["[view-import] could not save (disk full): the notes in \"Odd\""]);
   });
 
   test("a refused file imports once when it is fixed and sent again", async () => {
@@ -1479,7 +1479,30 @@ describe("a file's screens", () => {
     assert.deepEqual(report.screens, []);
     assert.equal(report.rebind.length, 1);
     assert.deepEqual([(await viewsStore.load()).length, (await stored()).length, stageController.getOutputs().length], [1, 0, 0]);
-    assert.deepEqual(said.text("error"), ['[view-import] the screens "Lobby", "Hall" could not be saved: disk full']);
+    assert.deepEqual(said.text("error"), ['[view-import] could not save (disk full): the screens "Lobby", "Hall"']);
+  });
+
+  test("a failed save of more screens than a log line holds still logs why", async (t) => {
+    const said = recordConsole(t);
+    t.mock.method(settingsStore, "patch").mock.mockImplementationOnce(async () => {
+      throw new Error("disk full");
+    });
+    await applyViewBundle(screensFile(Array.from({ length: 400 }, (_, i) => ({ id: `s${i}`, name: `Screen number ${i}`, viewId: null })), []));
+    assert.match(said.text("error").join("\n"), /^\[view-import\] could not save \(disk full\): the screens "Screen number 0"/);
+  });
+
+  test("two screens of one name in the file land under two", async () => {
+    const report = await applyViewBundle(screensFile([{ id: "x", name: "Lobby", viewId: null }, { id: "y", name: "Lobby", viewId: null }], []));
+    assert.deepEqual(report.screens.map((s) => [s.name, s.renamedFrom]), [["Lobby", undefined], ["Lobby (imported)", "Lobby"]]);
+  });
+
+  test("a file of screens that lists no roots reports what every view in it needs, not only the first's", async () => {
+    const report = await applyViewBundle(screensFile(
+      [{ id: "x", name: "One", viewId: "a" }, { id: "y", name: "Two", viewId: "b" }],
+      [layoutView("a"), layoutView("b", [watch("w", "display-77")])],
+      { roots: undefined },
+    ));
+    assert.deepEqual(report.rebind.map((r) => r.value), ["display-77"]);
   });
 
   const ok = { id: "x", name: "Lobby", viewId: "a" };
@@ -1498,6 +1521,8 @@ describe("a file's screens", () => {
     ["a video quality of the wrong type", { screens: [{ ...ok, videoQuality: 720 }] }, /video quality is not one/],
     ["a lock that is text", { screens: [{ ...ok, locked: "yes" }] }, /locked must be true or false/],
     ["groups that are not text", { screens: [{ ...ok, groups: [1] }] }, /message groups must be a list of text/],
+    ["a group name longer than a group may have", { screens: [{ ...ok, groups: ["g".repeat(41)] }] }, /at most 20 message groups, each one line of at most 40 characters/],
+    ["more groups than a server keeps", { screens: [{ ...ok, groups: Array.from({ length: 21 }, (_, i) => `G${i}`) }] }, /at most 20 message groups/],
     ["a friendly link with a slash", { screens: [{ ...ok, slug: "a/b" }] }, /friendly link must be/],
     ["10,000 screens", { screens: Array.from({ length: 10_000 }, (_, i) => ({ ...ok, id: `x${i}` })) }, /holds 10000 screens; one import takes at most 500/],
   ];
@@ -1589,7 +1614,8 @@ describe("a file's video feeds", () => {
     assert.deepEqual(report.feeds, NOTHING);
   });
 
-  test("a feed with a login in an address, or of a kind this build lacks, is left out by name and the views land", async () => {
+  test("a feed with a login in an address, or of a kind this build lacks, is left out by name, logged, and the views land", async (t) => {
+    const said = recordConsole(t);
     const report = await applyViewBundle(
       wall(["login", "small", "later", "keys"], [
         cam("login", "Login", 1, { source: { kind: "pull", url: "rtsp://viewer:sesame-1@192.0.2.1/s", username: "" } }),
@@ -1602,7 +1628,26 @@ describe("a file's video feeds", () => {
     assert.deepEqual(report.feeds.added.map((f) => f.id), ["keys"]);
     assert.deepEqual(report.rebind.map((r) => r.value), ["login", "small", "later"]);
     assert.deepEqual(report.skipped.map((s) => s.split(":")[0]), ['video feed "Login" — left out', 'video feed "Small" — left out', 'video feed "Later" — left out']);
-    assert.ok(!JSON.stringify(report).includes("sesame-1"), "the report repeats the login");
+    assert.deepEqual(said.text("warn"), report.skipped.map((s) => `[view-import] ${s}`));
+    assert.ok(!JSON.stringify([report, said.text()]).includes("sesame-1"), "the report or the log repeats the login");
+  });
+
+  test("with the switch off, a feed this server could not add is not reported: nobody asked for it", async () => {
+    const report = await applyViewBundle(wall(["later"], [cam("later", "Later", 3, { source: { kind: "ndi", name: "X" } })]), { feeds: false });
+    assert.deepEqual([report.skipped, report.rebind.map((r) => r.value)], [[], ["later"]]);
+  });
+
+  test("feeds the server refuses once the views are in are named with why, and none is counted as added", async (t) => {
+    const said = recordConsole(t);
+    const real = stageController.addViews.bind(stageController);
+    t.mock.method(stageController, "addViews").mock.mockImplementationOnce(async (views) => {
+      await real(views);
+      await seedFeeds(Array.from({ length: 200 }, (_, i) => cam(`c${i}`, `C${i}`, 9)));
+    });
+    const report = await applyViewBundle(wall(["keys"], [cam("keys", "Keys", 3)]), { feeds: true });
+    assert.match(report.skipped.join("\n"), /^the video feed "Keys" — could not be saved: .*200/);
+    assert.deepEqual(report.feeds.added, []);
+    assert.equal(said.matching("[view-import] could not save (").length, 1);
   });
 
   test("a save of the feeds that fails leaves the views, names the feeds and lists their widgets", async (t) => {
@@ -1614,7 +1659,7 @@ describe("a file's video feeds", () => {
     assert.deepEqual(report.skipped, ['the video feed "Keys" — could not be saved: disk full']);
     assert.deepEqual([report.feeds, report.rebind.map((r) => r.value)], [NOTHING, ["keys"]]);
     assert.equal((await viewsStore.load()).length, 1);
-    assert.equal(said.matching('[view-import] the video feed "Keys" could not be saved: disk full').length, 1);
+    assert.equal(said.matching('[view-import] could not save (disk full): the video feed "Keys"').length, 1);
   });
 
   test("a feed made here under a new feed's id while the import ran is never replaced", async (t) => {
