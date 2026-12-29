@@ -13,8 +13,8 @@
 // fails is shown (`dropError`) and the draft opens again next time.
 //
 // A draft another desk's save or discard took off the server is said to be lost, even once that
-// desk keeps one of its own. It is not stored again by itself or on leaving, and turned clean it
-// deletes nothing: only the next change stores one.
+// desk keeps one of its own. It is not stored again on leaving, and turned clean it deletes
+// nothing: the next change, or the plot's version moving under it, stores one.
 //
 // What the editor shows follows from what is held here: nothing to keep, being kept, kept
 // at a time, or not kept (and why). Only kept is safe to leave; see `unstored`.
@@ -115,7 +115,8 @@ export function useDraftKeeper({
   /** The kept draft that went from the server while it was open here. */
   const [went, setWent] = useState<PlotDraft | null>(null);
   useResyncOn([held], () => {
-    if (!held) setWent(kept);
+    // The render that picks another plot still holds the last one's draft, which has not gone.
+    if (!held && kept?.plotId === plotId) setWent(kept);
   });
   const lost = kept !== null && kept === went;
   const latest = useLatestRef({ plotId, items, dirty, baseVersion, lost, kept, onKept, onDropped, onWriting });

@@ -2113,6 +2113,40 @@ describe("the kept draft", () => {
     assert.deepEqual(DRAFTS, []);
   });
 
+  test("a kept draft is still called kept after looking at another plot and coming back, and Discard deletes it", async () => {
+    await mount();
+    await addFromPalette("box");
+    await until(isKept, "the draft to be kept");
+    for (const tab of [1, 0, 1, 0]) {
+      await click(tabs()[tab]);
+      await settle();
+      assert.equal(screen.queryByRole("alertdialog"), null, "leaving asked about a draft the server has");
+      assert.doesNotMatch(document.body.textContent!, LOST);
+    }
+    await click(screen.getByRole("button", { name: "Discard draft" }));
+    await settle();
+    assert.deepEqual(DRAFTS, [], "the discarded draft stayed on the server");
+  });
+
+  test("this page's own Save, its draft gone before the answer, never says the draft went elsewhere", async () => {
+    await mount();
+    await addFromPalette("box");
+    await until(isKept, "the draft to be kept");
+    let release!: () => void;
+    ITEMS_HOLD = new Promise((r) => (release = r));
+    await click(screen.getByRole("button", { name: "Save" }));
+    // The server saves a linked point under its patch name of now, so the saved items need not be the page's own.
+    DOC.plots[0] = { ...DOC.plots[0], items: DOC.plots[0].items.map((it) => ({ ...it, label: "As saved" })) };
+    await act(async () => broadcast());
+    await act(async () => announceDrafts());
+    assert.deepEqual(DRAFTS, []);
+    assert.doesNotMatch(document.body.textContent!, LOST);
+    ITEMS_HOLD = null;
+    await act(async () => release());
+    await settle();
+    assert.equal(banner(), null);
+  });
+
   test("the next change after a draft went is kept, and the banner says so", async () => {
     await mount();
     await addFromPalette("box");
