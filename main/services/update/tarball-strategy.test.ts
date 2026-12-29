@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { describe, it, type TestContext } from "node:test";
 
 import { scratchDir } from "../fixtures/scratch-dir.js";
+import { writeShim } from "../fixtures/write-shim.js";
 import { isThisRunsResult } from "./run-monitor.js";
 import { installerUrl, TarballStrategy } from "./tarball-strategy.js";
 
@@ -107,11 +108,7 @@ describe("TarballStrategy — a download that fails says why, at once", () => {
     fs.mkdirSync(bin);
     // The stub records every call: if it is never called, the real curl could
     // have fetched and run the real installer on this machine.
-    fs.writeFileSync(
-      path.join(bin, "curl"),
-      `#!/bin/bash\necho called >> "${dir}/curl-calls"\nout=""\nwhile [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done\n${curlBody}\n`,
-      { mode: 0o755 },
-    );
+    writeShim(bin, "curl", `#!/bin/bash\necho called >> "${dir}/curl-calls"\nout=""\nwhile [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done\n${curlBody}\n`);
     const files = {
       result: path.join(dir, "result.json"),
       live: path.join(dir, "live.log"),

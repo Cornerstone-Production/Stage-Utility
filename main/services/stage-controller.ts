@@ -2827,7 +2827,11 @@ export class StageController {
       }
       return this.planTurnSuperseded(turn, "scan", what);
     };
-    console.log("[stage-controller] selectGlobalNextPlan — scanning allowed service types");
+    // While Planning Center cannot be read a scan runs every minute, and says nothing new.
+    const scans = (line: string): void => {
+      if (this.firstRefreshFailedAt === null && !this.reads.outages.failing("scan")) console.log(`[stage-controller] selectGlobalNextPlan — ${scrub(line, Infinity)}`);
+    };
+    scans("scanning allowed service types");
 
     const allTypes = await pcoServicesApi.listServiceTypes(acct);
     const allowed = this.state.allowedServiceTypeIds;
@@ -2836,9 +2840,7 @@ export class StageController {
         ? allTypes
         : allTypes.filter((t) => allowed.includes(t.id));
 
-    console.log(
-      `[stage-controller] selectGlobalNextPlan — ${scrub(candidates.length)} candidate types: ${scrub(candidates.map((c) => c.id).join(", "))}`,
-    );
+    scans(`${candidates.length} candidate types: ${candidates.map((c) => c.id).join(", ")}`);
 
     // For each candidate, fetch its nearest upcoming plan.
     let best: Candidate | null = null;
@@ -2892,16 +2894,14 @@ export class StageController {
       } catch (err) {
         failed++;
         failures.set(type.id, errorMessage(err));
-        // The type id stays OUT of the format string. It comes from PCO, and a
-        // `%s` in the first argument would eat the error standing beside it —
-        // the operator told that fetching failed and not told why.
-        console.error(
-          "[stage-controller] selectGlobalNextPlan — error fetching plans for type:",
-          scrub(type.id),
-          scrubError(err),
-        );
       }
     }
+    if (failed > 0) {
+      const why = [...new Set(failures.values())].join("; ");
+      this.reads.outages.fail("scan", why, Date.now(), (note) =>
+        console.error(`[plans] could not read the upcoming plans of ${scrub(failed)} of ${scrub(candidates.length)} service types (${scrub([...failures.keys()].join(", "))}): ${scrubCause(why)}${scrub(note)}`),
+      );
+    } else this.reads.outages.ok("scan", Date.now(), (note) => console.log(`[plans] auto mode reads every service type's plans again${scrub(note)}`));
 
     // No plan found while any type failed to read is a failed read, not an
     // empty week: the type that failed may be the one whose plan the screens
@@ -4226,16 +4226,24 @@ export class StageController {
       this.noteAutoUpdateWindow();
       if (gaps > 0) {
         serviceWindow.markUnknown();
-        console.warn(`[stage-controller] reconnect windows recomputed with ${scrub(gaps)} plan read(s) failing, so the schedule counts as unknown until the next refresh; ${scrub(kept)} window(s) kept from the last good read`);
+        this.windowsUnread(`recomputed with ${gaps} plan read(s) failing; ${kept} window(s) kept from the last good read`);
       } else {
+        this.reads.outages.ok("windows", Date.now(), (note) => console.log(`[stage-controller] reconnect windows can be read again${scrub(note)}`));
         this.noteIfKnown();
         console.log(`[stage-controller] reconnect windows recomputed: ${scrub(windows.length)}`);
       }
       this.keepRoster();
     } catch (err) {
       serviceWindow.markUnknown();
-      console.warn("[stage-controller] refreshServiceWindows failed:", scrubError(err));
+      this.windowsUnread(`not read: ${scrubCause(errorMessage(err))}`);
     }
+  }
+
+  /** Said once per outage: a start that failed computes them every minute. */
+  private windowsUnread(what: string): void {
+    this.reads.outages.fail("windows", "unread", Date.now(), (note) =>
+      console.warn(`[stage-controller] reconnect windows ${scrub(what)}, so the schedule counts as unknown until they can be read${scrub(note)}`),
+    );
   }
 
   /** The next scheduled auto-update time in the coming week that falls inside a
@@ -6554,7 +6562,7 @@ export class StageController {
   }
 
   private async pullPlan(full: boolean): Promise<StageState> {
-    console.log(`[stage-controller] refresh (${scrub(full ? "full" : "targeted")})`);
+    if (this.firstRefreshFailedAt === null) console.log(`[stage-controller] refresh (${scrub(full ? "full" : "targeted")})`);
     // Manual "Refresh now" (full) drops the whole cache for a clean re-pull. The
     // unattended periodic tick only invalidates the active plan, so static
     // metadata (service types, note categories, team positions, other plans'
@@ -7457,6 +7465,7 @@ export class StageController {
       this.teamMembers = read.fetched;
       this.teamMembersKey = key;
       this.rosterIsSaved = false;
+      this.reads.outages.ok("roster", Date.now());
       console.log(`[stage-controller] fetched ${scrub(this.teamMembers.length)} team members`);
       return;
     }
@@ -7470,14 +7479,12 @@ export class StageController {
     // not kept for a plan that is not there: see the end.
     const gone = err instanceof PcoNotFoundError;
     if (this.teamMembersKey === key && this.teamMembers.length > 0 && !(gone && this.rosterIsSaved)) {
-      console.error(
-        "[stage-controller] fetchTeamMembers failed — keeping known member(s):",
-        scrub(this.teamMembers.length),
-        scrubError(err),
+      this.reads.outages.fail("roster", `kept ${key} ${errorMessage(err)}`, Date.now(), (note) =>
+        console.error("[stage-controller] fetchTeamMembers failed — keeping known member(s):", scrub(this.teamMembers.length), scrubError(err), scrub(note)),
       );
       return;
     }
-    console.error("[stage-controller] fetchTeamMembers error:", scrubError(err));
+    this.reads.outages.fail("roster", `${key} ${errorMessage(err)}`, Date.now(), (note) => console.error("[stage-controller] fetchTeamMembers error:", scrubError(err), scrub(note)));
     this.teamMembers = [];
     // A plan that is not there is an answer: nobody is on it, and asking again changes nothing.
     this.teamMembersKey = gone ? key : null;

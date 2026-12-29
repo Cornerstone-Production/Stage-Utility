@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
+import { writeShim } from "../main/services/fixtures/write-shim.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const CHANGED_FILES_ACTION = path.join(HERE, "..", ".github", "actions", "changed-files", "action.yml");
@@ -106,7 +107,7 @@ export function listChanged(c: Event): Listed {
     fixture,
     JSON.stringify(Array.isArray(c.files) ? c.files.map((f) => (typeof f === "string" ? { filename: f } : f)) : []),
   );
-  fs.writeFileSync(path.join(tmp, "gh"), GH, { mode: 0o755 });
+  writeShim(tmp, "gh", GH);
   fs.writeFileSync(out, "");
   fs.writeFileSync(calls, "");
   // Actions runs a composite step with `shell: bash` as `bash --noprofile --norc -eo pipefail {0}`.

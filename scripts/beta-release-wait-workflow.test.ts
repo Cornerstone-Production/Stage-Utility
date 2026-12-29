@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
+import { writeShim } from "../main/services/fixtures/write-shim.js";
 
 const WORKFLOWS = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".github", "workflows");
 
@@ -45,9 +46,9 @@ const signalStep = signal?.steps?.find((st) => st.run !== undefined);
 
 const bin = scratchDir();
 const calls = path.join(bin, "calls");
-fs.writeFileSync(path.join(bin, "date"), `#!/bin/sh\necho "$FAKE_NOW"\n`, { mode: 0o755 });
-fs.writeFileSync(path.join(bin, "sleep"), `#!/bin/sh\necho "sleep $*" >> "${calls}"\n`, { mode: 0o755 });
-fs.writeFileSync(path.join(bin, "gh"), `#!/bin/sh\necho "gh $*" >> "${calls}"\nexit "\${GH_EXIT:-0}"\n`, { mode: 0o755 });
+writeShim(bin, "date", `echo "$FAKE_NOW"`);
+writeShim(bin, "sleep", `echo "sleep $*" >> "${calls}"`);
+writeShim(bin, "gh", `echo "gh $*" >> "${calls}"\nexit "\${GH_EXIT:-0}"`);
 
 /** Run the step at the given UTC time on 5 Dec 2026; what it slept, dispatched and logged. */
 function at(h: number, m: number, s: number, ghExit = 0) {

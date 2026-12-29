@@ -5,11 +5,12 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
+import { writeShim } from "../main/services/fixtures/write-shim.ts";
 import COMMIT_TYPE_FILE from "../main/services/commit-types.json" with { type: "json" };
 import { findBetaOnlyCandidates } from "./check-beta-only.ts";
 
@@ -206,8 +207,7 @@ describe("git reads", () => {
     const counter = join(shim, "calls");
     writeFileSync(counter, "");
     const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
-    writeFileSync(join(shim, "git"), `#!/bin/sh\necho x >> "${counter}"\nexec "${real}" "$@"\n`);
-    chmodSync(join(shim, "git"), 0o755);
+    writeShim(shim, "git", `echo x >> "${counter}"\nexec "${real}" "$@"`);
     const out = execFileSync("node", [join(process.cwd(), "scripts/check-beta-only.ts"), "v1.0.0"], {
       cwd: dir,
       encoding: "utf8",

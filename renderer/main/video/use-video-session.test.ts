@@ -17,7 +17,7 @@ import { LISTEN_START_TIMEOUT_MS } from "@main/types/video";
 import { recordConsole } from "../../../main/services/fixtures/console-record.js";
 import { fakeNetwork, reply } from "../../../main/services/fixtures/fake-network.js";
 import { installRenderDom, unmountAndTeardown } from "../../test-dom.js";
-import { FAKE_SDP, FakePeerConnection, installFakePeerConnection, NodeEvent } from "../../test-fixtures/fake-peer-connection.js";
+import { FAKE_SDP, FakePeerConnection, installFakePeerConnection, NodeEvent, NodeEventTarget } from "../../test-fixtures/fake-peer-connection.js";
 import { FakeHls, installFakeHls } from "../../test-fixtures/fake-hls.js";
 
 // Every retry writes a console.debug line (the browser console's Verbose level); dozens of
@@ -64,7 +64,7 @@ function flush(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-class FakeVideo extends EventTarget {
+class FakeVideo extends NodeEventTarget {
   private frameCb: (() => void) | undefined;
   requestVideoFrameCallback(cb: () => void): number {
     this.frameCb = cb;

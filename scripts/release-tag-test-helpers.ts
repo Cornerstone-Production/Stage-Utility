@@ -26,11 +26,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import type { TestSigningKey } from "../main/services/fixtures/test-signing-key.ts";
+import { writeShim } from "../main/services/fixtures/write-shim.ts";
 import { lineFor } from "./web-build-test-helpers.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -106,7 +107,7 @@ export class StepJail {
    * @param recordPlumbing record the plumbing's calls too
    */
   constructor({ real = [], linked = [], stubs = {}, recordPlumbing = false }: { real?: string[]; linked?: string[]; stubs?: Record<string, string>; recordPlumbing?: boolean } = {}) {
-    this.dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-step-jail-"));
+    this.dir = scratchDir();
     this.bin = path.join(this.dir, "bin");
     this.log = path.join(this.dir, "calls");
     fs.mkdirSync(this.bin);
@@ -137,7 +138,7 @@ export class StepJail {
     // pipeline run at once, and a line written in pieces would interleave with theirs. No
     // argument these tests pass holds a newline.
     const record = `call=${JSON.stringify(name)}; for a in "$@"; do call+=$'\\037'"$a"; done; printf '%s\\n' "$call" >> ${JSON.stringify(this.log)}`;
-    fs.writeFileSync(file, `#!${BASH}\n${record}\n${body}\n`, { mode: 0o755 });
+    writeShim(path.dirname(file), path.basename(file), `#!${BASH}\n${record}\n${body}\n`);
   }
 
   /** Where a step's RUNNER_TEMP is, by default. */
@@ -184,6 +185,7 @@ export class StepJail {
     return fs.readFileSync(this.log, "utf8").split("\n").filter(Boolean).map((l) => l.split("\x1f"));
   }
 
+  /** Remove the jail now, rather than when the process exits. */
   dispose(): void {
     fs.rmSync(this.dir, { recursive: true, force: true });
   }

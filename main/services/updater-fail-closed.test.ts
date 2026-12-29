@@ -25,6 +25,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { recordConsole } from "./fixtures/console-record.js";
 import { until } from "./fixtures/within.js";
 import { killIfStillOurs, ownProcess, pidOrThrow } from "./fixtures/own-process.js";
+import { writeShim } from "./fixtures/write-shim.js";
 
 const TMP = tempDataDir("stage-fail-closed-", { home: true });
 const ROOT = path.join(TMP, "app");
@@ -450,13 +451,14 @@ const STUB = path.join(STUBS, "update-stub.sh");
 const REFUSING = path.join(STUBS, "refusing");
 fs.mkdirSync(REFUSING, { recursive: true });
 for (const tool of ["brew", "curl", "git", "launchctl", "systemctl", "bash"]) {
-  fs.writeFileSync(path.join(REFUSING, tool), `#!/bin/sh\necho "refusing fake ${tool}: a test stub reached it" >&2\nexit 97\n`, { mode: 0o755 });
+  writeShim(REFUSING, tool, `echo "refusing fake ${tool}: a test stub reached it" >&2\nexit 97`);
 }
 // What install.sh and the Homebrew plan write: {ok, finishedAt, log}, and a deferred
 // restart's marker. The failure's log carries a URL with a (fake) credential: the panel
 // shows the reason through the credential scrub.
-fs.writeFileSync(
-  STUB,
+writeShim(
+  STUBS,
+  "update-stub.sh",
   [
     "#!/bin/sh",
     'now=$(date -u +%Y-%m-%dT%H:%M:%SZ)',
@@ -471,7 +473,6 @@ fs.writeFileSync(
     "exit 98",
     "",
   ].join("\n"),
-  { mode: 0o755 },
 );
 
 // The strategy's own plan, run where it fails before trying anything: the Homebrew plan
@@ -481,8 +482,9 @@ fs.writeFileSync(
 const PLAN_BIN = path.join(STUBS, "plan-bin");
 const STUB_BREW = path.join(PLAN_BIN, "brew");
 fs.mkdirSync(PLAN_BIN, { recursive: true });
-fs.writeFileSync(
-  STUB_BREW,
+writeShim(
+  PLAN_BIN,
+  "brew",
   [
     "#!/bin/sh",
     'case "$1" in',
@@ -494,9 +496,8 @@ fs.writeFileSync(
     "exit 96",
     "",
   ].join("\n"),
-  { mode: 0o755 },
 );
-fs.writeFileSync(path.join(PLAN_BIN, "curl"), '#!/bin/sh\necho "curl: (6) Could not resolve host: example.com" >&2\nexit 6\n', { mode: 0o755 });
+writeShim(PLAN_BIN, "curl", 'echo "curl: (6) Could not resolve host: example.com" >&2\nexit 6');
 
 type PackagedKind = "homebrew" | "tarball";
 const REASON: Record<PackagedKind, { log: string; exit: string }> = {
