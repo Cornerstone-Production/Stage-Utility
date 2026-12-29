@@ -177,6 +177,7 @@ const NOT_YET_COVERED = [
   "messages.json: runtime: the server's own record, cleared or rebuilt by it, not the operator's",
   "patch.json: config, its save runs through the patch sheet's routes (PatchStore), not driven here",
   "presets.json: config, its save runs through the stage controller, not driven here",
+  "resi-history.json: runtime: a folder of CSV files, one a day, no list of entries",
   "rosstalk-settings.json: config, one flag and no list of entries",
   "service-timeline.json: runtime: a keyed store of per-service files; its old single file is split at boot",
   "servicecue-config.json: config, a list of service type ids, not entries; not driven here",

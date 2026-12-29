@@ -13,8 +13,10 @@ tempDataDir("stage-utility-resi-devices-");
 const broadcaster = await import("./broadcaster.js");
 const { resiService } = await import("./resi-service.js");
 const { resiDevices } = await import("./resi-devices.js");
+const { resiHistory } = await import("./resi-history-store.js");
 
 const inner = resiService as unknown as { connect(): Promise<void>; clearReconnect(): void };
+const scheduler = resiService as unknown as { scheduleIn(ms: number, run?: unknown): void };
 
 const V3 = "https://central.resi.io/api/v3";
 const CUSTOMER = `${V3}/customers/c1`;
@@ -84,6 +86,11 @@ function fakeResi(t: TestContext, more: Record<string, unknown> = {}): FakeNetwo
   );
 }
 
+/** No watched encoder is streaming. */
+function offAir(): void {
+  resi.status = () => ["slate", "basalt"].map((uuid) => ({ uuid, status: "stopped", operationalState: "stop", lastUpdate: iso(5_000) }));
+}
+
 let named = true;
 let account = 0;
 
@@ -113,9 +120,10 @@ const encoder = (dto: ResiDevicesDTO, id = "slate") => dto.devices!.find((d): d 
 const device = (dto: ResiDevicesDTO, id: string) => dto.devices!.find((d) => d.id === id)!;
 
 describe("what is asked for", () => {
-  test("nobody reading details: exactly the requests the live readout makes", async (t) => {
+  test("nobody reading details, off air: exactly the requests the live readout makes", async (t) => {
     const net = fakeResi(t);
     named = false;
+    offAir();
     await start();
     await again();
     const dto = await again();
@@ -127,6 +135,7 @@ describe("what is asked for", () => {
     const net = fakeResi(t);
     named = false;
     broadcaster.setSubscriberCheck(() => true);
+    offAir();
     await start();
     assert.equal(net.sent(TELEMETRY).length + net.sent(DECODERS).length + net.sent(MANIFEST).length, 0);
   });
@@ -167,10 +176,171 @@ describe("what is asked for", () => {
   });
 });
 
+describe("history, with nobody looking", () => {
+  let days = 0;
+  /** A clock the test moves, on a day of its own, and the wait each poll chose. */
+  function clocked(t: TestContext) {
+    named = false;
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-03-08T15:00:00.000Z") + ++days * 24 * 60 * MIN });
+    const waits: number[] = [];
+    const real = scheduler.scheduleIn.bind(resiService);
+    t.mock.method(scheduler, "scheduleIn", (ms: number, run?: unknown) => {
+      waits.push(ms);
+      real(ms, run);
+    });
+    return { waits, after: (ms: number) => (t.mock.timers.tick(ms), again()) };
+  }
+  const recorded = async (id: string) => (await resiHistory.read(60)).devices.find((d) => d.id === id)?.samples.length ?? 0;
+
+  test("while an encoder is live: a poll a minute, each one read and kept", async (t) => {
+    const net = fakeResi(t);
+    const { waits, after } = clocked(t);
+    await start();
+    await after(MIN);
+    assert.deepEqual(waits, [MIN, MIN]);
+    assert.equal(net.sent(DECODERS).length, 2);
+    assert.equal(await recorded("slate"), 2);
+    assert.equal(await recorded("juniper"), 2);
+  });
+
+  test("while a screen shows only the live readout: its polls stay at 15 seconds, the readings at a minute", async (t) => {
+    const net = fakeResi(t);
+    const { waits, after } = clocked(t);
+    broadcaster.setSubscriberCheck((channel) => channel === "resi:status");
+    await start();
+    assert.ok((await after(15_000)).devices, "the readings were let go between two samples");
+    for (let i = 0; i < 3; i++) await after(15_000);
+    assert.deepEqual([...new Set(waits)], [15_000]);
+    assert.equal(net.sent(DECODERS).length, 2);
+    assert.equal(await recorded("slate"), 2);
+  });
+
+  test("while a page shows the devices: read every 15 seconds, kept once a minute", async (t) => {
+    const net = fakeResi(t);
+    const { after } = clocked(t);
+    named = true;
+    await start();
+    for (let i = 0; i < 4; i++) await after(15_000);
+    assert.equal(net.sent(DECODERS).length, 5);
+    assert.equal(await recorded("slate"), 2);
+  });
+
+  test("a decoder still playing after the encoders stop is followed to its end, through a list that fails", async (t) => {
+    const net = fakeResi(t);
+    recordConsole(t);
+    const { waits, after } = clocked(t);
+    await start();
+    offAir();
+    const playing = resi.decoders;
+    resi.decoders = () => reply(500, {});
+    await after(MIN);
+    resi.decoders = playing;
+    await after(MIN);
+    assert.equal(await recorded("juniper"), 2);
+    resi.decoders = () => [];
+    await after(MIN);
+    net.requests.length = 0;
+    await after(MIN);
+    await after(2 * MIN);
+    assert.deepEqual(waits, [MIN, MIN, MIN, MIN, 2 * MIN, 2 * MIN]);
+    assert.equal(net.sent(DECODERS).length, 0);
+    assert.equal(resiDevices.getLatest().devices, null);
+  });
+
+  test("a page that closes part way through a minute costs the history nothing", async (t) => {
+    fakeResi(t);
+    const { waits, after } = clocked(t);
+    named = true;
+    await start();
+    await after(15_000);
+    named = false;
+    await after(15_000);
+    assert.deepEqual(waits, [15_000, 15_000, 30_000]);
+    await after(30_000);
+    assert.equal(await recorded("slate"), 2);
+  });
+
+  test("an encoder nobody watches being live starts nothing", async (t) => {
+    const net = fakeResi(t);
+    const { waits } = clocked(t);
+    const rows = resi.status() as { uuid: string }[];
+    resi.status = () => rows.filter((r) => r.uuid !== "slate");
+    await start();
+    assert.deepEqual(waits, [2 * MIN]);
+    assert.equal(net.sent(DECODERS).length, 0);
+  });
+
+  test("a decoder list that never reads again ends it after ten minutes", async (t) => {
+    fakeResi(t);
+    recordConsole(t);
+    const { waits, after } = clocked(t);
+    await start();
+    offAir();
+    resi.decoders = () => reply(403, {});
+    for (let i = 0; i < 10; i++) await after(MIN);
+    assert.deepEqual(waits.slice(-2), [MIN, 2 * MIN]);
+  });
+
+  test("a decoder playing on one account is nothing to the next", async (t) => {
+    const net = fakeResi(t);
+    clocked(t);
+    await start();
+    offAir();
+    t.mock.timers.tick(MIN);
+    net.requests.length = 0;
+    await start();
+    assert.equal(net.sent(DECODERS).length, 0);
+  });
+
+  test("an encoder that stops takes its problem with it", async (t) => {
+    fakeResi(t);
+    const { after } = clocked(t);
+    const said = recordConsole(t);
+    const watch: ResiWatch = { ...WATCH, devices: WATCH.devices.slice(0, 1) };
+    resi.inputs = () => ({ lastUpdate: iso(5_000), captureCardList: [{ formats: [{ available: false, description: "" }] }] });
+    const live = resi.status;
+    await start(watch);
+    offAir();
+    await after(MIN);
+    resi.status = live;
+    await after(MIN);
+    assert.deepEqual(said.text("log", "warn").filter((l) => l.includes("input signal")), [
+      "[resi] Slate Encoder: no input signal",
+      "[resi] Slate Encoder: no longer waiting for an input signal, the encoder stopped",
+      "[resi] Slate Encoder: no input signal",
+    ]);
+  });
+
+  test("a page opened between two readings does not wait for the next", async (t) => {
+    const net = fakeResi(t);
+    named = false;
+    await start();
+    named = true;
+    broadcaster.subscriptionsChanged();
+    await new Promise((r) => setTimeout(r, 5));
+    await settle();
+    assert.equal(net.sent(DECODERS).length, 2);
+  });
+
+  test("saving the settings does not end it, switching Resi off does", async (t) => {
+    fakeResi(t);
+    named = false;
+    await start();
+    const said = recordConsole(t);
+    const history = () => said.text("log").filter((l) => l.startsWith("[resi] history"));
+    resiService.configure(`user${account}@example.invalid`, "pw", { ...WATCH, devices: WATCH.devices.slice(0, 1) });
+    await settle();
+    assert.deepEqual(history(), []);
+    resiService.stop();
+    assert.deepEqual(history(), ["[resi] history: recording stopped"]);
+  });
+});
+
 describe("opening the page", () => {
   test("a poll waiting out its slow interval reads at once", async (t) => {
     const net = fakeResi(t);
     named = false;
+    offAir();
     await start();
     named = true;
     broadcaster.subscriptionsChanged();
@@ -187,6 +357,7 @@ describe("opening the page", () => {
     const { automationEngine } = await import("./automation-engine.js");
     const net = fakeResi(t);
     named = false;
+    offAir();
     await start();
     const rule = await automationEngine.addRule({ name: "Input lost", enabled: true, trigger: { id: "resi.input-lost", params: {} }, conditions: [], action: { id: "log.message", params: { message: "x" } }, cooldownSec: 0, oncePerService: false });
     await new Promise((r) => setTimeout(r, 5));
@@ -436,8 +607,9 @@ describe("the account's devices, for Settings", () => {
 
 test("when nothing reads details any more, the readings are let go", async (t) => {
   fakeResi(t);
-  await start();
+  await start({ encoderMode: "all", devices: [] });
   named = false;
+  offAir();
   assert.equal((await again()).devices, null);
 });
 

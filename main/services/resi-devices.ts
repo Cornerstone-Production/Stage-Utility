@@ -1,8 +1,8 @@
 // The readings of every watched encoder and decoder, published on "resi:devices".
 //
 // ResiService owns the poll and calls refresh() after each encoder status read, and
-// only while something reads them: a page, a layout object or a rule. That keeps one
-// timer, one back-off and one sign-in for the account. A read that fails here costs
+// only while something reads them: a page, a layout object, a rule, or once a minute
+// the history while something is live or playing. That keeps one timer, one back-off and one sign-in for the account. A read that fails here costs
 // its own readings and never the live state.
 
 import type { ResiDecoderDevice, ResiDevice, ResiDevicesDTO, ResiEncoderDevice, ResiStreamFormat, ResiWatch, ResiWatchEntry } from "../types/resi.js";
@@ -11,8 +11,9 @@ import { errorMessage } from "./errors.js";
 import { OutageLog } from "./repeat-log.js";
 import { currentEventFor, encoderIsLive, encoderIsSilent, isRunning, startedAtFrom, type ResiEncoder, type ResiEvent } from "./resi-broadcasts.js";
 import type { ResiClient } from "./resi-client.js";
+import { resiHistory } from "./resi-history-store.js";
 import { manifestUrl, parseManifest } from "./resi-manifest.js";
-import { ResiProblems } from "./resi-problems.js";
+import { ResiProblems, type EncoderObservation } from "./resi-problems.js";
 import { readDecoder, readInputs, readTelemetry, type ResiDecoderReading, type ResiInputs, type ResiTelemetry } from "./resi-readings.js";
 import { entriesOf, watchedEncoders } from "./resi-watch.js";
 import { scrub } from "./scrub.js";
@@ -22,8 +23,12 @@ const OFF_AIR_READ_MS = 60_000;
 /** An input report older than this says nothing about now: the limit the live state uses. */
 const INPUT_REPORT_FRESH_MS = 10 * 60_000;
 
+/** How long a list that will not read keeps the history following a decoder. */
+const PLAYING_FRESH_MS = 10 * 60_000;
+
 const NO_TELEMETRY = readTelemetry(null);
 const NO_INPUTS = readInputs(null);
+const OFF_AIR: EncoderObservation = { state: "off-air", lastReport: null, inputPresent: null, eventId: null, stream: null };
 const OFF: ResiDevicesDTO = { connected: false, updatedAt: null, devices: null };
 
 interface EncoderReadings {
@@ -50,9 +55,16 @@ class ResiDevices {
   private rev = 0;
   /** The poll whose details are being read. */
   private reading: ResiPollResult | null = null;
+  /** When a watched decoder was last read as playing, 0 once a list says none is. */
+  private playingAt = 0;
   private readonly readings = new Map<string, EncoderReadings>();
   private readonly problems = new ResiProblems();
   private readonly outages = new OutageLog();
+
+  /** A watched decoder is playing, as far as the last list that could be read says, and that is not long ago. */
+  get decoderPlaying(): boolean {
+    return Date.now() - this.playingAt < PLAYING_FRESH_MS;
+  }
 
   getLatest(): ResiDevicesDTO {
     return { ...this.last, rev: this.rev };
@@ -92,17 +104,18 @@ class ResiDevices {
     const streams = await this.readStreams(client, [...encoderEvents, ...decoderEvents]);
     // Replaced, or Resi went out of reach or unread while these were out.
     if (this.reading !== poll || !poll.current()) return;
+    if (decoders?.[0]) this.playingAt = venueOf.some((v) => v?.state === "playing") ? now : 0;
     this.problems.keepOnly(encoders.map((e) => e.entry.id));
 
     const liveCount = encoders.filter((e) => e.live).length;
     const devices: ResiDevice[] = encoders.map(({ entry, row, live }, i): ResiEncoderDevice => {
       const read = this.readings.get(entry.id);
-      const state = !row ? "unknown" : live ? "live" : encoderIsSilent(row, now) ? "stopped-reporting" : "off-air";
+      const state = stateOf(row, now);
       const shown = state === "live" || state === "off-air" ? read : undefined;
       const { name: _name, eventId: _event, ...telemetry } = shown?.telemetry ?? NO_TELEMETRY;
       const inputs = shown?.inputs ?? NO_INPUTS;
       const stream = streams.get(encoderEvents[i]) ?? null;
-      const name = entry.name || client.names.get(entry.id) || `Encoder ${i + 1}`;
+      const name = encoderName(entry, client, i);
       const reportAge = now - Date.parse(inputs.reportedAt ?? "");
       return {
         kind: "encoder",
@@ -135,6 +148,7 @@ class ResiDevices {
     });
     // Sent after every read, changed or not: its time is the age the page shows.
     this.publish({ connected: true, updatedAt: new Date(now).toISOString(), devices });
+    resiHistory.record(devices, now);
   }
 
   /** Resi is out of reach. The devices stay by name; what they last read is not shown as if it were now. */
@@ -144,15 +158,25 @@ class ResiDevices {
     this.publish({ connected: false, updatedAt: this.last.updatedAt, devices: this.last.devices?.map(withoutReadings) ?? null });
   }
 
-  /** Nothing is reading them: what is held would be stale by the time something is. Problems are kept, so one that lasts is not said twice. */
-  rest(): void {
+  /**
+   * Nothing is reading them: what is held would be stale by the time something is.
+   * Problems are kept, so one that lasts is not said twice, except those of an encoder
+   * that has stopped: left open, this week's would be next week's.
+   */
+  rest({ client, encoders, watch }: ResiPollResult): void {
     this.reading = null;
+    const now = Date.now();
+    watchedEncoders(encoders, watch).forEach((w, i) => {
+      if (w.row && stateOf(w.row, now) === "off-air") this.problems.observe(w.id, encoderName(w, client, i), OFF_AIR, now);
+    });
     if (this.last.devices || !this.last.connected) this.publish({ connected: true, updatedAt: null, devices: null });
   }
 
   /** Switched off, or pointed somewhere else. */
   stop(): void {
     this.reading = null;
+    this.playingAt = 0;
+    resiHistory.setRecording(false);
     this.readings.clear();
     this.problems.clear();
     this.outages.forget();
@@ -196,6 +220,15 @@ class ResiDevices {
     }
     return got.map((r) => (r.status === "fulfilled" ? r.value : undefined));
   }
+}
+
+function stateOf(row: ResiEncoder | null, now: number): ResiEncoderDevice["state"] {
+  if (!row) return "unknown";
+  return encoderIsLive(row, now) ? "live" : encoderIsSilent(row, now) ? "stopped-reporting" : "off-air";
+}
+
+function encoderName(entry: { id: string; name: string }, client: ResiClient, i: number): string {
+  return entry.name || client.names.get(entry.id) || `Encoder ${i + 1}`;
 }
 
 /** The one running broadcast of this name. A decoder reports only a name, so two of them is no answer. */

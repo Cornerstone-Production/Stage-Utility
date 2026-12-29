@@ -60,7 +60,8 @@ Resi does not clear an encoder's `started` when it stops reporting, so a record 
 says `started` while its operational state says stop, or that has not refreshed for
 10 minutes, is not counted as live: an encoder that finished last night does not
 read Live. The status is asked for every 15 seconds while a screen or rule is
-reading it and every two minutes otherwise.
+reading it, once a minute while nothing is but [history](#history) is being recorded, and
+every two minutes otherwise.
 
 Two things are read, from two places. The encoder status list is the live state
 and carries nothing else — no encoder name and no start time. Resi's broadcast
@@ -107,12 +108,32 @@ read as well:
 | Decoder | what it is playing, position, buffer, download, player version, LAN mode | every 15 seconds |
 | Stream | video and audio format, and the number of audio channels | every 15 seconds while it runs |
 
-Nothing else asks for these: with no such rule or client, Resi gets the same requests
-as for the live state alone. A reading Resi did not give is blank, and one that fails
+With no such rule or client, they are read once a minute for the [history](#history)
+while something is live or playing, and otherwise not at all: Resi then gets the same
+requests as for the live state alone. A reading Resi did not give is blank, and one that fails
 does not affect the live state. Network addresses, serial numbers and stream
 addresses in Resi's answers are dropped as they are read.
 
 `GET /api/resi/devices` answers with the latest.
+
+### History
+
+While a watched encoder is live or a watched decoder is playing, one reading a minute of
+each watched device is kept for 30 days, with or without a page open: upload or download,
+CPU, temperature, memory, buffer, whether there is an input signal, and the number of
+audio channels. Device ids are kept with them, and no name, address or event.
+
+- With nothing showing Resi, a stream is noticed up to two minutes after it starts, and
+  the record begins there.
+- A decoder that starts playing while no watched encoder is live is recorded only once
+  something [reads the devices](#device-readings): finding out sooner would mean asking
+  Resi for it all week.
+- A decoder list that will not read ends the record of a decoder playing on its own after
+  10 minutes.
+- A minute that could not be read is missing, not filled in.
+
+It is read with [`GET /api/resi/history`](../reference/api.md), and a config snapshot leaves
+it out.
 
 ### Problems
 
@@ -193,6 +214,11 @@ Under `[resi]` on `/log`:
 - `[resi] encoder readings unavailable (…)`, once per outage, and the same for
   `encoder inputs`, `decoder list` and `stream details`, each with a `readable again`
   line when it returns
+- `[resi] history: recording, one reading a minute` when something goes live or plays,
+  `[resi] history: recording stopped` when nothing is any more, and `[resi] history: removed
+  1 day past 30 days old` when old days go
+- `[resi] history: a reading could not be saved (…)`, once per outage, and `[resi] history:
+  readings are being saved again` when it ends
 - `[resi] Slate Encoder: no input signal`, `audio channels missing, 2 of 8` or
   `stopped reporting` when a [problem](#problems) starts, and a line when it ends
 
