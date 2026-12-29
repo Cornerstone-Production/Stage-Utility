@@ -17,6 +17,7 @@ import type { UnresolvableRef, ViewBundle } from "@main/types/view-bundle";
 import type { Output } from "@main/types/views";
 
 import { Button, ButtonGroup, ErrorNote, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from "../../components/ui";
+import { cn } from "../../lib/cn";
 import { broughtBy, withTick } from "../../lib/bundle-selection";
 import { contentsOf, feedOutcomes, isOpen, keptOf, linksLeftOff, type BatchFile, type ImportRequest, type OpenFile } from "../../lib/import-batch";
 import { Mono } from "../../main/stageplots/mono";
@@ -27,7 +28,7 @@ import { needRows, RebindList } from "./import-result";
 /** What comes along with one file's views. */
 function comesWith(bundle: ViewBundle): [number, string][] {
   const c = contentsOf(bundle);
-  return [[c.slotSets, "slot board"], [c.notes, "note or checklist"], [c.images, "image"], [c.targets, "OSC or RossTalk target"]];
+  return [[c.slotSets, "slot board"], [c.notes, "note"], [c.images, "image"], [c.targets, "OSC or RossTalk target"]];
 }
 
 /** The rows a view's own things are listed in; a plan file says more about its boards. */
@@ -59,7 +60,7 @@ function FileTicks({ file, alone, leftOff, onChange }: {
   return (
     <div>
       <TickGroup
-        name={alone ? "All" : <span className="font-mono">{file.name}</span>}
+        name={<span className={cn("text-fg", !alone && "font-mono")}>{alone ? "All" : file.name}</span>}
         ticked={include.screens.size + bundle.views.filter((v) => include.views.has(v.id) || by.has(v.id)).length}
         total={screens.length + bundle.views.length}
         onChange={(on) => onChange({
@@ -102,7 +103,7 @@ function FileTicks({ file, alone, leftOff, onChange }: {
         })}
       </TickGroup>
       {!alone && contents !== "nothing" && (
-        <p className="px-3 pt-1.5 text-caption1 text-fg-subtle">Comes with <Mono text={contents} /></p>
+        <p className="px-3 pt-1.5 text-caption1 text-fg-muted">Comes with <Mono text={contents} /></p>
       )}
     </div>
   );
@@ -130,7 +131,6 @@ export function BatchReview({ files, onFiles, feeds, feedsFailed, outputs, busy,
   ]);
   const outcomes = feedOutcomes(kept, feeds ?? [], bring);
   const leftOff = linksLeftOff(open, outputs);
-  const onlyExtras = only ? comesWith(kept[0]!).some(([n]) => n > 0) : false;
 
   // Hardware this server may not have. A screen that is here, or comes in the same file, is not work.
   const here = new Set(outputs.map((o) => o.id));
@@ -143,7 +143,7 @@ export function BatchReview({ files, onFiles, feeds, feedsFailed, outputs, busy,
   return (
     <Panel
       label="Import review"
-      title={only || files.length === 1 ? "Import screens and views" : <>Import from <Mono text={String(files.length)} /> files</>}
+      title={only ? "Import screens and views" : <>Import from <Mono text={String(files.length)} /> files</>}
       hint={`${only ? `${only.name}, from ${only.bundle.source?.server ?? "an unnamed server"}. ` : ""}Untick anything you do not want. Everything arrives as new. Nothing here is changed.`}
       footer={
         <PanelFooter>
@@ -168,7 +168,7 @@ export function BatchReview({ files, onFiles, feeds, feedsFailed, outputs, busy,
           </Group>
         ))}
 
-      {onlyExtras && (
+      {only && comesWith(kept[0]!).some(([n]) => n > 0) && (
         <Group title="Comes with it">
           <ContentRows bundle={kept[0]!} slots="every service type" />
         </Group>
@@ -179,7 +179,7 @@ export function BatchReview({ files, onFiles, feeds, feedsFailed, outputs, busy,
           <label className="flex cursor-pointer items-start justify-between gap-3 border-b border-line px-3 py-2.5 text-footnote text-fg">
             <span className="min-w-0">
               <span id="bring-feeds" className="block">Bring in the video feeds these views use</span>
-              <span id="bring-feeds-sub" className="block text-caption1 text-fg-subtle">
+              <span id="bring-feeds-sub" className="block text-caption1 text-fg-muted">
                 {bring ? "Off, widgets play the feeds already here, where there is a match." : "The file's feeds are left out."}
               </span>
             </span>
@@ -191,7 +191,7 @@ export function BatchReview({ files, onFiles, feeds, feedsFailed, outputs, busy,
               label={feed.name}
               sub={
                 <>
-                  <span className="block font-mono text-fg-subtle">{`${briefSource(feed.source)}`}</span>
+                  <span className="block font-mono text-fg-muted">{`${briefSource(feed.source)}`}</span>
                   {feeds !== null && text}
                 </>
               }

@@ -99,7 +99,7 @@ export function ExportScreens({ outputs, views, allViews, feeds, onClose }: {
             ticked={screens.length}
             total={outputs.length}
             onChange={(on) => setPicked({ ...picked, screens: new Set(on ? outputs.map((o) => o.id) : []) })}
-            right={<Mono text={`${screens.length} of ${outputs.length}`} />}
+            right={<span className="font-mono">{`${screens.length} of ${outputs.length}`}</span>}
           >
             {outputs.map((o) => (
               <TickRow
@@ -118,7 +118,7 @@ export function ExportScreens({ outputs, views, allViews, feeds, onClose }: {
             ticked={ticked}
             total={views.length}
             onChange={(on) => setPicked({ ...picked, views: new Set(on ? views.map((v) => v.id) : []) })}
-            right={<Mono text={`${ticked} of ${views.length}`} />}
+            right={<span className="font-mono">{`${ticked} of ${views.length}`}</span>}
           >
             {views.map((v) => {
               const names = by.get(v.id);

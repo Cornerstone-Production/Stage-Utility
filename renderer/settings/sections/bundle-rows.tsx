@@ -9,7 +9,7 @@ import { plural } from "@main/services/plural";
 
 const HEAD = "flex items-center gap-2.5 px-3 pb-1.5 text-caption1 font-semibold text-fg-muted";
 const ROW = "flex w-full items-start gap-2.5 border-b border-line px-3 py-2 text-left text-footnote text-fg last:border-b-0";
-const SUB = "block text-caption1 text-fg-subtle [overflow-wrap:anywhere]";
+const SUB = "block text-caption1 text-fg-muted [overflow-wrap:anywhere]";
 
 /** "3 screens and 4 views", leaving out what there is none of; "nothing" when that is all. */
 export function counts(of: readonly (readonly [number, string])[], join = " and "): string {
@@ -30,7 +30,7 @@ export function Panel({ label, title, hint, status, footer, children, ref }: {
     <section ref={ref} aria-label={label} className="mt-3 overflow-hidden rounded-xl border border-line-strong bg-surface">
       <header className="border-b border-line px-4 py-3">
         <h3 role={status ? "status" : undefined} className="text-callout font-semibold text-fg">{title}</h3>
-        {hint && <p className="mt-0.5 text-caption1 text-fg-subtle [overflow-wrap:anywhere]">{hint}</p>}
+        {hint && <p className="mt-0.5 text-caption1 text-fg-muted [overflow-wrap:anywhere]">{hint}</p>}
       </header>
       <div className="flex flex-col gap-4 px-4 py-3.5">{children}</div>
       {footer}
@@ -41,7 +41,7 @@ export function Panel({ label, title, hint, status, footer, children, ref }: {
 export function PanelFooter({ say, children }: { say?: ReactNode; children: ReactNode }) {
   return (
     <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-fill/40 px-4 py-3">
-      {say && <span className="mr-auto text-caption1 text-fg-subtle">{say}</span>}
+      {say && <span className="mr-auto text-caption1 text-fg-muted">{say}</span>}
       {children}
     </footer>
   );
@@ -76,7 +76,7 @@ export function Row({ label, sub, tag, tone, action, onClick }: {
         <span className="block [overflow-wrap:anywhere]">{label}</span>
         {sub && <span className={cn(SUB, tone === "warn" && "text-warn-11", tone === "danger" && "text-danger-11")}>{sub}</span>}
       </span>
-      {tag && <span className="shrink-0 rounded-full border border-line-strong px-2 py-0.5 font-mono text-caption2 text-fg-subtle">{tag}</span>}
+      {tag && <span className="shrink-0 rounded-full border border-line-strong px-2 py-0.5 font-mono text-caption2 text-fg-muted">{tag}</span>}
       {action && <span className="shrink-0 text-caption1 text-accent">{action}</span>}
     </>
   );
@@ -104,7 +104,7 @@ export function TickGroup({ name, ticked, total, onChange, right, children }: {
           aria-labelledby={id}
         />
         <span id={id} className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
-        {right && <span className="ml-auto shrink-0 font-normal text-fg-subtle">{right}</span>}
+        {right && <span className="ml-auto shrink-0 font-normal text-fg-muted">{right}</span>}
       </label>
       <Rows>{children}</Rows>
     </div>
