@@ -9,7 +9,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { scratchDir } from "./scratch-dir.js";
+import { scratchDir } from "./scratch-dir.ts";
 
 export interface TestSigningKey {
   /** PKCS#8 PEM of the private half. */
