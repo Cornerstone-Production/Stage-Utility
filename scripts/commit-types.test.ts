@@ -5,13 +5,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import COMMIT_TYPE_FILE from "../main/services/commit-types.json" with { type: "json" };
 import INTERNAL_SCOPE_FILE from "../main/services/internal-scopes.json" with { type: "json" };
 
@@ -56,11 +56,6 @@ const LEGACY = [
 /** Every type that may carry a `!`: all but revert. */
 const BREAKABLE = [...COMMIT_TYPE_FILE.minor, ...COMMIT_TYPE_FILE.patch, ...COMMIT_TYPE_FILE.invisible];
 
-const tmpDirs: string[] = [];
-after(() => {
-  for (const d of tmpDirs) fs.rmSync(d, { recursive: true, force: true });
-});
-
 const GIT_ENV = {
   ...process.env,
   GIT_AUTHOR_NAME: "t",
@@ -76,9 +71,12 @@ const GIT_ENV = {
  */
 function toolingRepo(version = "1.0.0") {
   // A space in the path, as a checkout under "Stage Utility" has: the override
-  // reader finds its files from its own URL, which encodes the space.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "commit types-"));
-  tmpDirs.push(dir);
+  // reader finds its files from its own URL, which encodes the space. And reached through
+  // a symlink, as a checkout may be: the reader is started by one path and is at another.
+  const scratch = scratchDir();
+  const dir = path.join(scratch, "commit types");
+  fs.mkdirSync(path.join(scratch, "real checkout"));
+  fs.symlinkSync(path.join(scratch, "real checkout"), dir, "dir");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env: GIT_ENV }).trim();
   fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
   fs.mkdirSync(path.join(dir, "main", "services"), { recursive: true });

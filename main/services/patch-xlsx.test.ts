@@ -14,16 +14,16 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { unzipSync, zipSync } from "fflate";
 import { readSheet } from "read-excel-file/node";
 import writeXlsxFile from "write-excel-file/node";
 
+import { scratchDir } from "./fixtures/scratch-dir.js";
 import { editSheet, farCell, lyingLocalHeader, unlistedEntry, withTail, workbook } from "./fixtures/xlsx-crafted.js";
 import { toXlsx } from "./patch-export-xlsx.js";
 import { exportRows } from "./patch-export.js";
@@ -355,12 +355,9 @@ const PROBE_MS = 5_000;
 const PROBE_MIB = 144;
 
 describe("POST /api/patch/parse-xlsx with an upload crafted to cost memory or time", () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "stage-xlsx-probes-"));
-  after(() => rmSync(dir, { recursive: true, force: true }));
-
   for (const [kind, probe] of Object.entries(PROBES)) {
-    it(`${kind}: answers ${probe.status} within ${PROBE_MS / 1000} s, and the process stays up with its memory barely moved`, async () => {
-      const file = path.join(dir, `${kind}.xlsx`);
+    it(`${kind}: answers ${probe.status} within ${PROBE_MS / 1000} s, and the process stays up with its memory barely moved`, async (t) => {
+      const file = path.join(scratchDir(t), `${kind}.xlsx`);
       const upload = await probe.build();
       assert.ok(upload.length < XLSX_MAX_BYTES, `the upload is ${upload.length} bytes`);
       writeFileSync(file, upload);
