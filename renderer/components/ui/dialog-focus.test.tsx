@@ -7,21 +7,21 @@
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
-import { eventually, installRenderDom, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, fireEvent, cleanup, act } = await import("@testing-library/react");
+const { render, screen, fireEvent, act } = await appProviders();
 const React = (await import("react")).default;
 const { DropdownMenu } = await import("radix-ui");
 const { Dialog, DialogRoot, DialogContent, DialogTitle } = await import("./dialog.js");
-const { ConfirmHost, confirm } = await import("./confirm-dialog.js");
+const { confirm } = await import("./confirm-dialog.js");
 const { ContextMenu } = await import("./context-menu.js");
 
-afterEach(() => cleanup());
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 /** What has focus: its label, its own text, or "page" for the body. */
 const focused = () => {
@@ -162,12 +162,7 @@ describe("focus when what opened the dialog has gone", () => {
       if (when === "later") await new Promise<void>((resolve) => (answer = resolve));
       setRows((now) => now.filter((r) => r !== row));
     };
-    return (
-      <>
-        <div aria-label="The list">{rows.map((row) => <p key={row}><button onClick={() => void remove(row)}>{`Delete ${row}`}</button></p>)}</div>
-        <ConfirmHost />
-      </>
-    );
+    return <div aria-label="The list">{rows.map((row) => <p key={row}><button onClick={() => void remove(row)}>{`Delete ${row}`}</button></p>)}</div>;
   }
   const list = () => screen.getByLabelText("The list");
 
