@@ -8,8 +8,8 @@ import type { ChangeEvent, ComponentProps, ReactNode } from "react";
 
 import { Button, Input, RadioGroup, RadioItem, Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue, Switch, type ButtonProps } from "../../components/ui";
 import { cn } from "../../lib/cn";
-import { viewIsConsole, viewSurface, type ViewSurface } from "@main/types/views";
-import { NEW_CONTROL, NEW_WALL, NONE, SURFACE_COPY } from "../screen-role-confirm";
+import { viewIsConsole, viewSurface } from "@main/types/views";
+import { NEW_CONTROL, NEW_WALL, NONE, surfaceCopy } from "../screen-role-confirm";
 
 export function viewGroups(views: readonly View[]): { label: string; views: View[] }[] {
   return [
@@ -218,12 +218,12 @@ export function OnlineBadge({ online, ...props }: { online: boolean } & Componen
 /** The one line that says which a screen is: a pill, then what it means. `line`
  *  replaces the sentence where the screen does not exist yet. A view of no kind
  *  (nothing chosen) says only what it says when there is nothing to show. */
-export function RoleLine({ surface, line, empty = "Shows nothing yet." }: { surface: ViewSurface | null; line?: string; empty?: string }) {
-  if (!surface) return <div className="mt-2.5 text-footnote text-fg-muted">{empty}</div>;
-  const what = SURFACE_COPY[surface];
+export function RoleLine({ view, line, empty = "Shows nothing yet." }: { view: Pick<View, "kind" | "surface"> | undefined; line?: string; empty?: string }) {
+  if (!view) return <div className="mt-2.5 text-footnote text-fg-muted">{empty}</div>;
+  const what = surfaceCopy(view);
   return (
     <div className="mt-2.5 flex flex-wrap items-center gap-2 text-footnote text-fg-muted">
-      <Pill tone={surface === "console" ? "accent" : "muted"}>{what.title}</Pill>
+      <Pill tone={viewIsConsole(view) ? "accent" : "muted"}>{what.title}</Pill>
       {line ?? what.hint}
     </div>
   );

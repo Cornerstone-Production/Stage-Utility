@@ -30,7 +30,7 @@ import { Button, Checkbox, ErrorNote, NumberInput, Select, SelectContent, Select
 import { copyWithToast } from "../../lib/clipboard";
 import { cn } from "../../lib/cn";
 import { errorMessage } from "@main/services/errors";
-import { KIND_DRAWS_TOP_BAR, screenIsControlSurface, viewShownInSidebar, viewSurface, type CreateScreenInput, type ViewSurface } from "@main/types/views";
+import { KIND_DRAWS_TOP_BAR, screenIsControlSurface, viewShownInSidebar, type CreateScreenInput, type ViewSurface } from "@main/types/views";
 import { useNameDraft, type RenameResult } from "../../lib/use-name-draft";
 import { useResyncOn } from "../../lib/use-resync-on";
 import { NONE, chooseViewForScreen } from "../screen-role-confirm";
@@ -519,7 +519,7 @@ function EditBody({ output, views, baseUrl, online, messageGroups, created, canR
             onChange={pickView}
             noneLabel="— No view yet —"
           />
-          <RoleLine surface={shown ? viewSurface(shown) : null} />
+          <RoleLine view={shown} />
           {shown && (
             <div className="mt-2.5 flex flex-wrap gap-2">
               <OutlineButton onClick={() => actions.onSelect({ kind: "view", viewId: shown.id })}>View settings →</OutlineButton>

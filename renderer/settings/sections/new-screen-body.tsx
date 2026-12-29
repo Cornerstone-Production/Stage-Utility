@@ -9,11 +9,12 @@ import { useState, type Dispatch, type ReactNode, type SetStateAction } from "re
 
 import { Button, ErrorNote } from "../../components/ui";
 import { useDevices } from "../../app/screens/use-devices";
-import { viewIsConsole, viewSurface, type CreateScreenInput, type NewViewKind } from "@main/types/views";
+import { viewSurface, type CreateScreenInput, type NewViewKind } from "@main/types/views";
 import type { ViewKind } from "@main/types/stage";
 import { Segmented } from "../../editor/inspector-rows";
 import { startingLayout, type StartFrom, type UltritouchModel } from "../../editor/layout-templates";
 import { KIND_LABELS, KIND_ORDER } from "./view-kinds";
+import { surfaceCopy } from "../screen-role-confirm";
 import { ChoiceCard, NameInput, OptionGrid, OutlineButton, PanelFooter, RoleLine, Section, SlugInput, ViewPicker, viewGroups } from "./screen-panel-parts";
 import type { PanelTarget, ScreenPanelActions } from "./screen-settings-panel";
 
@@ -218,12 +219,7 @@ export function NewScreenBody({ target, outputs, views, baseUrl, step, setStep, 
                     newItems={false}
                     ariaLabel="Existing view"
                   />
-                  {picked && (
-                    <RoleLine
-                      surface={viewSurface(picked)}
-                      line={viewIsConsole(picked) ? "Its buttons will work on this screen." : "Read-only."}
-                    />
-                  )}
+                  {picked && <RoleLine view={picked} line={surfaceCopy(picked).onNew} />}
                 </div>
               )}
               <ChoiceCard

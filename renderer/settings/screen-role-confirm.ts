@@ -24,22 +24,46 @@ export function expectedSurface(views: readonly Pick<View, "id" | "surface">[], 
 }
 
 /**
- * What each surface is, in the words the panels and the questions use. `title`
- * names it (for a screen), `hint` is the one line under a screen's view picker, and
- * `card` is the longer sentence on a view's kind card.
+ * What a view makes its screen, in the words the panels use. `title` names it (for
+ * a screen), `hint` is the one line under a screen's view picker, `card` is the
+ * longer sentence on a view's kind card, `onNew` is the line for a screen not made
+ * yet, and `shownOn` is about the screens showing the view.
  */
-export const SURFACE_COPY: Record<ViewSurface, { title: string; hint: string; card: string }> = {
+interface SurfaceCopy { title: string; hint: string; card: string; onNew: string; shownOn: string }
+
+export const SURFACE_COPY: Record<ViewSurface, SurfaceCopy> = {
   console: {
     title: "Control surface",
     hint: "Its buttons work for anyone at it.",
     card: "Its buttons work, in the sidebar and on any screen showing it.",
+    onNew: "Its buttons will work on this screen.",
+    shownOn: "Buttons work on each of these.",
   },
   display: {
     title: "Wall display",
     hint: "Read-only. Buttons draw but do nothing.",
     card: "Read from across the room. Buttons draw but do nothing.",
+    onNew: "Read-only.",
+    shownOn: "Read-only on each of these.",
   },
 };
+
+/** A Dashboard or Stage view on a wall: the buttons it draws of its own work there
+ *  (stage-view.tsx passes `interactive`), so it is not read-only. */
+const WORKING_WALL: SurfaceCopy = {
+  title: SURFACE_COPY.display.title,
+  hint: "Its Previous, Next and Reset pacing buttons work for anyone at it.",
+  card: "Read from across the room. Its Previous, Next and Reset pacing buttons work for anyone at it.",
+  onNew: "Its Previous, Next and Reset pacing buttons will work on this screen.",
+  shownOn: "Previous, Next and Reset pacing work on each of these.",
+};
+
+type ShownView = Pick<View, "kind" | "surface">;
+
+const isWorkingWall = (view: ShownView): boolean => viewSurface(view) === "display" && (view.kind === "dashboard" || view.kind === "stage");
+
+/** The words for this view: its surface's, unless it is a wall view whose buttons work. */
+export const surfaceCopy = (view: ShownView): SurfaceCopy => (isWorkingWall(view) ? WORKING_WALL : SURFACE_COPY[viewSurface(view)]);
 
 /** Names, quoted, for a sentence: one, two joined by "and", three or more
  *  separated by commas. */
@@ -61,15 +85,18 @@ export const viewKindLabel = (surface: ViewSurface): string => (surface === "con
  * Ask before a screen becomes what it is not: pointed at a view of the other kind.
  * Making a screen a control surface makes its buttons live to anyone standing at
  * it, which is not something to do by misclick, and making it a wall display
- * switches them off.
+ * switches them off, but for a Dashboard's or Stage's own.
  */
-async function confirmRole(screenName: string, becomes: ViewSurface, viewName: string): Promise<boolean> {
+async function confirmRole(screenName: string, view: ShownView & { name: string }): Promise<boolean> {
+  const becomes = viewSurface(view);
   const live = becomes === "console";
   return confirm({
     title: roleQuestionTitle(screenName, becomes, "screen"),
     message: live
-      ? `"${viewName}" is a control surface. Buttons on this screen will work, and anyone standing at it can press them.`
-      : `"${viewName}" is a wall view. This screen becomes read-only: its buttons will draw but do nothing.`,
+      ? `"${view.name}" is a control surface. Buttons on this screen will work, and anyone standing at it can press them.`
+      : isWorkingWall(view)
+        ? `"${view.name}" is a wall view. Its Previous, Next and Reset pacing buttons will work on this screen, for anyone standing at it.`
+        : `"${view.name}" is a wall view. This screen becomes read-only: its buttons will draw but do nothing.`,
     confirmLabel: live ? "Show it and make it live" : "Show it",
   });
 }
@@ -87,9 +114,8 @@ function changesRole(output: Output, views: readonly View[], becomes: ViewSurfac
 async function confirmViewKind(output: Output, views: readonly View[], viewId: string): Promise<boolean> {
   const picked = views.find((v) => v.id === viewId);
   if (!picked) return true;
-  const becomes = viewSurface(picked);
-  if (!changesRole(output, views, becomes)) return true;
-  return confirmRole(output.name, becomes, picked.name);
+  if (!changesRole(output, views, viewSurface(picked))) return true;
+  return confirmRole(output.name, picked);
 }
 
 /** What a picker's choice does to a screen. */
@@ -121,8 +147,8 @@ export async function chooseViewForScreen({ output, views, value, setView, reque
  * the kind the screen shows the operator is asked first, as for any view.
  */
 export async function assignMadeView({ output, views, made, setView }: ScreenChoice & {
-  made: { id: string; name: string; surface: ViewSurface };
+  made: { id: string; name: string; kind: ViewKind; surface: ViewSurface };
 }): Promise<void> {
-  if (changesRole(output, views, made.surface) && !(await confirmRole(output.name, made.surface, made.name))) return;
+  if (changesRole(output, views, made.surface) && !(await confirmRole(output.name, made))) return;
   setView(made.id, made.surface);
 }

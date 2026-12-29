@@ -45,7 +45,7 @@ export function NewViewDialog({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Called with the new view's id, so a caller can assign or open it. */
-  onCreated?: (id: string, name: string) => void;
+  onCreated?: (id: string, name: string, kind: ViewKind) => void;
   /**
    * What the view is FOR, already decided by the caller: a screen's panel asks
    * for "a new control surface" or "a new wall view", and offering the choice
@@ -100,7 +100,7 @@ export function NewViewDialog({
         setKind("slots");
         setStartFrom("blank");
         setSurface("display");
-        onCreated?.(id, viewName);
+        onCreated?.(id, viewName, effectiveKind);
         return true;
       }}
     >

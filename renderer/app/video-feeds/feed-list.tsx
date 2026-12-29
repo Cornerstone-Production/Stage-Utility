@@ -26,14 +26,11 @@ import { resiListOf } from "../../main/video/use-resi-feed";
  * than silently falling through to "no pill".
  *
  * The tints are the approved design's: live-9 at 12%, warn-9 at 14%,
- * danger-9 at 11%, and the neutral fill. Live text is green-11 in light mode
- * and --su-live-11 in dark: the app's --su-live-11 is the kiosk's light
- * emerald in both themes, which reads as light green on a light green tint.
- * Only the live dot takes the brighter live-9; every other dot is the text
- * colour.
+ * danger-9 at 11%, and the neutral fill. Only the live dot takes the brighter
+ * live-9; every other dot is the text colour.
  */
 function pillFor(feed: VideoFeedView, resi: ResiFeedDevice["state"] | undefined): Pill | null {
-  const live = { tint: "bg-live-9/12 text-green-11 [.dark_&]:text-live-11", dot: "bg-live-9" };
+  const live = { tint: "bg-live-9/12 text-live-11", dot: "bg-live-9" };
   if (resi) return resi === "live" ? { label: "Live", ...live } : resi === "off-air" ? { label: "Off air", tint: "bg-fill text-fg-muted", dot: "bg-current" } : { label: "Unavailable", tint: "bg-warn-9/14 text-warn-11", dot: "bg-current" };
   const state: FeedState | null = feedStatus(feed).state;
   switch (state) {
