@@ -7,6 +7,7 @@ import { describe, test, type TestContext } from "node:test";
 
 import { JSDOM } from "jsdom";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { settle } from "../test-dom.js";
 
 const HTML = readFileSync(new URL("../../public/control.html", import.meta.url), "utf8");
@@ -22,27 +23,31 @@ async function openPage(t: TestContext) {
   let poll = () => {};
   const alerts: string[] = [];
   const state = () => ({ planMode: "manual", serviceTypeId: "st", planId, planTitle: planId, pcoConfigured: true });
-  const answer = (path: string, body: { id?: string } | null): unknown => {
-    if (path === "/api/state") return state();
-    if (path === "/api/service-types") return [{ id: "st", name: "Weekend" }];
-    if (path.startsWith("/api/plans?")) return PLANS;
-    if (path === "/api/integrations") return { descriptors: [], states: [] };
-    if (path === "/api/plan/next") planId = "p2";
-    else if (path === "/api/plan") planId = body?.id ?? null;
-    else throw new Error(`unexpected ${path}`);
-    return state();
-  };
+  fakeNetwork(
+    {
+      "GET /api/state": state,
+      "GET /api/service-types": [{ id: "st", name: "Weekend" }],
+      "GET /api/plans?serviceTypeId": PLANS,
+      "GET /api/integrations": { descriptors: [], states: [] },
+      "POST /api/plan/next": () => {
+        planId = "p2";
+        return state();
+      },
+      "POST /api/plan": (req) => {
+        if (refusePick) return reply(409, { error: "no" });
+        planId = (req.body as { id: string }).id;
+        return state();
+      },
+    },
+    t,
+  );
   const dom = new JSDOM(HTML, {
     runScripts: "dangerously",
     url: "http://127.0.0.1/",
-    beforeParse(window) {
-      window.alert = (m: string) => void alerts.push(m);
-      window.setInterval = ((fn: () => void) => ((poll = fn), 0)) as unknown as typeof window.setInterval;
-      window.fetch = (async (path: string, init?: { body?: string }) => {
-        if (path === "/api/plan" && refusePick) return { ok: false, status: 409, json: async () => ({ error: "no" }) };
-        const reply = answer(path, init?.body ? JSON.parse(init.body) : null);
-        return { ok: true, status: 200, json: async () => reply };
-      }) as unknown as typeof window.fetch;
+    beforeParse(page) {
+      page.alert = (m: string) => void alerts.push(m);
+      page.setInterval = ((fn: () => void) => ((poll = fn), 0)) as unknown as typeof page.setInterval;
+      page.fetch = globalThis.fetch as unknown as typeof page.fetch;
     },
   });
   t.after(() => dom.window.close());
