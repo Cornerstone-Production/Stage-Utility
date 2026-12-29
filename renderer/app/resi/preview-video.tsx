@@ -16,8 +16,8 @@ import { BACKUP_NOTE, channelsOf, previewNote, type PreviewSound } from "./resi-
 export interface Preview {
   phase: PreviewPhase["phase"];
   sound: PreviewSound | null;
-  /** No sound at all is reaching the page, or this browser would not give it any. */
-  silent: boolean;
+  /** Why no level can be drawn, or null when one can. */
+  unheard: ReturnType<ChannelLevels["unheard"]>;
   levels: ChannelLevels | null;
 }
 
@@ -44,10 +44,10 @@ export function PreviewVideo({ device, context, onPreview }: { device: ResiDevic
     const tell = (): void => {
       if (gone) return;
       const sound = phase.phase === "playing" ? { copy: phase.copy, carried: phase.carried(), handed: levels?.handed() ?? null } : null;
-      const silent = levels?.silent() ?? true;
-      hand({ phase: phase.phase, sound, silent, levels });
+      const unheard = levels ? levels.unheard() : "unread";
+      hand({ phase: phase.phase, sound, unheard, levels });
       const { present } = channelsOf(latest.current.device);
-      const note = sound && present ? previewNote(present, sound, silent) : null;
+      const note = sound && present ? previewNote(present, sound, unheard) : null;
       // Falling back was said when it happened, and on a phone it is no fallback.
       if (note && note !== BACKUP_NOTE && note !== saidNote) logToServer("resi", `preview of ${name}: ${note}`);
       saidNote = note ?? saidNote;
@@ -67,7 +67,7 @@ export function PreviewVideo({ device, context, onPreview }: { device: ResiDevic
             phase = next;
             // What the browser hands over is not known until some has played.
             if (next.phase !== "playing") tell();
-            else hand({ phase: "playing", sound: null, silent: !levels, levels });
+            else hand({ phase: "playing", sound: null, unheard: levels ? null : "unread", levels });
           },
         });
       },

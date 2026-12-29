@@ -260,7 +260,7 @@ test("meters that cannot move say why, with no Web Audio to read", async () => {
   await open();
   await press("Start previews");
   await arrive();
-  assert.match(words(column("Flint Encoder")), /No audio to show/);
+  assert.match(words(column("Flint Encoder")), /No sound measured/);
 });
 
 test("one picture is made large, and all of them come back, with its preview still playing", async () => {

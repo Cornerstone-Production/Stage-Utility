@@ -182,11 +182,15 @@ export function soundNote(declared: number, { copy, carried, handed }: PreviewSo
   return `Showing ${shown} of ${declared} channels`;
 }
 
+/** The stream has no audio, or nothing is known of it. */
 export const NO_AUDIO = "No audio to show";
+/** The page could not listen. */
+export const NOT_MEASURED = "No sound measured";
+/** It listened and got nothing. A silent stream and a browser that keeps the sound to itself read the same. */
+export const NOTHING_HEARD = "No sound measured. Safari does not share it; try Chrome.";
 
 /** What stands under a playing preview's meters, or null when they need no word. The log says it too. */
-export function previewNote(declared: number, sound: PreviewSound | null, silent: boolean): string | null {
-  const note = sound && soundNote(declared, sound);
-  // Fewer channels than there should be says more than none of them moving; nothing else does.
-  return silent && (!note || note === BACKUP_NOTE || sound?.handed === null) ? NO_AUDIO : note;
+export function previewNote(declared: number, sound: PreviewSound | null, unheard: "unread" | "silent" | null): string | null {
+  if (unheard) return unheard === "silent" ? NOTHING_HEARD : NOT_MEASURED;
+  return sound && soundNote(declared, sound);
 }

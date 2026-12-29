@@ -95,7 +95,7 @@ test("problems", () => {
 });
 
 test("what is said of a preview's sound: which copy, and why channels are missing", () => {
-  const note = (copy: "dash" | "hls", carried: number | null, handed: number | null, silent = false, declared = 8) => previewNote(declared, { copy, carried, handed }, silent);
+  const note = (copy: "dash" | "hls", carried: number | null, handed: number | null, unheard: "unread" | "silent" | null = null, declared = 8) => previewNote(declared, { copy, carried, handed }, unheard);
   assert.equal(note("dash", 8, 8), null);
   assert.equal(note("dash", 8, null), null, "blamed before the browser had answered");
   assert.equal(note("hls", 8, 8), "Playing the backup stream");
@@ -108,9 +108,10 @@ test("what is said of a preview's sound: which copy, and why channels are missin
   // It does not say what it carries, so it cannot be told which.
   assert.equal(note("hls", null, 2), "Showing 2 of 8 channels");
   assert.equal(note("dash", null, 2), "Showing 2 of 8 channels");
-  // Never empty meters with no reason, and never the wrong one.
-  assert.equal(note("dash", 2, 2, true, 2), "No audio to show");
-  assert.equal(note("hls", 2, 2, true, 2), "No audio to show");
-  assert.equal(note("dash", 8, 2, true), "This browser cannot split 8 channels");
+  // Nothing heard is never put down to splitting or to the copy, stereo and 8 channels alike.
+  for (const [copy, carried, handed, declared] of [["dash", 8, null, 8], ["hls", 8, 2, 8], ["hls", 2, 2, 8], ["dash", 2, null, 2]] as const) {
+    assert.equal(note(copy, carried, handed, "silent", declared), "No sound measured. Safari does not share it; try Chrome.");
+    assert.equal(note(copy, carried, handed, "unread", declared), "No sound measured");
+  }
   assert.equal(soundNote(2, { copy: "dash", carried: 2, handed: 2 }), null);
 });

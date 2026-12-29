@@ -2,10 +2,10 @@
 // Audio put a tone mixed in with them.
 
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 
 import { fakeNetwork } from "../../../main/services/fixtures/fake-network.js";
-import { attachChannels, channelsHanded } from "./channel-levels.js";
+import { attachChannels, channelsHanded, EVERY_MS, SILENT_READS } from "./channel-levels.js";
 
 const net = fakeNetwork({});
 
@@ -41,4 +41,62 @@ test("a browser that will not hand the sound over leaves the picture playing, an
   assert.equal(attachChannels(ctx, video, 8), null);
   assert.equal(video.muted, true, "unmuted with nowhere for the sound to go but the speakers");
   assert.deepEqual(net.logs.map((l) => l.message), ["the audio meters could not read a preview's sound (InvalidStateError)"]);
+});
+
+/** A graph whose every channel gives `level`, on a picture that is moving. */
+function playing(level: number) {
+  const node = () => ({ connect() {}, disconnect() {}, start() {} });
+  const gives = { level };
+  const ctx = {
+    state: "running",
+    sampleRate: 48_000,
+    createMediaElementSource: node,
+    createChannelSplitter: node,
+    createGain: node,
+    createBuffer: () => ({ getChannelData: () => new Float32Array(1) }),
+    createBufferSource: node,
+    createAnalyser: () => ({ getFloatTimeDomainData: (into: Float32Array) => into.fill(gives.level) }),
+  };
+  const video = { muted: true, paused: false, readyState: 4 };
+  const levels = attachChannels(ctx as unknown as AudioContext, video as unknown as HTMLVideoElement, 2)!;
+  return { ctx, video, gives, levels, reads: (n: number) => mock.timers.tick(n * EVERY_MS) };
+}
+
+test("nothing but zeros since it started is said, once there has been enough of it", (t) => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  t.after(() => mock.timers.reset());
+  const p = playing(0);
+  p.reads(SILENT_READS - 1);
+  assert.equal(p.levels.unheard(), null);
+  p.reads(1);
+  assert.equal(p.levels.unheard(), "silent");
+  assert.equal(p.levels.handed(), null, "a browser that gave nothing was counted");
+  // One sound settles it: a quiet moment later is a quiet moment.
+  p.gives.level = 0.01;
+  p.reads(1);
+  p.gives.level = 0;
+  p.reads(SILENT_READS * 2);
+  assert.equal(p.levels.unheard(), null);
+  p.levels.stop();
+});
+
+test("a suspended context, a stopped picture and one still loading are not silence", (t) => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  t.after(() => mock.timers.reset());
+  const p = playing(0);
+  p.ctx.state = "suspended";
+  p.reads(SILENT_READS * 2);
+  assert.equal(p.levels.unheard(), "unread");
+  p.ctx.state = "running";
+  assert.equal(p.levels.unheard(), null, "zeros from a suspended context were counted");
+  p.video.paused = true;
+  p.reads(SILENT_READS * 2);
+  p.video.paused = false;
+  p.video.readyState = 2;
+  p.reads(SILENT_READS * 2);
+  assert.equal(p.levels.unheard(), null);
+  p.video.readyState = 4;
+  p.reads(SILENT_READS);
+  assert.equal(p.levels.unheard(), "silent");
+  p.levels.stop();
 });

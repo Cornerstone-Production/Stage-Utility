@@ -25,7 +25,7 @@ function meterNote(device: ResiDevice, playing: boolean, preview: Preview | null
   if (!playing) return "Start previews to see levels";
   if (preview?.phase === "blocked") return "Needs a preview, and this one is blocked";
   if (preview?.phase !== "playing") return null;
-  return previewNote(channelsOf(device).present, preview.sound, preview.silent);
+  return previewNote(channelsOf(device).present, preview.sound, preview.unheard);
 }
 
 function Meters({ device, playing, preview }: { device: ResiDevice; playing: boolean; preview: Preview | null }) {
