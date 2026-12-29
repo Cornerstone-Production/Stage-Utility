@@ -20,13 +20,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { build as esbuild } from "esbuild";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { bundleServiceCue } from "./servicecue-bundle.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -36,8 +36,7 @@ const present = fs.existsSync(WRANGLER);
 const required = process.env.SERVICECUE_REQUIRE_WRANGLER === "1";
 const DRY_RUN_TIMEOUT_MS = 120_000;
 
-const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), "servicecue-wrangler-"));
-after(() => fs.rmSync(SCRATCH, { recursive: true, force: true }));
+const SCRATCH = scratchDir();
 
 /** `wrangler deploy --dry-run` of the Worker with `assets` as its page. */
 function dryRun(outdir: string, assets: string, metafile?: string) {
