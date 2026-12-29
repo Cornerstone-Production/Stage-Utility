@@ -45,6 +45,7 @@ describe("SHARED_READ_PATHS", () => {
         "/api/propresenter/status propresenter:status rev",
         "/api/pvp/status pvp:status rev",
         "/api/reaper/status reaper:status rev",
+        "/api/resi/devices resi:devices rev",
         "/api/resi/status resi:status rev",
         "/api/scores/status scores:status rev",
         "/api/service-timeline/current service-timeline:history no-rev",

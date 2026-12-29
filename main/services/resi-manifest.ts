@@ -4,7 +4,7 @@
 import type { ResiStreamFormat } from "../types/resi.js";
 import { frameRate } from "./resi-readings.js";
 
-/** Resi writes these with no scheme. Only Resi's own media host is ever read, whatever an answer names. */
+/** Of a DASH manifest or an HLS playlist. Resi writes these with no scheme. Only Resi's own media host is ever read, whatever an answer names. */
 export function manifestUrl(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const url = URL.parse(raw.startsWith("//") ? `https:${raw}` : raw);

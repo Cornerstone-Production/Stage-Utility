@@ -1,16 +1,14 @@
 // page-tabs.tsx — the underline tab strip and search box shared by the pages whose
-// tabs live in the URL: Settings > Advanced and Automation.
+// tabs live in the URL: Settings > Advanced, Automation and Resi.
 //
 // Presentational only. Which tab is current, and what the query is, belong to the
 // page; `usePageTabs` holds the part every such page repeats (the URL-or-own-state
 // tab, the Search focus request, Cmd-F).
 //
-// ASSUMES A SEARCH TAB, and draws it last, pushed to the right edge (`ml-auto`) with a
-// magnifier: a page whose strip has no Search tab, or wants it elsewhere, needs another bar.
-//
-// One tab is the Search tab. It sits at the right end of the strip, shows a
-// magnifier, and is the one an arrow key must land on WITHOUT stealing focus into
-// its box mid-arrow, which is why the strip has both `onSelect` and `onMove`.
+// A page with search passes `searchId`, and that tab is drawn last, pushed to the right
+// edge (`ml-auto`) with a magnifier. It is the one an arrow key must land on WITHOUT
+// stealing focus into its box mid-arrow, which is why the strip has both `onSelect` and
+// `onMove`.
 
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { SearchIcon } from "lucide-react";
@@ -68,8 +66,8 @@ export function PageTabBar<Id extends string>({
   label: string;
   /** The content tabs, in order. */
   tabs: readonly { id: Id; name: string }[];
-  /** The Search tab, drawn last and pushed to the right. */
-  searchId: Id;
+  /** The Search tab, drawn last and pushed to the right. Left out by a page with no search. */
+  searchId?: Id;
   tab: Id;
   onSelect: (tab: Id) => void;
   onMove: (tab: Id) => void;
@@ -77,7 +75,7 @@ export function PageTabBar<Id extends string>({
   panelId: string;
   markFor?: (tab: Id) => TabMark;
 }) {
-  const order: readonly Id[] = [...tabs.map((t) => t.id), searchId];
+  const order: readonly Id[] = [...tabs.map((t) => t.id), ...(searchId === undefined ? [] : [searchId])];
   const buttonId = (id: Id) => `${idPrefix}-${id}`;
 
   function onKeyDown(e: KeyboardEvent<HTMLButtonElement>, id: Id) {
@@ -119,7 +117,7 @@ export function PageTabBar<Id extends string>({
   return (
     <div role="tablist" aria-label={label} className="flex gap-0.5 overflow-x-auto border-b border-line">
       {tabs.map((t) => button(t.id, t.name))}
-      {button(searchId, "Search", "ml-auto", true)}
+      {searchId !== undefined && button(searchId, "Search", "ml-auto", true)}
     </div>
   );
 }

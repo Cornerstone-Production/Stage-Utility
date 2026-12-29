@@ -29,7 +29,7 @@ done. Dismiss it and it stays dismissed.
 | — | **Home** |
 | Content | **ServiceCue**, **Patch**, **Stage plots** |
 | Screens | **Screens**, **Mic slots**, **Video feeds** |
-| Devices | **Automation** |
+| Devices | **Automation**, **Resi** |
 | Services | **Plan**, **History**, **Baptisms** |
 | Settings | **Integrations**, **Messages**, **Branding**, **Advanced** |
 

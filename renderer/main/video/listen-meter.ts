@@ -62,29 +62,37 @@ function audioContextCtor(): typeof AudioContext | null {
   return g.AudioContext ?? g.webkitAudioContext ?? null;
 }
 
+interface MeterOwner {
+  meter: string;
+  /** What still works without it. */
+  otherwise: string;
+  log: (cause: string, message: string) => void;
+}
+const LISTEN: MeterOwner = { meter: "the Listen meter", otherwise: "the sound plays without it", log: logListenFailure };
+
 /**
  * The one AudioContext the meter reads through. `open()` makes it and must run in
  * the tap, since a context made outside a gesture starts suspended; it is closed
  * when `held` goes false or the control goes. `refused` is true when this browser
  * has no Web Audio or would not give one, so the control can leave the meter out
  * rather than draw bars that never move. The sound is untouched. The returned
- * object changes only with `refused`.
+ * object changes only with `refused`. `who` is whose meter it is, for the log.
  */
-export function useMeterContext(held: boolean): { open: () => void; current: () => AudioContext | null; refused: boolean } {
+export function useMeterContext(held: boolean, { meter, otherwise, log }: MeterOwner = LISTEN): { open: () => void; current: () => AudioContext | null; refused: boolean } {
   const ref = useRef<AudioContext | null>(null);
   const [refused, setRefused] = useState(false);
   const drop = useCallback(() => {
     const ctx = ref.current;
     ref.current = null;
-    if (ctx && ctx.state !== "closed") ctx.close().catch((err: unknown) => logListenFailure("close", `the Listen meter's audio context would not close (${errorMessage(err)})`));
-  }, []);
+    if (ctx && ctx.state !== "closed") ctx.close().catch((err: unknown) => log("close", `${meter}'s audio context would not close (${errorMessage(err)})`));
+  }, [log, meter]);
   useEffect(() => (held ? drop : undefined), [held, drop]);
   const open = useCallback(() => {
     if (ref.current) return;
     setRefused(false);
     const Ctor = audioContextCtor();
     if (!Ctor) {
-      logListenFailure("no-web-audio", "this browser has no Web Audio; the sound plays without the Listen meter");
+      log("no-web-audio", `this browser has no Web Audio for ${meter}; ${otherwise}`);
       setRefused(true);
       return;
     }
@@ -92,16 +100,16 @@ export function useMeterContext(held: boolean): { open: () => void; current: () 
       const ctx = new Ctor();
       ref.current = ctx;
       ctx.resume().catch((err: unknown) => {
-        logListenFailure("start", `the Listen meter's audio context would not start (${errorMessage(err)}); the sound plays without it`);
+        log("start", `${meter}'s audio context would not start (${errorMessage(err)}); ${otherwise}`);
         if (ref.current === ctx) drop();
         setRefused(true);
       });
     } catch (err) {
-      logListenFailure("open", `no audio context for the Listen meter (${errorMessage(err)}); the sound plays without it`);
+      log("open", `no audio context for ${meter} (${errorMessage(err)}); ${otherwise}`);
       ref.current = null;
       setRefused(true);
     }
-  }, [drop]);
+  }, [drop, log, meter, otherwise]);
   // Stable while `refused` holds: a caller keys its meter effect on this object.
   return useMemo(() => ({ open, current: () => ref.current, refused }), [open, refused]);
 }

@@ -103,3 +103,9 @@ export interface ResiHistoryDTO {
   /** UTC days asked for whose file could not be read. */
   unreadable: string[];
 }
+
+/** GET /api/resi/playback: one running stream, as a DASH manifest and as an HLS playlist. Either can be missing. */
+export interface ResiPlaybackDTO {
+  dash: string | null;
+  hls: string | null;
+}
