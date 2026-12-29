@@ -1119,14 +1119,15 @@ class SampleArchive {
       } else if (out.unreadable > 0 || out.folderGone > 0) {
         // Only the lines not written, so nothing in it is on disk already;
         // written and synced before the file they came from is removed.
-        out.keptAs = name.replace(/\.jsonl$/, `.${out.unreadable > 0 ? "unreadable" : "no-folder"}-${Date.now()}.jsonl`);
-        await atomicWrite(path.join(path.dirname(file), out.keptAs), aside.join(""));
+        const keptAs = name.replace(/\.jsonl$/, `.${out.unreadable > 0 ? "unreadable" : "no-folder"}-${Date.now()}.jsonl`);
+        await atomicWrite(path.join(path.dirname(file), keptAs), aside.join(""));
+        out.keptAs = keptAs;
         await fs.rm(file);
         const notWritten = [
           out.unreadable > 0 ? `${scrub(out.unreadable)} line(s) could not be read and were not written` : "",
           out.folderGone > 0 ? `${scrub(out.folderGone)} row(s) for a folder that is gone were not written` : "",
         ];
-        console.error(`[archive] ${scrub(name)}: ${notWritten.filter(Boolean).join("; ")}; they are kept in ${scrub(out.keptAs)}.`);
+        console.error(`[archive] ${scrub(name)}: ${notWritten.filter(Boolean).join("; ")}; they are kept in ${scrub(keptAs)}.`);
       } else await fs.rm(file);
     } catch (err) {
       console.error(

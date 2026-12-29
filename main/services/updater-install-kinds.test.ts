@@ -31,7 +31,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 import { until } from "./fixtures/within.js";
 import type http from "node:http";
 
@@ -177,19 +177,19 @@ function statusOf(u: InstanceType<typeof Updater>): Record<string, unknown> {
 }
 
 /** What an apply did: its refusal, or what it spawned and said. */
-async function applyOutcome(t: TestContext, act: () => Promise<unknown>, spawned: Spawned[]) {
-  const lines = captureConsole(t, "log", "warn");
+async function applyOutcome(heard: ConsoleRecord, act: () => Promise<unknown>, spawned: Spawned[]) {
+  heard.lines.length = 0;
   try {
     await act();
   } catch (err) {
-    return { refused: (err as Error).message, said: lines.map(norm) };
+    return { refused: (err as Error).message, said: heard.text("log", "warn").map(norm) };
   }
   assert.equal(spawned.length, 1, "one apply spawns once");
   const [s] = spawned;
-  const strategy = /strategy=(\w+)/.exec(lines.join("\n"))?.[1] ?? "bash";
+  const strategy = /strategy=(\w+)/.exec(heard.text("log", "warn").join("\n"))?.[1] ?? "bash";
   const env = Object.fromEntries(READS[strategy].map((k) => [k, s.env[k] ?? ""]));
   for (const k of PROTOCOL_KEYS) assert.ok(s.env[k], `${k} reaches every script`);
-  return { command: norm(s.command), args: s.args.map(norm), cwd: norm(s.cwd), env, said: lines.map(norm) };
+  return { command: norm(s.command), args: s.args.map(norm), cwd: norm(s.cwd), env, said: heard.text("log", "warn").map(norm) };
 }
 
 const brewPresent = BREW_PATHS.some((p) => fs.existsSync(p));
@@ -327,7 +327,7 @@ describe("the check, per install kind and per checkout answer", () => {
     for (const checkout of [true, false]) {
       const cell = `${kind} ${checkout ? "checkout" : "packaged"}` as const;
       it(cell, async (t: TestContext) => {
-        captureConsole(t, "log", "warn");
+        recordConsole(t);
         declare(kind);
         const u = updaterFor(checkout);
         await u.checkForUpdate();
@@ -342,7 +342,7 @@ describe("the check where the cells above do not reach", () => {
   // of the tags: it does not read as "no tags", which followed the branch tip and
   // counted as complete. Nothing new is offered, and the schedule applies nothing.
   it("a checkout whose tag listing fails cannot be checked: nothing new offered, no tip followed", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     declare("git");
     const cold = await updaterFor(true, { noTags: true }).checkForUpdate();
     assert.equal(cold.checkIncomplete?.cause, "tags", "a failed tag listing counted as a complete check");
@@ -364,7 +364,7 @@ describe("the check where the cells above do not reach", () => {
   // manager brings the server back. With no supervisor in the environment, it is
   // the install kind alone.
   it("reports whether the server comes back by itself, per install kind", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const keys = ["INVOCATION_ID", "JOURNAL_STREAM", "XPC_SERVICE_NAME"];
     const saved = keys.map((k) => process.env[k]);
     t.after(() => keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i]))));
@@ -429,12 +429,12 @@ describe("the apply after a check, per install kind and per checkout answer", ()
     for (const checkout of [true, false]) {
       const cell = `${kind} ${checkout ? "checkout" : "packaged"}` as const;
       it(cell, async (t: TestContext) => {
-        captureConsole(t, "log", "warn");
+        const heard = recordConsole(t);
         declare(kind);
         const spawned: Spawned[] = [];
         const u = updaterFor(checkout, { spawned });
         await u.checkForUpdate();
-        const got = await applyOutcome(t, () => u.applyUpdate(), spawned);
+        const got = await applyOutcome(heard, () => u.applyUpdate(), spawned);
         const want = APPLY[cell];
         if (want === null) {
           // Homebrew with brew on this machine: the brew script, from /.
@@ -460,7 +460,7 @@ describe("the apply after a check, per install kind and per checkout answer", ()
   // A script that never asks (Homebrew's: brew restarts the service) is handed no
   // token, so neither it nor brew and its children hold one.
   it("hands a token only to a script that asks the server to stop", { skip: brewPresent ? false : "brew is not installed, so a Homebrew apply refuses" }, async (t: TestContext) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const tokens: Record<string, string | undefined> = {};
     for (const kind of ["tarball", "homebrew"] as const) {
       declare(kind);
@@ -477,7 +477,7 @@ describe("the apply after a check, per install kind and per checkout answer", ()
   });
 
   it("hands the script a token of its own and the wait, and takes the token once", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
     declare("tarball");
     const spawned: Spawned[] = [];
     const u = updaterFor(false, { spawned });
@@ -499,14 +499,18 @@ describe("the apply after a check, per install kind and per checkout answer", ()
     assert.equal(u.exitForUpdate(req(token), open).status, 403, "a token is good for one ask");
     await until(() => left.length === 1, "the way out");
     assert.deepEqual(left, [0], "an accepted ask leaves through exitForRestart's way out, once");
-    const said = [...lines, fs.existsSync(path.join(TMP, "update.log")) ? fs.readFileSync(path.join(TMP, "update.log"), "utf8") : "", JSON.stringify(u.getStatus())].join("\n");
+    const logFile = fs.existsSync(path.join(TMP, "update.log")) ? fs.readFileSync(path.join(TMP, "update.log"), "utf8") : "";
+    const status = JSON.stringify(u.getStatus());
+    const said = [...heard.text("log", "warn", "error"), logFile, status].join("\n");
     assert.match(said, /the update script asked the server to stop for its restart/);
     assert.match(said, /refused a request to stop the server for an update: its token is missing, not this update's, or already used/);
-    assert.ok(!said.includes(token), "the token appeared in a log line, update.log or the status");
+    // The token is absent at every level, so the console is read at every level.
+    const everything = [heard.everything(), logFile, status].join("\n");
+    assert.ok(!everything.includes(token), "the token appeared in a log line, update.log or the status");
   });
 
   it("a deferred restart reaches the git script and the installer alike", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     for (const kind of ["git", "tarball"] as const) {
       declare(kind);
       const spawned: Spawned[] = [];
@@ -519,7 +523,7 @@ describe("the apply after a check, per install kind and per checkout answer", ()
   });
 
   it("a dirty checkout refuses the update and the track switch, each in its own words", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     declare("git");
     const spawned: Spawned[] = [];
     const u = updaterFor(true, { dirty: true, spawned });
@@ -534,7 +538,7 @@ describe("the apply after a check, per install kind and per checkout answer", ()
   // one after a check that failed (offline), and every track switch went ahead
   // over the changes, and the script then failed its merge or carried them across.
   it("a dirty checkout refuses with no check run, and after a check that failed", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     declare("git");
     const spawned: Spawned[] = [];
     const fresh = updaterFor(true, { dirty: true, spawned });
@@ -549,19 +553,19 @@ describe("the apply after a check, per install kind and per checkout answer", ()
   });
 
   it("an unrecognised install refuses a track switch before anything else", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     declare("docker");
     const u = updaterFor(false);
     await assert.rejects(u.switchTrack("main"), { message: unrecognised.updateBlockedReason });
   });
 
   it("a track switch on a checkout checks out the other track's newest tag", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     declare("git");
     const spawned: Spawned[] = [];
     const u = updaterFor(true, { spawned });
     await u.checkForUpdate();
-    const got = await applyOutcome(t, () => u.switchTrack("main"), spawned);
+    const got = await applyOutcome(heard, () => u.switchTrack("main"), spawned);
     assert.deepEqual(got, {
       ...GIT_SPAWN,
       env: gitEnv({ STAGE_UPDATE_BRANCH: "main", STAGE_UPDATE_CHECKOUT: "1", STAGE_UPDATE_TAG: "", STAGE_UPDATE_TAG_COMMIT: "" }),
@@ -573,7 +577,7 @@ describe("the apply after a check, per install kind and per checkout answer", ()
   for (const [kind, checkout, held] of [["git", true, "1"], ["tarball", false, "1"], ["homebrew", false, ""]] as const) {
     it(`${kind}: an apply that asks to defer its restart ${held ? "hands the script the request" : "is not handed it"}`, async (t: TestContext) => {
       if (kind === "homebrew" && !brewPresent) return t.skip("needs brew on this machine, like the cells above");
-      captureConsole(t, "log", "warn");
+      recordConsole(t);
       declare(kind);
       const spawned: Spawned[] = [];
       const u = updaterFor(checkout, { spawned });
@@ -588,11 +592,11 @@ describe("the apply after a check, per install kind and per checkout answer", ()
     const saved = process.env.STAGE_UPDATE_TAG;
     process.env.STAGE_UPDATE_TAG = "v9.9.9";
     t.after(() => (saved === undefined ? delete process.env.STAGE_UPDATE_TAG : (process.env.STAGE_UPDATE_TAG = saved)));
-    captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     declare("git");
     const spawned: Spawned[] = [];
     const u = updaterFor(true, { noTags: true, spawned });
-    const got = (await applyOutcome(t, () => u.switchTrack("main"), spawned)) as { env: Record<string, string>; said: string[] };
+    const got = (await applyOutcome(heard, () => u.switchTrack("main"), spawned)) as { env: Record<string, string>; said: string[] };
     assert.equal(got.env.STAGE_UPDATE_TAG, "", "a tagless apply must not hand the script a tag the server inherited");
     assert.equal(got.env.STAGE_UPDATE_BRANCH, "main");
     assert.equal(got.env.STAGE_UPDATE_CHECKOUT, "1");
@@ -600,11 +604,11 @@ describe("the apply after a check, per install kind and per checkout answer", ()
   });
 
   it("a track switch on a tarball install pins the newest published release on that track", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     declare("tarball");
     const spawned: Spawned[] = [];
     const u = updaterFor(false, { spawned });
-    const got = (await applyOutcome(t, () => u.switchTrack("main"), spawned)) as { env: Record<string, string>; cwd: string };
+    const got = (await applyOutcome(heard, () => u.switchTrack("main"), spawned)) as { env: Record<string, string>; cwd: string };
     assert.equal(got.cwd, "/");
     assert.equal(got.env.STAGE_TRACK, "main");
     assert.equal(got.env.STAGE_VERSION, "");
@@ -615,7 +619,7 @@ describe("the apply after a check, per install kind and per checkout answer", ()
 
 describe("the restart decision, once the script reports", () => {
   async function started(t: TestContext) {
-    const lines = captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     declare("tarball");
     const u = updaterFor(false);
     await u.checkForUpdate();
@@ -626,30 +630,30 @@ describe("the restart decision, once the script reports", () => {
         path.join(TMP, "update-result.json"),
         JSON.stringify({ ok, finishedAt: new Date(Date.now() + 1000).toISOString(), log: ok ? "" : "npm ci failed", ...extra }),
       );
-    return { u, lines, report };
+    return { u, heard, report };
   }
 
   it("a script that succeeded with no restart pending restarts into the new version", async (t: TestContext) => {
-    const { u, lines, report } = await started(t);
+    const { u, heard, report } = await started(t);
     report(true);
     await until(() => u.getStatus().step === "restarting", "the poller to read the result", 5000);
     assert.equal(u.getStatus().phase, "updating");
-    assert.ok(lines.includes("[updater] build succeeded — restarting into the new version"), JSON.stringify(lines));
+    assert.ok(heard.text("log", "warn").includes("[updater] build succeeded — restarting into the new version"), JSON.stringify(heard.text("log", "warn")));
   });
 
   it("a deferred restart leaves the new build waiting for the operator", async (t: TestContext) => {
-    const { u, lines, report } = await started(t);
+    const { u, heard, report } = await started(t);
     fs.writeFileSync(path.join(TMP, "update-restart-pending"), "now");
     report(true);
     await until(() => u.getStatus().phase === "idle", "the poller to read the result", 5000);
     const s = u.getStatus();
     assert.equal(s.step, null);
     assert.equal(s.restartPending, true);
-    assert.ok(lines.includes("[updater] build applied — restart deferred until the operator takes it"), JSON.stringify(lines));
+    assert.ok(heard.text("log", "warn").includes("[updater] build applied — restart deferred until the operator takes it"), JSON.stringify(heard.text("log", "warn")));
   });
 
   it("a script that finished with nothing to install restarts nothing, and is not a failure", async (t: TestContext) => {
-    const { u, lines, report } = await started(t);
+    const { u, heard, report } = await started(t);
     assert.notEqual((await updateNoticesStore.load()).justUpdated, null, "the apply wrote its notice before the run");
     report(true, { unchanged: true });
     await until(() => u.getStatus().phase === "idle", "the poller to read the result", 5000);
@@ -659,19 +663,20 @@ describe("the restart decision, once the script reports", () => {
     assert.equal(s.lastResult?.ok, true);
     assert.equal(s.lastResult?.unchanged, true);
     await until(async () => (await updateNoticesStore.load()).justUpdated === null, "the notice written before the run to be taken back", 5000);
-    assert.ok(lines.includes("[updater] the update finished with nothing to install; the server keeps running"), JSON.stringify(lines));
-    assert.ok(!lines.some((l) => /restarting|FAILED/.test(l)), JSON.stringify(lines));
+    assert.ok(heard.text("log", "warn").includes("[updater] the update finished with nothing to install; the server keeps running"), JSON.stringify(heard.text("log", "warn")));
+    // Said at no level, so every level is read.
+    assert.ok(!heard.text().some((l) => /restarting|FAILED/.test(l)), JSON.stringify(heard.text()));
   });
 
   it("a failed script leaves the server running and says so", async (t: TestContext) => {
-    const { u, lines, report } = await started(t);
+    const { u, heard, report } = await started(t);
     report(false);
     await until(() => u.getStatus().phase === "idle", "the poller to read the result", 5000);
     const s = u.getStatus();
     assert.equal(s.step, null);
     assert.equal(s.lastResult?.ok, false);
     assert.equal(s.lastResult?.log, "npm ci failed");
-    assert.ok(lines.includes("[updater] update to v1.10.0-beta.31 FAILED — server left running on the current version (see update.log)"), JSON.stringify(lines));
+    assert.ok(heard.text("log", "warn").includes("[updater] update to v1.10.0-beta.31 FAILED — server left running on the current version (see update.log)"), JSON.stringify(heard.text("log", "warn")));
   });
 });
 
@@ -682,7 +687,7 @@ describe("the restart decision, once the script reports", () => {
 // the release it had confirmed stays offered; nothing new can appear without a read.
 describe("a packaged install while GitHub's releases cannot be read", () => {
   it("keeps the release it confirmed on offer, says the list cannot be read, and clears that once it can", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     declare("tarball");
     let up = true;
     const u = new Updater({
@@ -704,7 +709,7 @@ describe("a packaged install while GitHub's releases cannot be read", () => {
   });
 
   it("says a failed release check once per stretch, not once per check", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     declare("tarball");
     const u = new Updater({
       git: noRepoGit,
@@ -714,8 +719,9 @@ describe("a packaged install while GitHub's releases cannot be read", () => {
       version: () => "1.10.0-beta.30",
     });
     for (let i = 0; i < 3; i++) await u.checkForUpdate();
-    assert.deepEqual(lines.filter((l) => /the release check failed/.test(l)), [], "each failed check said so again");
-    assert.equal(lines.filter((l) => /^\[updater\] cannot check for updates/.test(l)).length, 1);
+    // Said at no level, so every level is read.
+    assert.deepEqual(heard.text().filter((l) => /the release check failed/.test(l)), [], "each failed check said so again");
+    assert.equal(heard.text("log", "warn").filter((l) => /^\[updater\] cannot check for updates/.test(l)).length, 1);
   });
 });
 
@@ -761,16 +767,16 @@ describe("a checkout after an update that failed", () => {
 
   /** An updater whose apply of NEW has just failed. */
   async function failedOnce(t: TestContext, spawned: Spawned[] = []) {
-    const lines = captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     const u = make(spawned);
     await u.checkForUpdate();
     await u.applyUpdate();
     await until(() => u.getStatus().phase === "idle", "the poller to read the failed result", 5000);
-    return { u, lines };
+    return { u, heard };
   }
 
   it("shows the version still running, the failure and its reason, and still offers the release", async (t: TestContext) => {
-    const { u, lines } = await failedOnce(t);
+    const { u, heard } = await failedOnce(t);
     const s = await u.checkForUpdate();
     assert.equal(s.currentTag, OLD, "the moved HEAD was reported as running");
     assert.equal(s.targetTag, NEW);
@@ -778,7 +784,7 @@ describe("a checkout after an update that failed", () => {
     assert.deepEqual(s.failedUpdate, { tag: NEW, failedAt: s.lastResult?.finishedAt, dismissed: false });
     assert.match(s.lastResult?.log ?? "", /npm run build failed$/);
     assert.equal(retryHeld(s), true);
-    assert.ok(lines.includes(`[updater] update to ${NEW} FAILED — server left running on the current version (see update.log)`), JSON.stringify(lines));
+    assert.ok(heard.text("log", "warn").includes(`[updater] update to ${NEW} FAILED — server left running on the current version (see update.log)`), JSON.stringify(heard.text("log", "warn")));
   });
 
   it("Try again runs the same release, says so, and a second failure keeps it offered", async (t: TestContext) => {
@@ -788,7 +794,7 @@ describe("a checkout after an update that failed", () => {
     setAppTimeZone("Pacific/Auckland");
     t.after(() => setAppTimeZone(null));
     finishAt = "2099-01-02T03:04:05.000Z";
-    const { u, lines } = await failedOnce(t, spawned);
+    const { u, heard } = await failedOnce(t, spawned);
     const first = u.getStatus().failedUpdate?.failedAt;
     await new Promise((r) => setTimeout(r, 5));
     await u.applyUpdate();
@@ -796,7 +802,7 @@ describe("a checkout after an update that failed", () => {
     assert.equal(spawned[1].env.STAGE_UPDATE_TAG, NEW, "Try again ran another release");
     assert.equal(first, "2099-01-02T03:04:05.000Z");
     // In the app's zone, as the schedule's hold line says it, never a UTC instant.
-    assert.ok(lines.includes(`[updater] trying ${NEW} again by hand; it failed at 16:04 Friday 2 Jan`), JSON.stringify(lines));
+    assert.ok(heard.text("log", "warn").includes(`[updater] trying ${NEW} again by hand; it failed at 16:04 Friday 2 Jan`), JSON.stringify(heard.text("log", "warn")));
     await until(() => u.getStatus().phase === "idle", "the poller to read the second failure", 5000);
     const s = await u.checkForUpdate();
     assert.equal(s.failedUpdate?.tag, NEW);
@@ -822,7 +828,7 @@ describe("a checkout after an update that failed", () => {
   // release's verified signed manifest, so the release stays offered even with
   // nothing confirmed in memory (a restart during the outage).
   it("keeps Try again on offer while GitHub's releases cannot be read, a restart included", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     let readable = true;
     const u = updaterFor(true, { head: () => head, onSpawn: script, releases: async () => {
       if (!readable) throw new Error("Release check failed: GitHub answered 503");
@@ -848,7 +854,7 @@ describe("a checkout after an update that failed", () => {
   // recorded: its failure named as that release, the hold on the wrong one.
   it("an update whose release cannot be recorded does not start, says why, and the last failure keeps its name", async (t: TestContext) => {
     const spawned: Spawned[] = [];
-    const { u, lines } = await failedOnce(t, spawned);
+    const { u, heard } = await failedOnce(t, spawned);
     const real = updateNoticesStore.update.bind(updateNoticesStore);
     let refusals = 0;
     t.mock.method(updateNoticesStore, "update", (async (...args: Parameters<typeof real>) => {
@@ -858,7 +864,7 @@ describe("a checkout after an update that failed", () => {
     await assert.rejects(() => u.applyUpdate(), { message: "Updates cannot start: update-notices.json in the data folder cannot be written (ENOSPC: no space left on device). They start again once it can be." });
     assert.equal(spawned.length, 1, "an update started with the previous release still recorded");
     assert.equal(u.getStatus().failedUpdate?.tag, NEW);
-    assert.ok(lines.includes("[updater] Updates cannot start: update-notices.json in the data folder cannot be written (ENOSPC: no space left on device). They start again once it can be."), JSON.stringify(lines));
+    assert.ok(heard.text("log", "warn").includes("[updater] Updates cannot start: update-notices.json in the data folder cannot be written (ENOSPC: no space left on device). They start again once it can be."), JSON.stringify(heard.text("log", "warn")));
   });
 
   it("an update recorded and then refused at launch puts the last failure's record back", async (t: TestContext) => {
@@ -876,7 +882,7 @@ describe("a checkout after an update that failed", () => {
   // naming it (pulled, or never published): Try again is the operator's, and the
   // schedule must not aim at it.
   it("HEAD on an unconfirmed release after a failed update: Try again offered, the schedule does nothing", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     let listed = RELEASES;
     const u = updaterFor(true, { head: () => head, onSpawn: script, releases: async () => listed });
     await u.checkForUpdate();
@@ -984,7 +990,7 @@ describe("a checkout after an update that failed", () => {
   // should be, permissions) says nothing either way: no half-built notice, and the
   // check is not thrown away for it. Said once.
   it("a build record that cannot be read costs the check nothing, and the notice says what it cannot tell", async (t: TestContext) => {
-    const { lines } = await failedOnce(t);
+    const { heard } = await failedOnce(t);
     await updateNoticesStore.reload();
     const builtRev = path.join(ROOT, "build", ".built-rev");
     fs.rmSync(builtRev, { recursive: true, force: true });
@@ -998,7 +1004,7 @@ describe("a checkout after an update that failed", () => {
     // What is true: the server runs the failed release, and whether its build finished
     // cannot be told. The notice says the pages MAY still be the earlier release's.
     assert.deepEqual(s.failedUpdate?.halfInstalled, { pagesFrom: OLD, unsure: true }, "a half-built server with an unreadable record said nothing of its pages");
-    assert.equal(lines.filter((l) => /^\[updater\] could not read the record of the last finished build/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(heard.text("log", "warn").filter((l) => /^\[updater\] could not read the record of the last finished build/.test(l)).length, 1, JSON.stringify(heard.text("log", "warn")));
   });
 
   // The power goes while a Try again runs, before its script has written a result.
@@ -1036,7 +1042,7 @@ describe("a checkout after an update that failed", () => {
   // The fourth review's repros, kept: each broke the invariant that the schedule never
   // re-applies a release that failed here, or shows an installed one as failed.
   it("REVIEW-A a track switch that pins no tag keeps the failed release held", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     let broken = false;
     const tags = () => { if (broken) throw new Error("fatal: offline"); return [NEW, OLD]; };
     const u = updaterFor(true, { head: () => head, onSpawn: script, tags });
@@ -1055,8 +1061,7 @@ describe("a checkout after an update that failed", () => {
   });
 
   it("REVIEW-B2 a corrupt update record set aside keeps the schedule off the failed release", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn", "error");
-    await failedOnce(t);
+    const { heard } = await failedOnce(t);
     await new Promise((r) => setTimeout(r, 300));
     const file = path.join(TMP, "update-notices.json");
     assert.ok(fs.existsSync(file), "store file at " + file);
@@ -1065,7 +1070,7 @@ describe("a checkout after an update that failed", () => {
     await updateNoticesStore.reload();
     const s = await make().checkForUpdate();
     const aside = fs.readdirSync(TMP).filter((f) => f.startsWith("update-notices.json.corrupt-"));
-    assert.ok(aside.length > 0 || lines.some((l) => /update-notices\.json.*could not be parsed/.test(l)), "corrupt file was not read: " + JSON.stringify(fs.readdirSync(TMP)));
+    assert.ok(aside.length > 0 || heard.text("error").some((l) => /update-notices\.json.*could not be parsed/.test(l)), "corrupt file was not read: " + JSON.stringify(fs.readdirSync(TMP)));
     assert.equal(s.lastResult?.ok, false);
     assert.notEqual(s.autoApplyBlocked, undefined, `REVIEW-B2 hold lost: targetTag=${s.targetTag} failedUpdate=${JSON.stringify(s.failedUpdate)}`);
   });
@@ -1138,7 +1143,7 @@ describe("a checkout after an update that failed", () => {
   // is named and the schedule does not apply it again (updater-fail-closed.test.ts has a
   // row per packaged kind and state).
   it("names the release on a packaged install, and the schedule does not retry it", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     declare("tarball");
     const u = updaterFor(false, { onSpawn: script });
     await u.checkForUpdate();

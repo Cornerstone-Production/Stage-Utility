@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { describe, it, mock } from "node:test";
+import { describe, it } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-home-route-");
@@ -64,14 +65,13 @@ describe("/api/home/snoozes", () => {
     }
   });
 
-  it("a snooze that cannot be saved is a thrown failure (the server answers 500), not a 201", async () => {
+  it("a snooze that cannot be saved is a thrown failure (the server answers 500), not a 201", async (t) => {
     await fs.rm(path.join(TMP, "home-snoozes.json"), { force: true });
     await fs.mkdir(path.join(TMP, "home-snoozes.json"));
-    const errors = mock.method(console, "error", () => {});
+    recordConsole(t);
     try {
       await assert.rejects(callRoute(homeRoutes, "/api/home/snoozes", { method: "POST", body: { key: "save:fail", severity: "warn" } }));
     } finally {
-      errors.mock.restore();
       await fs.rmdir(path.join(TMP, "home-snoozes.json"));
     }
     assert.ok(!homeSnoozes.state().snoozes.some((s) => s.key === "save:fail"));

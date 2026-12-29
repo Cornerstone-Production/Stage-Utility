@@ -392,9 +392,10 @@ pages show the real data from then on, but saves stay refused until the restart.
 
 A file that reads but will not parse, or holds valid JSON of a kind the store
 does not keep (`null`, a number, a list where it keeps an object), is different:
-it is moved aside whole as `<file>.corrupt-<time>`, named on a `[data-store]`
-line, and the store starts from its defaults and takes saves at once. Recover
-what it held from that copy.
+it is moved aside whole as `<file>.corrupt-<time>` (or copied there, when
+another program holds it and it will not move), named on a `[data-store]` line,
+and the store starts from its defaults and takes saves at once. Recover what it
+held from that copy.
 
 Start-up never replaces screens or views it did not create. Only a server with
 no views and no screens stored is set up as new (Display 1, or the screens of a

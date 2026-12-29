@@ -20,6 +20,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { strToU8, zipSync } from "fflate";
+import { recordConsole } from "./fixtures/console-record.js";
 import { attendanceRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -80,7 +81,6 @@ const { StoreReadError } = await import("./data-store.js");
 const { handlerErrorStatus } = await import("./remote-server.js");
 const { historyRoutes } = await import("./routes/history-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 /** An archive holding the torn service, as if from another box. */
 function archiveOfTorn(): Uint8Array {
@@ -119,7 +119,7 @@ async function untouched(): Promise<void> {
 
 describe("with a history record that could not be read", () => {
   it("an import refuses, rather than taking that service for new", async (t) => {
-    captureConsole(t, "error"); // the store says so at its first load
+    recordConsole(t); // the store says so at its first load
     await assert.rejects(importArchive(archiveOfTorn(), { mode: "skip" }), isStoreReadError);
     await untouched();
   });
@@ -138,7 +138,7 @@ describe("with a history record that could not be read", () => {
   });
 
   it("a scheduled backup with the archive writes nothing, rather than a config copy per retry", async (t) => {
-    captureConsole(t, "error");
+    recordConsole(t);
     const { backupScheduler, DEFAULT_BACKUP_SCHEDULE } = await import("./backup-scheduler.js");
     const { settingsStore } = await import("./settings-store.js");
     await settingsStore.patch({ backupSchedule: { ...DEFAULT_BACKUP_SCHEDULE, enabled: true, includeArchive: true } });
@@ -203,7 +203,7 @@ describe("with a history record that could not be read", () => {
   });
 
   it("a recorder's save for that service is held beside the file, not refused", async (t) => {
-    captureConsole(t, "error");
+    recordConsole(t);
     await attendanceStore.upsert(attendance(TORN, `${DATE}T14:50:00.000Z`));
     await untouched();
     const held = (await fs.readdir(path.dirname(TORN_FILE))).filter((n) => n.startsWith("st1-p1-torn.json.held-"));

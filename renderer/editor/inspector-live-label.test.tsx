@@ -4,22 +4,21 @@
 // wall-status-unknown.test.tsx has it.)
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import type { ReactNode } from "react";
+import { after, describe, test } from "node:test";
 
-import { settle, installRenderDom, unmountAndTeardown } from "../test-dom.js";
+import { settle, installRenderDom } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { NoStream } from "../test-fixtures/no-stream.js";
 
 const teardown = installRenderDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
-const { render, cleanup } = await import("@testing-library/react");
-const React = await import("react");
+const { render, cleanup, client } = await appProviders();
 const { ObsLiveLabel, ReaperLiveLabel } = await import("./inspector.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 /** What the recorders answer to the one render in hand. */
 let obsStatus: object = {};
@@ -29,12 +28,13 @@ fakeNetwork({
   "GET /api/reaper/status": () => reaperStatus,
 });
 
-async function labelFor(el: unknown, obs: object, reaper: object = {}): Promise<string> {
+async function labelFor(el: ReactNode, obs: object, reaper: object = {}): Promise<string> {
   obsStatus = obs;
   reaperStatus = reaper;
   try {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-    const view = render(React.createElement(QueryClientProvider, { client: qc }, el as never));
+    // Each label is read from an empty cache, as a page opened afresh: the same status is answered differently in turn.
+    client().clear();
+    const view = render(el);
     for (let i = 0; i < 6; i++) await settle();
     return view.container.textContent ?? "";
   } finally {
@@ -43,7 +43,7 @@ async function labelFor(el: unknown, obs: object, reaper: object = {}): Promise<
 }
 
 const OBS_ON = { connected: true, recording: false, recordPaused: false, streaming: false, virtualCam: false };
-const mode = (m: string) => React.createElement(ObsLiveLabel, { mode: m });
+const mode = (m: string) => <ObsLiveLabel mode={m} />;
 
 describe("OBS's live line", () => {
   test("each mode watches its own output", async () => {
@@ -61,7 +61,7 @@ describe("OBS's live line", () => {
 });
 
 describe("REAPER's live line", () => {
-  const reaper = (r: object) => labelFor(React.createElement(ReaperLiveLabel), {}, r);
+  const reaper = (r: object) => labelFor(<ReaperLiveLabel />, {}, r);
   test("recording, idle and not connected", async () => {
     assert.equal(await reaper({ connected: true, recording: true }), "Recording now");
     assert.equal(await reaper({ connected: true, recording: false }), "Connected · idle");

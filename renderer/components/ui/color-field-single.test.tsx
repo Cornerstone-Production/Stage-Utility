@@ -33,9 +33,10 @@
 
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
-import { installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
@@ -59,43 +60,20 @@ class FakeEventSource {
 
 // After installDom(), never before: a static import evaluates first and React
 // would come up with no document.
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, fireEvent } = await appProviders();
 const { ColorField } = await import("./color-field.js");
 const { PaletteIcon } = await import("lucide-react");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await settle();
-});
-
-const withQuery = (children: React.ReactNode) =>
-  React.createElement(
-    QueryClientProvider,
-    { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-    children,
-  );
+after(teardown);
 
 /** N colour fields side by side, as the Screens page draws one per card. */
 const drawFields = (n: number, icon?: Parameters<typeof ColorField>[0]["icon"]) =>
   render(
-    withQuery(
-      React.createElement(
-        "div",
-        null,
-        ...Array.from({ length: n }, (_, i) =>
-          React.createElement(ColorField, {
-            key: i,
-            value: "#3b82f6",
-            onChange: () => {},
-            label: `Colour ${i + 1}`,
-            icon,
-          }),
-        ),
-      ),
-    ),
+    <div>
+      {Array.from({ length: n }, (_, i) => (
+        <ColorField key={i} value="#3b82f6" onChange={() => {}} label={`Colour ${i + 1}`} icon={icon} />
+      ))}
+    </div>,
   );
 
 const triggers = (): HTMLButtonElement[] =>

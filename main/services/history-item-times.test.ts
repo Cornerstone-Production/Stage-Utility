@@ -17,6 +17,7 @@ import {
 } from "./history-item-times.js";
 import { rebuildTimelineRecord, type EventRow } from "./archive/rebuild.js";
 import type { ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { timelineRecord } from "./fixtures/history-records.js";
 
 const START = "2026-09-17T20:15:00.000Z";
@@ -367,7 +368,7 @@ describe("carryItemTimeEdits: a rebuilt run list that differs from the stored on
     assert.equal(overlaidTimeline(rebuilt).itemTimeEdits, undefined, "and it is gone, not left as a silent orphan");
   });
 
-  test("a READ never logs — orphaning is reported where it happens", () => {
+  test("a READ never logs — orphaning is reported where it happens", (t) => {
     // overlaidTimeline runs on every SSE push, every poll and every hello burst.
     // Warning there printed the same line hundreds of times in one service while
     // saying nothing about which operation caused it.
@@ -375,18 +376,10 @@ describe("carryItemTimeEdits: a rebuilt run list that differs from the stored on
       [preroll()],
       [{ itemId: "gone", sequence: 7, endedAt: PREROLL_FIXED_END, editedAt: END }],
     );
-    const lines: unknown[][] = [];
-    const warn = console.warn;
-    const log = console.log;
-    console.warn = (...a: unknown[]) => void lines.push(a);
-    console.log = (...a: unknown[]) => void lines.push(a);
-    try {
-      for (let i = 0; i < 5; i++) overlaidTimeline(rec);
-    } finally {
-      console.warn = warn;
-      console.log = log;
-    }
-    assert.deepEqual(lines, [], `a read logged: ${JSON.stringify(lines)}`);
+    const said = recordConsole(t);
+    for (let i = 0; i < 5; i++) overlaidTimeline(rec);
+    // "Never logs", so it reads every level, not only the warn and log the old capture took.
+    assert.deepEqual(said.text(), [], "a read logged");
   });
 
   test("carryItemTimeEdits names the orphans rather than swallowing them", () => {

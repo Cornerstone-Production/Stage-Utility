@@ -18,9 +18,10 @@
 // Every id and glyph name below is INVENTED. This is a public repository.
 
 import assert from "node:assert/strict";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
-import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 import type { View } from "@main/types/views";
@@ -71,19 +72,15 @@ class FakeEventSource {
 }
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, fireEvent } = await appProviders();
 const React = (await import("react")).default;
+const { renderToStaticMarkup } = await import("react-dom/server");
 const { ConsoleRailIcon } = await import("../../components/console-rail-icon.js");
 const { IconTint } = await import("../../components/icon-tint.js");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { resolveIcon } = await import("../../components/icon-set.js");
 const { SlidersHorizontalIcon, MonitorIcon } = await import("lucide-react");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await settle();
-});
+after(teardown);
 
 describe("where a screen's icon is stored", () => {
   test("a screen showing a control surface uses the VIEW's key", () => {
@@ -167,12 +164,12 @@ function glyphOf(root: HTMLElement): string {
   return svg.innerHTML;
 }
 
-/** The same, for an icon rendered on its own, so the comparison is version-proof. */
+/** The same, for an icon drawn on its own, so the comparison is version-proof. Drawn to markup and
+ *  not rendered: a second render would put a second Toaster and ConfirmHost on the page. */
 function glyphFor(icon: Parameters<typeof React.createElement>[0]): string {
-  const c = render(React.createElement(icon)).container;
-  const html = glyphOf(c);
-  c.remove();
-  return html;
+  const host = document.createElement("div");
+  host.innerHTML = renderToStaticMarkup(React.createElement(icon));
+  return glyphOf(host);
 }
 
 describe("the console tab reads that same key", () => {
@@ -190,8 +187,6 @@ describe("the console tab reads that same key", () => {
       "the chosen glyph is indistinguishable from the fallback, so this proves nothing",
     );
 
-    // Drawn before the wait: glyphFor renders, and a render inside eventually's act
-    // scope is not committed until the scope ends.
     const expected = glyphFor(chosen);
     const container = drawRail(false);
     await settle();
@@ -243,21 +238,15 @@ describe("a glyph set before the key moved", () => {
       "the legacy glyph is indistinguishable from the card's built-in one, so this proves nothing",
     );
 
-    // Wrapped as the operator app wraps it (renderer/app/index.tsx) — IconTint's
-    // tooltip refuses to render without the provider.
     const container = render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(IconTint, {
-          // Nothing is stored under this key — the operator set the icon before
-          // the card was re-keyed, so it is all sitting under the old one.
-          itemKey: "console-invented-unset",
-          legacyKey: LEGACY_KEY,
-          icon: MonitorIcon,
-          label: "Invented Screen",
-        }),
-      ),
+      React.createElement(IconTint, {
+        // Nothing is stored under this key — the operator set the icon before
+        // the card was re-keyed, so it is all sitting under the old one.
+        itemKey: "console-invented-unset",
+        legacyKey: LEGACY_KEY,
+        icon: MonitorIcon,
+        label: "Invented Screen",
+      }),
     ).container;
     await settle();
 

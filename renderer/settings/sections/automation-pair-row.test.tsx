@@ -7,18 +7,16 @@
 // pair itself, and left passing through that rewrite: the row's own output is
 // the contract, not the props.
 //
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND — see
-// automation-rule-row.test.tsx for why.
-//
 // NOT unit-tested here, and driven in a browser instead: the badge's amber and
 // the row's hover fill. jsdom loads no stylesheet.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import type { Rule } from "@main/types/automation";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
@@ -64,24 +62,20 @@ const net = fakeNetwork({
   "POST /api/automation/rules/:id/run": { outcome: "fired", detail: "x" },
 });
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { client, render, cleanup, act, fireEvent } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
-async function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab: "commands" })),
-    ),
-  );
+/** The page of the latest mount: what the page shows is looked for inside it. */
+let page: HTMLElement;
+async function mount(): Promise<void> {
+  page = render(<AutomationSection tab="commands" />).container;
   await settle();
+}
+
+/** A second load in the same test: the page is gone and the cache with it, as a fresh client would have it. */
+function unmount(): void {
+  cleanup();
+  client().clear();
 }
 
 const issue = (key: string, label: string): Issue => ({ key, label, message: "Required", step: "action" });
@@ -97,7 +91,7 @@ const half = (which: "on" | "off", over: Partial<Served> = {}): Served => ({
 });
 
 const row = (): Element => {
-  const r = document.querySelector('[data-cue-pair-row="projectors"]');
+  const r = page.querySelector('[data-cue-pair-row="projectors"]');
   assert.ok(r, "no pair row rendered");
   return r!;
 };
@@ -109,16 +103,7 @@ beforeEach(() => {
   DISARMED = false;
   net.requests.length = 0;
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("a pair row's Needs setup badge", () => {
   test("counts both halves' issues together and names them all", async () => {
@@ -135,7 +120,7 @@ describe("a pair row's Needs setup badge", () => {
     await mount();
     assert.equal(badge()?.getAttribute("data-needs-setup"), "1");
     assert.match(badge()?.getAttribute("title") ?? "", /Meter/);
-    cleanup();
+    unmount();
     SERVED = [half("on"), half("off", { issues: [issue("b", "Target")] })];
     await mount();
     assert.equal(badge()?.getAttribute("data-needs-setup"), "1");
@@ -154,7 +139,7 @@ describe("a pair row's Needs setup badge", () => {
     SERVED = [on, off];
     await mount();
     assert.equal(badge()?.getAttribute("data-needs-setup"), "1");
-    cleanup();
+    unmount();
     const bare = half("off");
     delete bare.issues;
     const bareOn = half("on");
@@ -176,7 +161,7 @@ describe("a pair row's service-guard marker", () => {
     SERVED = [half("on", { conditions: [{ id: GUARD_ID, params: {} }] }), half("off")];
     await mount();
     assert.equal(guard(), "off");
-    cleanup();
+    unmount();
     SERVED = [half("on"), half("off", { conditions: [{ id: GUARD_ID, params: {} }] })];
     await mount();
     assert.equal(guard(), "off");
@@ -193,7 +178,7 @@ describe("a pair row's actions", () => {
     await mount();
     assert.equal(document.querySelector('[role="dialog"]'), null);
     await act(async () => {
-      fireEvent.click(document.querySelector('[aria-label="Projectors pair"]')!);
+      fireEvent.click(page.querySelector('[aria-label="Projectors pair"]')!);
     });
     await settle();
     assert.ok(document.querySelector('[role="dialog"]'), "pressing the pair row opened no editor");
@@ -201,7 +186,7 @@ describe("a pair row's actions", () => {
 
   test("each Run posts to its own half, and the result lines name the half", async () => {
     await mount();
-    const run = (id: string) => document.querySelector<HTMLButtonElement>(`[data-run-button][data-run-rule="${id}"]`)!;
+    const run = (id: string) => page.querySelector<HTMLButtonElement>(`[data-run-button][data-run-rule="${id}"]`)!;
     await act(async () => {
       fireEvent.click(run("rule-off"));
     });

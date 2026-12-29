@@ -9,7 +9,7 @@ import * as fs from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { scratchDir } from "./fixtures/scratch-dir.js";
 import { KeyedQueue, WriteQueue, atomicWrite, isWriteTempName, stageWrite } from "./write-queue.js";
 
@@ -201,19 +201,20 @@ describe("atomicWrite", () => {
     assert.match(String(failure), /EIO/);
   });
 
-  test("a directory that refuses a sync does not fail a write that landed, and is said once", { skip: process.platform === "win32" }, async () => {
+  test("a directory that refuses a sync does not fail a write that landed, and is said once", { skip: process.platform === "win32" }, async (t) => {
     // The rename has landed by then: failing the write would have the caller
     // treat as unsaved a file that is already on disk.
     const file = path.join(DIR, "refused.json");
     const refuse = async () => {
       throw Object.assign(new Error("EINVAL: invalid argument, fsync"), { code: "EINVAL" });
     };
+    const said = recordConsole(t);
     let lines: string[] = [];
     await recording(async () => {
-      lines = await captureConsoleDuringAsync(["warn", "error"], async () => {
-        await atomicWrite(file, "one");
-        await atomicWrite(file, "two");
-      });
+      said.lines.length = 0;
+      await atomicWrite(file, "one");
+      await atomicWrite(file, "two");
+      lines = said.text("warn", "error");
     }, refuse);
     assert.equal(await fs.readFile(file, "utf8"), "two");
     assert.equal(lines.length, 1, lines.join("\n"));

@@ -22,20 +22,17 @@ import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
 
 import { installDom } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installDom();
 
-const { render, cleanup } = await import("@testing-library/react");
+const { render } = await appProviders();
 const { Checkbox } = await import("./checkbox.js");
 const { Radio, RadioGroup } = await import("./radio.js");
 const { Switch } = await import("./switch.js");
 const { Tooltip } = await import("./tooltip.js");
-const { TooltipProvider } = await import("./tooltip-provider.js");
 
-after(() => {
-  cleanup();
-  teardown();
-});
+after(teardown);
 
 /**
  * Every attribute condition a Tailwind variant chain places on a utility.
@@ -89,9 +86,9 @@ function assertActiveLookApplies(el: Element, what: string): void {
 describe("a checked control inside a Tooltip still paints as checked", () => {
   test("Checkbox", () => {
     const { container } = render(
-      <TooltipProvider><Tooltip label="Counted in the service timers">
+      <Tooltip label="Counted in the service timers">
         <Checkbox checked onCheckedChange={() => {}} />
-      </Tooltip></TooltipProvider>,
+      </Tooltip>,
     );
     const box = container.querySelector('[role="checkbox"]');
     assert.ok(box, "no checkbox rendered");
@@ -104,13 +101,11 @@ describe("a checked control inside a Tooltip still paints as checked", () => {
     // group and the item is untouched — a version of this test that did that
     // passed on the unfixed component, for the wrong reason.
     const { container } = render(
-      <TooltipProvider>
-        <RadioGroup value="a">
-          <Tooltip label="Pick this one">
-            <Radio value="a" />
-          </Tooltip>
-        </RadioGroup>
-      </TooltipProvider>,
+      <RadioGroup value="a">
+        <Tooltip label="Pick this one">
+          <Radio value="a" />
+        </Tooltip>
+      </RadioGroup>,
     );
     const radio = container.querySelector('[role="radio"]');
     assert.ok(radio, "no radio rendered");
@@ -119,9 +114,9 @@ describe("a checked control inside a Tooltip still paints as checked", () => {
 
   test("Switch", () => {
     const { container } = render(
-      <TooltipProvider><Tooltip label="On or off">
+      <Tooltip label="On or off">
         <Switch checked onCheckedChange={() => {}} />
-      </Tooltip></TooltipProvider>,
+      </Tooltip>,
     );
     const sw = container.querySelector('[role="switch"]');
     assert.ok(sw, "no switch rendered");
@@ -135,9 +130,9 @@ describe("the mechanism, written down so the fix is not undone by accident", () 
     // asChild — the three tests above become trivially true and this one goes
     // red to say so, rather than leaving them passing for the wrong reason.
     const { container } = render(
-      <TooltipProvider><Tooltip label="anything">
+      <Tooltip label="anything">
         <Checkbox checked onCheckedChange={() => {}} />
-      </Tooltip></TooltipProvider>,
+      </Tooltip>,
     );
     const box = container.querySelector('[role="checkbox"]');
     assert.ok(box);

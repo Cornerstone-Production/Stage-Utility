@@ -16,31 +16,20 @@
 // NOT unit-tested here, and checked in a real browser instead: the heatmap tint
 // (a color-mix() on a CSS custom property — jsdom loads no stylesheet and
 // resolves no var()), and the tooltip's own appearance on hover.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND — node:assert inspects
-// `actual` to build its message, and inspecting a live jsdom element does not
-// terminate in any useful time.
 
 import assert from "node:assert/strict";
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
 
 import { recordConsole } from "../../main/services/fixtures/console-record.js";
 import { installRenderDom } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup } = await import("@testing-library/react");
-const React = await import("react");
+const { render, within } = await appProviders();
 const { HistoryCalendar } = await import("./history-calendar.js");
-// Each day cell is a Tooltip, and Radix's throws without a provider. The
-// operator app wraps everything in one (renderer/app/index.tsx).
-const { TooltipProvider } = await import("./ui/tooltip-provider.js");
 
-afterEach(cleanup);
-after(() => {
-  cleanup();
-  teardown();
-});
+after(teardown);
 
 /** Two recorded days in the month the calendar opens on. */
 function monthWithServices(): { counts: Map<string, number>; selected: string } {
@@ -52,19 +41,12 @@ function monthWithServices(): { counts: Map<string, number>; selected: string } 
 test("a month of day cells renders with no duplicate-key warning", (t) => {
   const { counts, selected } = monthWithServices();
   const said = recordConsole(t);
-  const r = render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(HistoryCalendar, { counts, selected, onPick: () => {} }),
-    ),
-  );
+  const page = render(<HistoryCalendar counts={counts} selected={selected} onPick={() => {}} />);
   // The grid is on screen: a warning-free render of nothing proves nothing.
-  assert.ok(screen.queryAllByText("14").length >= 1, "the month grid did not render its days");
+  assert.ok(within(page.container).queryAllByText("14").length >= 1, "the month grid did not render its days");
   assert.deepEqual(
     said.text("error").filter((e) => e.includes("same key") || e.includes("unique \"key\"")),
     [],
     "the day cells carry their key on a child of the element the map returns",
   );
-  r.unmount();
 });

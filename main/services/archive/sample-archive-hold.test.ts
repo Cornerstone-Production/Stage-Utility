@@ -761,7 +761,7 @@ test("a set-aside file that cannot be written leaves the kept file as it was", a
   }
   await sampleArchive.flush();
   assert.equal(await fsp.readFile(keptFile(), "utf8").catch(() => "(gone)"), text, lines().join("\n"));
-  assert.deepEqual([r.recovered, r.unreadable], [1, 1]);
+  assert.deepEqual([r.recovered, r.unreadable, r.keptAs], [1, 1, null]);
   assert.match(lines().join("\n"), /archive-exit-rows\.jsonl could not be set aside or removed after its rows were written/);
   await fsp.rm(keptFile());
 });

@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("su-running-notes-");
@@ -285,12 +286,12 @@ describe("when the notes cannot be had", () => {
   });
 
   test("the line the app itself logs is scrubbed, not just the one a test seam sees", async (t) => {
-    const lines: unknown[][] = [];
-    t.mock.method(console, "warn", (...args: unknown[]) => void lines.push(args));
+    const said = recordConsole(t);
     const { warn: _unused, ...noWarn } = deps({ list: new Error("boom\nforged") });
     await runningReleaseNotes(noWarn);
-    assert.equal(lines.length, 1);
-    assert.ok(!String(lines[0][0]).includes("\n"), `console got a raw newline: ${JSON.stringify(lines[0][0])}`);
+    const warned = said.lines.filter((l) => l.level === "warn");
+    assert.equal(warned.length, 1);
+    assert.ok(!String(warned[0]!.args[0]).includes("\n"), `console got a raw newline: ${JSON.stringify(warned[0]!.args[0])}`);
   });
 
   test("a release GitHub does not have is a failure, not an empty dialog", async () => {

@@ -10,7 +10,7 @@ tempDataDir("stage-slots-kept-", { home: true });
 const { normaliseSlotsFile, serialiseSlotsFile, slotsStore } = await import("./slots-store.js");
 const { migrateBoards } = await import("./slot-boards.js");
 const { readablePresets, readableSlots, resetSkippedSlotLog } = await import("./slot-shape.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
+const { recordConsole } = await import("./fixtures/console-record.js");
 
 const row = (id: string) => ({ id, channel: "1", order: 0, link: { kind: "static", label: id, color: "#334455" } });
 
@@ -45,12 +45,13 @@ describe("an entry that is not a board's map", () => {
 describe("readableSlots", () => {
   it("skips what it cannot read, says so once, and changes nothing it was given", (t) => {
     resetSkippedSlotLog();
-    const lines = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     const stored = [row("a"), null, { id: "p", order: 1, link: { kind: "pco", matchBy: "person", personId: 5 } }];
     const copy = structuredClone(stored);
     assert.deepEqual(readableSlots(stored, "board b default:100").map((s) => s.id), ["a"]);
     readableSlots(stored, "board b default:100");
     assert.deepEqual(stored, copy);
+    const lines = heard.text("warn");
     assert.equal(lines.filter((l) => l.startsWith("[slots]")).length, 2, lines.join("\n"));
   });
 
@@ -166,9 +167,10 @@ describe("every save over a list holding a slot no reader can use", () => {
 describe("a saved layout holding slots no reader can use", () => {
   it("is listed without them, and one [slots] line names it and how many a recall leaves out", (t) => {
     resetSkippedSlotLog();
-    const lines = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     const preset = { id: "p-1", name: "Easter", createdAt: "", slots: [row("a"), null, 5] };
     for (let i = 0; i < 2; i++) assert.deepEqual(readablePresets([preset as never])[0]?.slots.map((s) => s.id), ["a"]);
+    const lines = heard.text("warn");
     const said = lines.filter((l) => l.startsWith('[slots] saved layout "Easter": 2 slot(s)'));
     assert.equal(said.length, 1, lines.join("\n"));
   });
@@ -194,8 +196,9 @@ describe("the whole file, read and written back by the boot migration", () => {
 describe("an entry that is not a board map", () => {
   it("is said once on [slots], however often the file is read", async (t) => {
     resetSkippedSlotLog();
-    const lines = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     for (let i = 0; i < 5; i++) normaliseSlotsFile({ version: 4, boards: {}, defaults: { junk: 7 }, overrides: {} });
+    const lines = heard.text("warn");
     assert.deepEqual(lines.filter((l) => l.includes("not a board map")), ["[slots] junk: not a board map (number), so no screen reads it; it stays saved as it is"]);
   });
 });
@@ -210,8 +213,9 @@ describe("promoting an exception whose slot list is not a list", () => {
     doc.overrides["b-promote"] = { "200": { serviceTypeId: "100", sortDate: null, slots: "x" } };
     await fs.writeFile(file, JSON.stringify(doc));
     await slotsStore.reload();
-    const lines = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     assert.equal(await slotsStore.promoteOverride("b-promote", "200"), null);
+    const lines = heard.text("warn");
     assert.ok(lines.some((l) => l.startsWith("[slots]") && l.includes("not promoted")), lines.join("\n"));
     const back = JSON.parse(await fs.readFile(file, "utf8"));
     assert.equal(back.overrides["b-promote"]["200"].slots, "x");

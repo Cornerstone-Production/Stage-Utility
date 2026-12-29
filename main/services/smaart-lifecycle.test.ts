@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test, type TestContext } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { smaartDeps, smaartService } from "./smaart-service.js";
 import type { SmaartAdapter, SmaartInput, SplReading, SplStreamStall } from "./smaart-protocol.js";
 
@@ -112,19 +113,9 @@ function retries(t: TestContext): number[] {
   return delays;
 }
 
-function quiet(t: TestContext): void {
-  const { warn, log } = console;
-  console.warn = () => {};
-  console.log = () => {};
-  t.after(() => {
-    console.warn = warn;
-    console.log = log;
-  });
-}
-
 test("Smaart: a connect to the replaced host failing is not the new host's failure", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  quiet(t);
+  recordConsole(t);
   const old = new ScriptedSmaart("3", [input(1)], { hold: true });
   smaartDeps.adapter = (host) => (host === "old.example" ? old : new ScriptedSmaart("4", [input(1)]));
   const reports: string[] = [];
@@ -141,7 +132,7 @@ test("Smaart: a connect to the replaced host failing is not the new host's failu
 
 test("Smaart: a connect to the replaced host succeeding late is not published", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  quiet(t);
+  recordConsole(t);
   const old = new ScriptedSmaart("3", [input(1), input(2), input(3)], { hold: true, closeRejects: false });
   smaartDeps.adapter = (host) => (host === "old.example" ? old : new ScriptedSmaart("4", [input(1)]));
 
@@ -157,7 +148,7 @@ test("Smaart: a connect to the replaced host succeeding late is not published", 
 
 test("Smaart: a dropped stream queues one reconnect, not one per stream the close tears down", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  quiet(t);
+  recordConsole(t);
   const live = new ScriptedSmaart("4", [input(1), input(2)]);
   smaartDeps.adapter = () => live;
   const delays = retries(t);
@@ -173,7 +164,7 @@ test("Smaart: a dropped stream queues one reconnect, not one per stream the clos
 
 test("Smaart: a failure after the streams opened queues one reconnect", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  quiet(t);
+  recordConsole(t);
   const live = new ScriptedSmaart("4", [input(1)]);
   smaartDeps.adapter = () => live;
   const delays = retries(t);
@@ -192,7 +183,7 @@ test("Smaart: a failure after the streams opened queues one reconnect", async (t
 
 test("Smaart: streams that stall on every connect back off instead of retrying at the base delay", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  quiet(t);
+  recordConsole(t);
   const adapters: ScriptedSmaart[] = [];
   smaartDeps.adapter = () => {
     const a = new ScriptedSmaart("4", [input(1), input(2)]);
@@ -219,7 +210,7 @@ test("Smaart: streams that stall on every connect back off instead of retrying a
 
 test("Smaart: a reading forgives the back-off", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  quiet(t);
+  recordConsole(t);
   const adapters: ScriptedSmaart[] = [];
   smaartDeps.adapter = () => {
     const a = new ScriptedSmaart("4", [input(1)]);
@@ -243,7 +234,7 @@ test("Smaart: a reading forgives the back-off", async (t) => {
 
 test("Smaart: Test connection sends the password the live connection sends", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  quiet(t);
+  recordConsole(t);
   const sent: (string | null | undefined)[] = [];
   smaartDeps.adapter = () => {
     const a = new ScriptedSmaart("4", [input(1)]);
@@ -264,7 +255,7 @@ test("Smaart: Test connection sends the password the live connection sends", asy
 
 test("Smaart: a reading after going offline leaves no meter in later offline snapshots", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  quiet(t);
+  recordConsole(t);
   const adapters: ScriptedSmaart[] = [];
   smaartDeps.adapter = () => {
     const a = new ScriptedSmaart("4", [input(1)]);
@@ -297,7 +288,7 @@ test("Smaart: a reading after going offline leaves no meter in later offline sna
 
 test("Smaart: one silent meter beside a reading one still backs off", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  quiet(t);
+  recordConsole(t);
   const adapters: ScriptedSmaart[] = [];
   smaartDeps.adapter = () => {
     const a = new ScriptedSmaart("4", [input(1), input(2)]);
@@ -325,7 +316,7 @@ test("Smaart: one silent meter beside a reading one still backs off", async (t) 
 
 test("Smaart: a snapshot already read does not change under its reader", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  quiet(t);
+  recordConsole(t);
   const live = new ScriptedSmaart("4", [input(1)]);
   smaartDeps.adapter = () => live;
 
@@ -340,7 +331,7 @@ test("Smaart: a snapshot already read does not change under its reader", async (
 
 test("Smaart: a connect that throws before it reaches Smaart reports and retries", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  quiet(t);
+  recordConsole(t);
   let calls = 0;
   smaartDeps.adapter = () => {
     calls++;

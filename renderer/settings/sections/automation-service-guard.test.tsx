@@ -6,20 +6,17 @@
 // writes exactly that condition added or removed with every other condition
 // untouched, and that the list row's badge follows the same presence.
 //
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND — see
-// automation-rule-row.test.tsx for why: node:assert inspects a live jsdom
-// element for its failure message and does not terminate.
-//
 // NOT unit-tested here, and driven in a browser instead: that the amber badge
 // reads as amber and the service-safe one reads quiet. jsdom loads no
 // stylesheet, so a colour is not observable in it at all.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import type { Rule } from "@main/types/automation";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
@@ -75,25 +72,14 @@ const net = fakeNetwork({
   },
 });
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { client, render, cleanup, act, fireEvent } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
-async function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, {})),
-    ),
-  );
+/** The page of the latest mount: what the page shows is looked for inside it. */
+let page: HTMLElement;
+async function mount(): Promise<void> {
+  page = render(<AutomationSection />).container;
   await settle();
-  return view;
 }
 
 const cue = (over: Partial<Rule> = {}): Rule => ruleOf({
@@ -106,9 +92,9 @@ const cue = (over: Partial<Rule> = {}): Rule => ruleOf({
   ...over,
 });
 
-const badge = (): string => document.querySelector("[data-service-guard]")?.getAttribute("data-service-guard") ?? "none";
+const badge = (): string => page.querySelector("[data-service-guard]")?.getAttribute("data-service-guard") ?? "none";
 
-/** Every badge on the list, so a pair growing two can be seen. */
+/** Every badge in the document, so a pair growing two can be seen. */
 const badges = (): string[] =>
   [...document.querySelectorAll("[data-service-guard]")].map(
     (el) => el.getAttribute("data-service-guard") ?? "",
@@ -116,7 +102,7 @@ const badges = (): string[] =>
 
 /** Press the rule's row, which opens its editor in a dialog. */
 async function openRow() {
-  const nameButtons = [...document.querySelectorAll("button")];
+  const nameButtons = [...page.querySelectorAll("button")];
   const rowButton = nameButtons.find((b) => b.textContent?.includes("Projectors ON"));
   assert.ok(rowButton, "row button not found");
   await act(async () => {
@@ -125,23 +111,17 @@ async function openRow() {
   await settle();
 }
 
+/** The editor is a dialog drawn outside the page: its switch and its Save are looked for in it. */
 const guardSwitch = (): HTMLElement | null =>
-  document.querySelector('[aria-label="Allowed during a service"]');
+  document.querySelector('[data-rule-editor] [aria-label="Allowed during a service"]');
+const saveButtonsInEditor = (): HTMLButtonElement[] =>
+  [...document.querySelectorAll<HTMLButtonElement>("[data-rule-editor] button")].filter((b) => b.textContent === "Save");
 
 beforeEach(() => {
   RULES = [cue()];
   net.requests.length = 0;
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("the rules-list badge", () => {
   test("reads 'off' (amber, any time) when the cue has no guard condition", async () => {
@@ -179,7 +159,7 @@ describe("the rules-list badge", () => {
       cue({ id: "rule-off", name: "Projectors OFF", trigger: { id: CALL_TRIGGER_ID, params: { name: "projectors_off" } } }),
     ];
     cleanup();
-    client?.clear();
+    client().clear();
     await settle();
     await mount();
     assert.deepEqual(badges(), ["on"], "a pair guarded on both halves did not read as service-safe");
@@ -223,7 +203,7 @@ describe("the allowed-during-a-service switch", () => {
     });
     await settle();
     // The Save button appears once the draft is dirty.
-    const saveButtons = [...document.querySelectorAll("button")].filter((b) => b.textContent === "Save");
+    const saveButtons = saveButtonsInEditor();
     assert.equal(saveButtons.length, 1, "no Save button after flipping the switch");
     await act(async () => {
       fireEvent.click(saveButtons[0]!);
@@ -248,7 +228,7 @@ describe("the allowed-during-a-service switch", () => {
       fireEvent.click(el!);
     });
     await settle();
-    const saveButtons = [...document.querySelectorAll("button")].filter((b) => b.textContent === "Save");
+    const saveButtons = saveButtonsInEditor();
     assert.equal(saveButtons.length, 1);
     await act(async () => {
       fireEvent.click(saveButtons[0]!);
@@ -274,7 +254,7 @@ describe("the allowed-during-a-service switch", () => {
       fireEvent.click(el!);
     });
     await settle();
-    const saveButtons = [...document.querySelectorAll("button")].filter((b) => b.textContent === "Save");
+    const saveButtons = saveButtonsInEditor();
     await act(async () => {
       fireEvent.click(saveButtons[0]!);
     });

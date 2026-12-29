@@ -10,8 +10,8 @@ import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 
 import type { BaptismSession } from "../types/stage.js";
-import { captureLog, dropSessions } from "./baptism-save-harness.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { dropSessions } from "./baptism-save-harness.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { baptismSession } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -76,21 +76,17 @@ describe("baptism sessions", () => {
     }
   });
 
-  it("a live append at the cap evicts exactly one session, and logs it", async () => {
+  it("a live append at the cap evicts exactly one session, and logs it", async (t) => {
     await baptismStore.addSessions(Array.from({ length: MAX_SESSIONS }, (_, i) => session(30_000 + i)));
     assert.equal((await baptismStore.listSessions()).length, MAX_SESSIONS, "precondition: exactly at the cap");
 
-    const cap = captureLog("[baptism] a live append evicted");
-    try {
-      await baptismStore.addSession(session(39_999));
-    } finally {
-      cap.release();
-    }
+    const said = recordConsole(t);
+    await baptismStore.addSession(session(39_999));
 
     const after = await baptismStore.listSessions();
     assert.equal(after.length, MAX_SESSIONS, "an append at the cap must still hold growth at MAX_SESSIONS");
     assert.ok(after.some((s) => s.id === "bap-39999"), "the new session must be in the store");
-    assert.deepEqual(cap.lines, ["[baptism] a live append evicted 1 session(s) to stay at the cap"]);
+    assert.deepEqual(said.text("log").filter((l) => l.startsWith("[baptism] a live append evicted")), ["[baptism] a live append evicted 1 session(s) to stay at the cap"]);
   });
 
   it("a live append after an over-cap restore evicts one session, not the whole excess", async () => {
@@ -411,8 +407,8 @@ describe("listSessions dedupes a session stored twice under one id", () => {
     } as unknown as BaptismSession;
 
     const internals = internalsOf();
-    const warned = captureConsole(t, "warn");
-    const warnLines = () => warned.filter((l) => l.startsWith("[baptism]") && l.includes("more than once"));
+    const said = recordConsole(t);
+    const warnLines = () => said.text("warn").filter((l) => l.startsWith("[baptism]") && l.includes("more than once"));
     try {
       await internals.update((file) => ({ ...file, sessions: [earlier, later] }));
 

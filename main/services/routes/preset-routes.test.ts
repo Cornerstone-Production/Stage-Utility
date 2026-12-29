@@ -13,7 +13,7 @@ const TMP = tempDataDir("stage-preset-routes-", { home: true });
 
 const { presetRoutes } = await import("./preset-routes.js");
 const { callRoute } = await import("./route-harness.js");
-const { captureConsole } = await import("../fixtures/capture-console.js");
+const { recordConsole } = await import("../fixtures/console-record.js");
 const { configSnapshot } = await import("../config-snapshot.js");
 const { presetsStore } = await import("../presets-store.js");
 const { slotsStore } = await import("../slots-store.js");
@@ -146,7 +146,7 @@ describe("an id that names no saved layout is a 404 the operator can read, and w
 
 describe("restoring presets.json fits bad names instead of refusing", () => {
   it("fits an over-long or multi-line name on one [config-snapshot] line each and keeps an 80-character name", async (t) => {
-    const lines = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     const exact80 = "k".repeat(80);
     const applied = await configSnapshot.apply({
       kind: "stage-utility-config",
@@ -169,7 +169,7 @@ describe("restoring presets.json fits bad names instead of refusing", () => {
       ["p-empty", "Saved layout 3"],
       ["p-ok", exact80],
     ]);
-    const said = lines.filter((l) => l.startsWith("[config-snapshot] restore:"));
+    const said = heard.text("warn").filter((l) => l.startsWith("[config-snapshot] restore:"));
     assert.equal(said.length, 3, said.join("\n"));
   });
 });

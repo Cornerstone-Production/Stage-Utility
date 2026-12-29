@@ -8,6 +8,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, after, type TestContext } from "node:test";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import type { AutoApplyBlocked } from "../types/state.js";
@@ -23,7 +24,6 @@ pcoHttp.configure(null, null);
 // Wires the controller's auto-update to the update lock's check, as server.ts does.
 const { restartLock } = await import("./service-activity.js");
 const { serviceWindow } = await import("./service-window.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { setAppTimeZone, zonedParts } = await import("./app-timezone.js");
 const { updater } = await import("./updater.js");
 const { Refused } = await import("./refused.js");
@@ -107,7 +107,8 @@ describe("serviceTimesKnown", () => {
   it("is not known while the live state cannot be read, though an older reading said nothing was live", async (t) => {
     // A 429 or a dropped network leaves the last reading in place. It said no
     // service was live; one may have started since.
-    const lines = captureConsole(t as TestContext, "warn", "log");
+    const heard = recordConsole(t);
+    const lines = (): string[] => heard.text("warn", "log");
     answering();
     await stageController.refreshServiceWindows();
     ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "p1" };
@@ -124,12 +125,12 @@ describe("serviceTimesKnown", () => {
     await assert.rejects(() => stageController.fetchLive(), /429/);
     await assert.rejects(() => stageController.fetchLive(), /429/);
     assert.equal(stageController.serviceTimesKnown(), false, "a failed live read left a stale reading counting as known");
-    assert.equal(lines.filter((l) => l.startsWith("[pco] live state unknown")).length, 1, lines.join("\n"));
+    assert.equal(lines().filter((l) => l.startsWith("[pco] live state unknown")).length, 1, lines().join("\n"));
 
     answer = "none";
     await stageController.fetchLive();
     assert.equal(stageController.serviceTimesKnown(), true);
-    assert.ok(lines.includes("[pco] live state known again"), lines.join("\n"));
+    assert.ok(lines().includes("[pco] live state known again"), lines().join("\n"));
   });
 });
 
@@ -156,8 +157,7 @@ describe("shouldAutoApply and the cached service windows", () => {
     serviceWindow.setWindows([]);
   });
 
-  async function liveReadFails(t: TestContext): Promise<void> {
-    captureConsole(t, "warn", "log");
+  async function liveReadFails(): Promise<void> {
     liveSvc.getLive = async () => { throw new Error("429 Too Many Requests"); };
     await assert.rejects(() => stageController.fetchLive(), /429/);
   }
@@ -165,15 +165,19 @@ describe("shouldAutoApply and the cached service windows", () => {
   it("waits inside a cached service window, whether the live state is known or not", async (t) => {
     serviceWindow.setWindows([{ open: now.getTime() - 60_000, close: now.getTime() + 3_600_000 }]);
     assert.deepEqual(stageController.shouldAutoApply(1, now), { apply: false, why: "window" }, "a current reading of nothing live let it restart inside the window");
-    await liveReadFails(t);
+    recordConsole(t);
+    await liveReadFails();
     // A failed read leaves the state unknown, which holds it before the window is asked.
     assert.deepEqual(stageController.shouldAutoApply(1, now), { apply: false, why: "live" });
   });
 
   it("says once, on a tagged line, that it is waiting", async (t) => {
     serviceWindow.setWindows([{ open: now.getTime() - 60_000, close: now.getTime() + 3_600_000 }]);
-    await liveReadFails(t);
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    await liveReadFails();
+    // What the update check says is read from here: the failed read above is not part of it.
+    heard.lines.length = 0;
+    const lines = (): string[] => heard.text("log", "warn", "error");
     const u = updater as unknown as Record<string, unknown>;
     const realCheck = u.checkForUpdate;
     const realApply = u.applyUpdate;
@@ -183,11 +187,11 @@ describe("shouldAutoApply and the cached service windows", () => {
     t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
     await (stageController as unknown as { updateCheckTick(): Promise<void> }).updateCheckTick();
     assert.equal(applied, 0);
-    assert.equal(lines.filter((l) => l.startsWith("[stage-controller] auto-update waits:")).length, 1, lines.join("\n"));
+    assert.equal(lines().filter((l) => l.startsWith("[stage-controller] auto-update waits:")).length, 1, lines().join("\n"));
   });
 
   it("THE GUARD: at boot in the scheduled hour, with Planning Center not yet read, applies nothing until a read says nothing is live", async (t) => {
-    captureConsole(t, "warn", "log");
+    recordConsole(t);
     ctl.lastLive = null;
     serviceWindow.markUnknown();
     assert.deepEqual(stageController.shouldAutoApply(1, now), { apply: false, why: "live" }, "applied before Planning Center was read");
@@ -203,7 +207,8 @@ describe("shouldAutoApply and the cached service windows", () => {
   it("does not apply the release whose update failed, says so once, and applies a newer one", async (t) => {
     setPcoAccount(pcoHttp, null, null);
     serviceWindow.setWindows([]);
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = (): string[] => heard.text("log", "warn", "error");
     const u = updater as unknown as Record<string, unknown>;
     const realCheck = u.checkForUpdate;
     const realApply = u.applyUpdate;
@@ -226,9 +231,9 @@ describe("shouldAutoApply and the cached service windows", () => {
     const hour = 3_600_000;
     for (const at of [0, 0, hour, 2 * hour, 24 * hour, 25 * hour, 48 * hour]) await tick(new Date(now.getTime() + at));
     assert.deepEqual(applied, [], "the schedule applied the release that failed again");
-    assert.deepEqual(lines.filter((l) => /update check failed/.test(l)), [], "the tick itself failed");
+    assert.deepEqual(lines().filter((l) => /update check failed/.test(l)), [], "the tick itself failed");
     assert.deepEqual(
-      lines.filter((l) => l.includes("not retrying")).map((l) => l.replace(/failed at .*;/, "failed at <time>;")),
+      lines().filter((l) => l.includes("not retrying")).map((l) => l.replace(/failed at .*;/, "failed at <time>;")),
       ["[updater] not retrying v2.0.0 automatically, it failed at <time>; Try again in Settings"],
       "said once per failed release, not at every scheduled hour",
     );
@@ -259,9 +264,9 @@ describe("shouldAutoApply and the cached service windows", () => {
     const realCheck = u.checkForUpdate;
     const realApply = u.applyUpdate;
     t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
+    const heard = recordConsole(t);
     for (const [why, [blocked, sentence]] of Object.entries(SAID)) {
-      const lines: string[] = [];
-      const log = t.mock.method(console, "log", (...a: unknown[]) => { lines.push(a.map(String).join(" ")); });
+      heard.lines.length = 0;
       const own = new StageController() as unknown as { state: Record<string, unknown>; lastLive: unknown; updateCheckTick(now: Date): Promise<void>; setServiceActivitySource: typeof stageController.setServiceActivitySource };
       own.setServiceActivitySource(restartLock, () => {});
       own.state = { ...own.state, autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(now.getTime()).hour } };
@@ -271,7 +276,7 @@ describe("shouldAutoApply and the cached service windows", () => {
       u.applyUpdate = async () => { applied++; };
       await own.updateCheckTick(now);
       await own.updateCheckTick(new Date(now.getTime() + 60_000));
-      log.mock.restore();
+      const lines = heard.text("log");
       assert.equal(applied, 0, `the schedule applied while ${why}`);
       assert.deepEqual(lines.filter((l) => l.startsWith("[updater] auto-update waits:")), sentence ? [`[updater] auto-update waits: ${sentence}`] : [], `${why}: ${JSON.stringify(lines)}`);
     }
@@ -282,7 +287,8 @@ describe("shouldAutoApply and the cached service windows", () => {
   it("says a scheduled run refused on its second look as that, not as a failed check", async (t) => {
     setPcoAccount(pcoHttp, null, null);
     serviceWindow.setWindows([]);
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = (): string[] => heard.text("log", "warn", "error");
     const u = updater as unknown as Record<string, unknown>;
     const realCheck = u.checkForUpdate;
     const realApply = u.applyUpdate;
@@ -296,14 +302,14 @@ describe("shouldAutoApply and the cached service windows", () => {
     u.applyUpdate = async (opts: unknown) => { asked.push(opts); throw new Refused("The scheduled update to v2.1.0 was not applied: Automatic updates wait until a check completes."); };
     await own.updateCheckTick(now);
     assert.deepEqual(asked, [{ deferRestart: false, scheduled: { tag: "v2.1.0" } }], "the tick did not name the release it decided on");
-    assert.ok(lines.includes("[updater] The scheduled update to v2.1.0 was not applied: Automatic updates wait until a check completes."), JSON.stringify(lines));
-    assert.deepEqual(lines.filter((l) => l.includes("update check failed")), []);
+    assert.ok(lines().includes("[updater] The scheduled update to v2.1.0 was not applied: Automatic updates wait until a check completes."), JSON.stringify(lines()));
+    assert.deepEqual(lines().filter((l) => l.includes("update check failed")), []);
   });
 
   it("applies nothing while a check cannot be completed (a fetch of the tags failing included), in its hour or owed, even an update confirmed before", async (t) => {
     setPcoAccount(pcoHttp, null, null);
     serviceWindow.setWindows([]);
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const u = updater as unknown as Record<string, unknown>;
     const realCheck = u.checkForUpdate;
     const realApply = u.applyUpdate;
@@ -334,7 +340,8 @@ describe("shouldAutoApply and the cached service windows", () => {
 
   it("outside every cached window, waits while the live state cannot be read, and applies once it can", async (t) => {
     serviceWindow.setWindows([{ open: now.getTime() + 86_400_000, close: now.getTime() + 90_000_000 }]);
-    await liveReadFails(t);
+    recordConsole(t);
+    await liveReadFails();
     assert.deepEqual(stageController.shouldAutoApply(1, now), { apply: false, why: "live" });
     liveSvc.getLive = async () => ({ mode: "none" });
     await stageController.fetchLive();
@@ -352,7 +359,8 @@ describe("an update a service window held at its scheduled time", () => {
   const sunday = (hh: number) => new Date(Date.UTC(2026, 10, 29, hh + 6));
   const IN_AN_ITEM = { mode: "item", currentItemId: "item-1", serviceTimeStartsAt: sunday(14).toISOString(), liveStartAt: sunday(14).toISOString() };
   let applied: number;
-  let lines: string[];
+  let heard: ConsoleRecord;
+  const lines = (): string[] => heard.text("log", "warn", "error");
   const tick = (at: Date) => (stageController as unknown as { updateCheckTick(now: Date): Promise<void> }).updateCheckTick(at);
 
   /** Each test's world: called first in every test, with its own context, so the mocks undo with it. */
@@ -365,7 +373,7 @@ describe("an update a service window held at its scheduled time", () => {
     ctl.state = { ...ctl.state, autoUpdate: { mode: "auto-full", dayOfWeek: 0, hour: 3 } };
     (stageController as unknown as { updateOwed: unknown }).updateOwed = null;
     serviceWindow.setWindows([{ open: OPEN, close: CLOSE }]);
-    lines = captureConsole(t, "log", "warn", "error");
+    heard = recordConsole(t);
     const u = updater as unknown as Record<string, unknown>;
     const realCheck = u.checkForUpdate;
     const realApply = u.applyUpdate;
@@ -384,14 +392,14 @@ describe("an update a service window held at its scheduled time", () => {
     setup(t);
     await tick(sunday(3));
     assert.equal(applied, 0, "applied inside the window");
-    const owed = lines.filter((l) => l.startsWith("[stage-controller] auto-update waits:"));
+    const owed = lines().filter((l) => l.startsWith("[stage-controller] auto-update waits:"));
     assert.deepEqual(owed, ["[stage-controller] auto-update waits: its scheduled time fell inside a planned service window, open until 13:15; it applies at the first check after the window closes, with no service under way"]);
     await tick(sunday(13));
     assert.equal(applied, 0, "applied before the window closed");
-    assert.equal(lines.filter((l) => l.startsWith("[stage-controller] auto-update waits:")).length, 1, "said again on every check inside the window");
+    assert.equal(lines().filter((l) => l.startsWith("[stage-controller] auto-update waits:")).length, 1, "said again on every check inside the window");
     await tick(sunday(14));
     assert.equal(applied, 1, "the owed update did not apply after the window closed: the schedule never applies");
-    assert.ok(lines.includes("[stage-controller] auto-update applying late: what held it at its scheduled time is over"), lines.join("\n"));
+    assert.ok(lines().includes("[stage-controller] auto-update applying late: what held it at its scheduled time is over"), lines().join("\n"));
     // Applied: nothing is owed, and the next check off-schedule does nothing.
     await tick(sunday(15));
     assert.equal(applied, 1);
@@ -415,7 +423,7 @@ describe("an update a service window held at its scheduled time", () => {
     await tick(sunday(3));
     await tick(sunday(4));
     assert.equal(applied, 0, "applied through a service under way");
-    const said = lines.filter((l) => l.startsWith("[stage-controller] auto-update waits:"));
+    const said = lines().filter((l) => l.startsWith("[stage-controller] auto-update waits:"));
     assert.deepEqual(said, ["[stage-controller] auto-update waits: a service is under way (A PCO service is live); it applies at the first check after it is not, outside a service window"]);
     ctl.lastLive = { ...IN_AN_ITEM, mode: "none", currentItemId: null };
     await tick(sunday(5));
@@ -463,7 +471,7 @@ describe("an update a service window held at its scheduled time", () => {
 describe("a refresh whose plan reads fail keeps the windows it last read", () => {
   const hourNow = () => zonedParts(Date.now()).hour;
   function setup(t: TestContext): void {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     setPcoAccount(pcoHttp, "app", "secret");
     ctl.lastLive = { mode: "none" };
     ctl.liveStale = false;
@@ -539,7 +547,8 @@ describe("the unknown-state hold lasts 30 minutes", () => {
   };
 
   it("held at 29 minutes; at 31 it applies, and the update says why on [updater]", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = (): string[] => heard.text("log", "warn", "error");
     let now = at(t, 29);
     assert.deepEqual(scheduled(now), { apply: false, why: "live" });
     assert.equal(restartLock().active, true);
@@ -554,11 +563,11 @@ describe("the unknown-state hold lasts 30 minutes", () => {
     u.applyUpdate = async () => ({});
     t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
     await (stageController as unknown as { updateCheckTick(n: Date): Promise<void> }).updateCheckTick(now);
-    assert.equal(lines.filter((l) => /^\[updater\] service state unknown for 30 min .*; updates and restarts go ahead$/.test(l)).length, 1, lines.join("\n"));
+    assert.equal(lines().filter((l) => /^\[updater\] service state unknown for 30 min .*; updates and restarts go ahead$/.test(l)).length, 1, lines().join("\n"));
   });
 
   it("a read that leaves the state known restarts the 30 minutes", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const now = at(t, 31);
     // The schedule read, with no service near: only the hold can stop the update.
     serviceWindow.setWindows([]);
@@ -579,7 +588,7 @@ describe("the unknown-state hold lasts 30 minutes", () => {
   // that held one partial outage for good, and re-armed another every hour.
   const LAPSE = /^\[updater\] service state unknown for 30 min .*; updates and restarts go ahead$/;
   /** Both pollers read at each minute given; the lock holds until 30, then never again, with one lapse line. */
-  async function heldThenReleased(t: TestContext, lines: string[], fail: () => void): Promise<void> {
+  async function heldThenReleased(t: TestContext, heard: ConsoleRecord, fail: () => void): Promise<void> {
     // Known first, so this stretch of not knowing is its own: it starts now.
     const start = at(t, 0).getTime() + 60 * MIN;
     t.mock.timers.setTime(start);
@@ -596,22 +605,23 @@ describe("the unknown-state hold lasts 30 minutes", () => {
       assert.equal(stageController.serviceTimesKnown(), false, `the state became known at +${min} min`);
       assert.equal(restartLock().active, held, `the lock at +${min} min`);
     }
+    const lines = heard.text("log", "warn", "error");
     assert.equal(lines.filter((l) => LAPSE.test(l)).length, 1, lines.join("\n"));
   }
 
   it("one plan's times failing while the live poll succeeds: held 30 minutes, then released for good", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
-    await heldThenReleased(t, lines, () => answering({ times: "fail" }));
+    const heard = recordConsole(t);
+    await heldThenReleased(t, heard, () => answering({ times: "fail" }));
   });
 
   it("the live poll failing while the hourly refresh succeeds: held 30 minutes, then released for good", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
-    await heldThenReleased(t, lines, () => { liveSvc.getLive = async () => { throw new Error("429"); }; });
+    const heard = recordConsole(t);
+    await heldThenReleased(t, heard, () => { liveSvc.getLive = async () => { throw new Error("429"); }; });
   });
 
   it("the whole refresh failing while the live poll succeeds: held 30 minutes, then released for good", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
-    await heldThenReleased(t, lines, () => { pco.listServiceTypes = async () => { throw new Error("503"); }; });
+    const heard = recordConsole(t);
+    await heldThenReleased(t, heard, () => { pco.listServiceTypes = async () => { throw new Error("503"); }; });
   });
 
   it("a service known live holds past 30 minutes, and so does one read live before the reads failed", async (t) => {
@@ -629,7 +639,8 @@ describe("the unknown-state hold lasts 30 minutes", () => {
     assert.deepEqual(scheduled(now), { apply: false, why: "live" });
     assert.deepEqual(restartLock(), { active: true, reasons: ["A PCO service is live"] });
     // Its wait line names the service, and does not promise the 30 minutes are all it waits.
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = (): string[] => heard.text("log", "warn", "error");
     ctl.state = { ...ctl.state, autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(now.getTime()).hour } };
     const u = updater as unknown as Record<string, unknown>;
     const realCheck = u.checkForUpdate;
@@ -637,7 +648,7 @@ describe("the unknown-state hold lasts 30 minutes", () => {
     t.after(() => { u.checkForUpdate = realCheck; });
     (stageController as unknown as { updateOwed: unknown }).updateOwed = null;
     await (stageController as unknown as { updateCheckTick(n: Date): Promise<void> }).updateCheckTick(now);
-    const said = lines.filter((l) => l.startsWith("[stage-controller] auto-update waits:"));
+    const said = lines().filter((l) => l.startsWith("[stage-controller] auto-update waits:"));
     assert.deepEqual(said, ["[stage-controller] auto-update waits: a service is under way (A PCO service is live); it applies at the first check after it is not, outside a service window"]);
   });
 

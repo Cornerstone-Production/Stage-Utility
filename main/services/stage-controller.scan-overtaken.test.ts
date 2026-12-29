@@ -16,7 +16,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 import { within } from "./fixtures/within.js";
 import { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 import type { StageState } from "../types/stage.js";
@@ -48,7 +48,9 @@ const PICK = { id: "2003", title: "Picked by hand", seriesTitle: null, sortDate:
 
 let releaseTypes: () => void = () => {};
 let typesAsked: Promise<void> = Promise.resolve();
-let lines: string[] = [];
+let heard: ConsoleRecord;
+/** Everything the code logged since the test began, at the levels the old capture read. */
+const lines = (): string[] => heard.text("log", "warn", "error");
 let frames: { planId: string | null; planMode: string }[] = [];
 addBroadcastListener((channel, payload) => {
   if (channel !== "stage:state-changed") return;
@@ -81,7 +83,7 @@ after(() => {
 });
 
 beforeEach(async (t) => {
-  lines = captureConsole(t, "log", "warn", "error");
+  heard = recordConsole(t);
   let asked!: () => void;
   typesAsked = new Promise((r) => (asked = r));
   const gate = new Promise<void>((r) => (releaseTypes = r));
@@ -121,7 +123,7 @@ async function assertFollows(planId: string, planMode: "auto" | "manual", what: 
 
 /** The one line a dropped scan says, with why. */
 function assertDropSaid(line: string): void {
-  const said = lines.filter((l) => l.startsWith("[stage-controller] plan scan from"));
+  const said = lines().filter((l) => l.startsWith("[stage-controller] plan scan from"));
   assert.deepEqual(said, [line], "one line says why the scan did nothing");
 }
 
@@ -240,7 +242,7 @@ describe("auto mode's rollover from an ended plan", () => {
     endRead.release();
     await within(advancing, "the rollover");
     await assertFollows(PICK.id, "auto", "a pick while the rollover read the end");
-    assert.deepEqual(lines.filter((l) => l.includes("selectGlobalNextPlan — scanning")), [], "a scan started after the pick");
+    assert.deepEqual(lines().filter((l) => l.includes("selectGlobalNextPlan — scanning")), [], "a scan started after the pick");
   });
 
   for (const first of ["the hourly scan", "the rollover"] as const) {
@@ -535,7 +537,7 @@ describe("a pick looked up in type 1 while a scan moves to type 2", () => {
   async function assertTyped(t: string, p: string, what: string): Promise<void> {
     const s = stageController.getState();
     const saved = await settingsStore.load();
-    assert.deepEqual({ t: s.serviceTypeId, p: s.planId }, { t, p }, `${what}: following ${s.serviceTypeId}:${s.planId}; ${JSON.stringify(lines.filter((l) => l.includes("dropped") || l.includes("puts back")))}`);
+    assert.deepEqual({ t: s.serviceTypeId, p: s.planId }, { t, p }, `${what}: following ${s.serviceTypeId}:${s.planId}; ${JSON.stringify(lines().filter((l) => l.includes("dropped") || l.includes("puts back")))}`);
     assert.deepEqual({ t: saved.serviceTypeId, p: saved.planId }, { t, p }, `${what}: settings.json holds ${saved.serviceTypeId}:${saved.planId}`);
     assert.deepEqual(typedFrames.at(-1), { t, p }, `${what}: the displays were last sent ${JSON.stringify(typedFrames.at(-1))}`);
     assertNeverCrossed();
@@ -556,7 +558,7 @@ describe("a pick looked up in type 1 while a scan moves to type 2", () => {
         lookup.release();
         await within(picking, "the pick");
         await assertTyped("1", chosen, `${how} after the scan landed`);
-        assert.ok(lines.some((l) => l === `[stage-controller] ${how === "setPlan" ? `setPlan ${PICK.id}` : "selectNextPlan"} puts back its service type 1: a scan moved to 2 while it read Planning Center`), JSON.stringify(lines));
+        assert.ok(lines().some((l) => l === `[stage-controller] ${how === "setPlan" ? `setPlan ${PICK.id}` : "selectNextPlan"} puts back its service type 1: a scan moved to 2 while it read Planning Center`), JSON.stringify(lines()));
       } finally {
         await restoreReads();
       }
@@ -748,7 +750,7 @@ describe("a pick looked up in type 1 while a scan moves to type 2", () => {
       assert.deepEqual({ t: s.serviceTypeId, p: s.planId }, { t: "1", p: PICK.id }, "memory follows the pick");
       assert.deepEqual(typedFrames.at(-1), { t: "1", p: PICK.id }, `the displays were not shown what memory follows: ${JSON.stringify(typedFrames)}`);
       assert.deepEqual({ t: saved.serviceTypeId, p: saved.planId }, { t: "2", p: TYPE_TWO_PLAN.id }, "settings.json holds one whole choice, the scan's");
-      assert.ok(lines.some((l) => l.startsWith(`[stage-controller] followed, but settings.json could not record it, so a restart follows what it holds: plan ${PICK.id}`)), JSON.stringify(lines));
+      assert.ok(lines().some((l) => l.startsWith(`[stage-controller] followed, but settings.json could not record it, so a restart follows what it holds: plan ${PICK.id}`)), JSON.stringify(lines()));
       assertNeverCrossed();
     } finally {
       await restoreReads();

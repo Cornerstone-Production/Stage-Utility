@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { after, before, beforeEach, describe, test, type TestContext } from "node:test";
 import { inspect } from "node:util";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("cue-routes-", { home: true });
@@ -27,7 +28,6 @@ tempDataDir("cue-routes-", { home: true });
 const { cueRoutes } = await import("./cue-routes.js");
 const { automationRoutes } = await import("./automation-routes.js");
 const { callRoute } = await import("./route-harness.js");
-const { captureConsole } = await import("../fixtures/capture-console.js");
 const { automationEngine } = await import("../automation-engine.js");
 const { automationLog } = await import("../automation-log.js");
 const { cueTokens } = await import("../cue-tokens.js");
@@ -251,26 +251,21 @@ describe("the token gate on a call", () => {
     assert.equal(r.status, 401);
   });
 
-  test("the refusal line says WHICH header problem it was", async () => {
+  test("the refusal line says WHICH header problem it was", async (t) => {
     // Three refusals that read identically as a 401 and are fixed in three
     // different places. The log used to say "no valid token" for all of them.
     await withCue();
-    const warns: string[] = [];
-    const real = console.warn;
-    console.warn = (...a: unknown[]) => { warns.push(a.map(String).join(" ")); };
-    try {
-      await callRoute(cueRoutes, "/api/cues/projectors_on", { method: "POST" });
-      await call("projectors_on", { headers: { authorization: "su_bare_no_scheme" } });
-      await call("projectors_on", { headers: { authorization: "Bearer su_wrong" } });
-    } finally {
-      console.warn = real;
-    }
+    const said = recordConsole(t);
+    await callRoute(cueRoutes, "/api/cues/projectors_on", { method: "POST" });
+    await call("projectors_on", { headers: { authorization: "su_bare_no_scheme" } });
+    await call("projectors_on", { headers: { authorization: "Bearer su_wrong" } });
+    const warns = said.text("warn");
     const refusals = warns.filter((w) => w.includes("[cues] refused"));
     assert.equal(refusals.length, 3, `expected three refusal lines, got ${JSON.stringify(warns)}`);
     assert.match(refusals[0]!, /no Authorization header/);
     assert.match(refusals[1]!, /not "Bearer <token>"/);
     assert.match(refusals[2]!, /not recognised/);
-    assert.equal(refusals.some((w) => w.includes("su_wrong") || w.includes("su_bare")), false, "a refusal line carried the token");
+    assert.doesNotMatch(said.everything(), /su_wrong|su_bare/, "the log carried a presented token");
   });
 
   test("a same-origin browser calls a cue as the console, no token", async () => {
@@ -301,20 +296,14 @@ describe("the token gate on a call", () => {
     assert.equal(r.status, 401);
   });
 
-  test("simulate mode answers 200 but SAYS it was simulated", async () => {
+  test("simulate mode answers 200 but SAYS it was simulated", async (t) => {
     // Simulate is on by default on a fresh install. A plain 200 here is a Home
     // Assistant switch that flips with the projectors still off.
     await withCue();
     await automationEngine.setSettings({ simulate: true });
-    const lines: string[] = [];
-    const real = console.log;
-    console.log = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
-    let r;
-    try {
-      r = await call("projectors_on");
-    } finally {
-      console.log = real;
-    }
+    const said = recordConsole(t);
+    const r = await call("projectors_on");
+    const lines = said.text("log");
     await automationEngine.setSettings({ simulate: false });
 
     assert.equal(r.status, 200);
@@ -379,22 +368,20 @@ describe("the secrets file will not take the write", () => {
     }
   });
 
-  test("the route answers 200 with the failure in `detail`, and says so on the log", async () => {
+  test("the route answers 200 with the failure in `detail`, and says so on the log", async (t) => {
     await withCue();
     const minted = await cueTokens.mint("Read-only disk 2");
-    const warns: string[] = [];
-    const realWarn = console.warn;
+    const said = recordConsole(t);
     let r;
     try {
       secretsStore.updateSecret = async () => {
         throw new Error("ENOSPC: no space left on device");
       };
-      console.warn = (...a: unknown[]) => void warns.push(a.map(String).join(" "));
       r = await call("projectors_on", { headers: { authorization: `Bearer ${minted.secret}` } });
     } finally {
-      console.warn = realWarn;
       secretsStore.updateSecret = realUpdateSecret;
     }
+    const warns = said.text("warn");
 
     // The cue FIRED. A write that failed must never stop a projector turning on.
     assert.equal(r.status, 200);
@@ -1293,34 +1280,24 @@ describe("a cue's former names", () => {
     assert.deepEqual(presses, ["http://10.0.0.5:8000/api/location/17/2/6/press"]);
   });
 
-  test("and the log line says BOTH names, with an arrow", async () => {
+  test("and the log line says BOTH names, with an arrow", async (t) => {
     // Otherwise the only trace of a Home Assistant still holding a stale name is
     // a line naming a cue that is not in the rules list under that name.
     await renamed();
-    const lines: string[] = [];
-    const real = console.log;
-    console.log = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
-    try {
-      await call("projectors_on");
-    } finally {
-      console.log = real;
-    }
+    const said = recordConsole(t);
+    await call("projectors_on");
+    const lines = said.text("log");
     assert.ok(
       lines.includes("[cues] projectors_on → screens_on by Home Assistant: dispatched"),
       `no arrow line was logged; got:\n  ${lines.join("\n  ")}`,
     );
   });
 
-  test("a call by the CURRENT name logs one name, not an arrow to itself", async () => {
+  test("a call by the CURRENT name logs one name, not an arrow to itself", async (t) => {
     await renamed();
-    const lines: string[] = [];
-    const real = console.log;
-    console.log = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
-    try {
-      await call("screens_on");
-    } finally {
-      console.log = real;
-    }
+    const said = recordConsole(t);
+    await call("screens_on");
+    const lines = said.text("log");
     assert.ok(
       lines.includes("[cues] screens_on by Home Assistant: dispatched"),
       `the plain line is gone; got:\n  ${lines.join("\n  ")}`,
@@ -1372,22 +1349,14 @@ describe("the token gate on /api/action/invoke", () => {
   // Headers as thunks, not values: auth() reads TOKEN, minted in `before` —
   // see the comment on auth() above this describe block.
   for (const [who, headersOf] of [["a same-origin browser", () => browser], ["a bearer token", () => auth()]] as const) {
-    test(`${who} refused leaves a line on /log, not only a toast`, async () => {
-      const original = console.warn;
-      const lines: string[] = [];
-      console.warn = (...args: unknown[]) => {
-        if (typeof args[0] === "string" && args[0].startsWith("[action]")) lines.push(args[0]);
-      };
-      let r: Awaited<ReturnType<typeof callRoute>>;
-      try {
-        r = await callRoute(automationRoutes, "/api/action/invoke", {
-          method: "POST",
-          headers: headersOf(),
-          body: { actionId: "nope.not.a.real.action" },
-        });
-      } finally {
-        console.warn = original;
-      }
+    test(`${who} refused leaves a line on /log, not only a toast`, async (t) => {
+      const said = recordConsole(t);
+      const r = await callRoute(automationRoutes, "/api/action/invoke", {
+        method: "POST",
+        headers: headersOf(),
+        body: { actionId: "nope.not.a.real.action" },
+      });
+      const lines = said.text("warn").filter((l) => l.startsWith("[action]"));
       assert.equal((r.json as { ok: boolean }).ok, false);
       assert.equal(lines.length, 1, `expected exactly one [action] line, saw ${lines.length}`);
       assert.match(lines[0]!, /^\[action\] nope\.not\.a\.real\.action refused:/);
@@ -1837,7 +1806,7 @@ describe("the Home Assistant config", () => {
     // Used only while the LAN address is unknown, which it is under test. The
     // header is whatever the client sent; the installer stamp and the History
     // export refuse these shapes, and so does this.
-    const warnings = captureConsole(t as TestContext, "warn");
+    const said = recordConsole(t);
     for (const host of ["evil.example/x", `${"a".repeat(64)}.example.org`, "stage.local:port"]) {
       const r = await callRoute(cueRoutes, "/api/cues/home-assistant.yaml", { headers: { host } });
       assert.equal(r.status, 200);
@@ -1845,6 +1814,7 @@ describe("the Home Assistant config", () => {
       assert.ok(urls.length > 0, "no addresses in the YAML");
       for (const u of urls) assert.match(u, /^url: "http:\/\/localhost:8788\/api\/cues\//, `${host} reached ${u}`);
     }
+    const warnings = said.text("warn");
     const refused = warnings.filter((w) => w.startsWith("[cues]") && w.includes("Host"));
     assert.equal(refused.length, 3, warnings.join("\n"));
     // A plain one is used as it came.
@@ -2365,12 +2335,13 @@ describe("reconciling a cue's Companion button", () => {
       }
       return real(id, patch);
     };
-    const warns = captureConsole(t, "warn");
+    const said = recordConsole(t);
     try {
       await callRoute(cueRoutes, "/api/companion/buttons/refresh", { method: "POST", headers: browser });
     } finally {
       automationEngine.updateRule = real;
     }
+    const warns = said.text("warn");
     const after = readFingerprint(automationEngine.listRules().find((x) => x.id === repicked)!.action.params);
     assert.deepEqual([after.status, after.row, after.col], ["in-place", 4, 6], "the pass wrote over a button re-picked while it ran");
     assert.ok(warns.some((w) => /edited while reconciling; left for the next pass/.test(w)), warns.join("\n"));
@@ -2391,14 +2362,14 @@ describe("reconciling a cue's Companion button", () => {
       }
       return real(id, patch);
     };
-    const warns = captureConsole(t, "warn");
+    const said = recordConsole(t);
     try {
       answered((await callRoute(cueRoutes, "/api/companion/buttons/refresh", { method: "POST", headers: browser })).json);
     } finally {
       automationEngine.updateRule = real;
     }
     assert.ok(raced, "the pass wrote nothing, so nothing raced it");
-    return warns;
+    return said.text("warn");
   }
 
   const cueNamed = (name: string) => automationEngine.cueRules().find((x) => automationEngine.cueNameOf(x) === name)!;
@@ -2598,7 +2569,7 @@ describe("reconciling a cue's Companion button", () => {
     assert.match(automationEngine.cueNameOf(after), /^screens_(on|off)$/);
   });
 
-  test("a pair with no binding is bound from what its ON button drives", async () => {
+  test("a pair with no binding is bound from what its ON button drives", async (t) => {
     // The whole path, through the real engine: imported unbound, the hourly
     // pass reads the export, sees the PJLink `powerState` feedback on the ON
     // button and writes the binding with its values.
@@ -2608,16 +2579,9 @@ describe("reconciling a cue's Companion button", () => {
       .find((r) => automationEngine.cueNameOf(r) === "room_a_screens_projectors_on")!;
     assert.equal(before.trigger.params.stateVariable, undefined);
 
-    const realLog = console.log;
-    const lines: string[] = [];
-    console.log = (...args: unknown[]) => {
-      lines.push(args.map(String).join(" "));
-    };
-    try {
-      await runCompanionReconcile();
-    } finally {
-      console.log = realLog;
-    }
+    const said = recordConsole(t);
+    await runCompanionReconcile();
+    const lines = said.text("log");
 
     const after = automationEngine
       .cueRules()
@@ -2703,7 +2667,7 @@ describe("reconciling a cue's Companion button", () => {
       }
       return real(id, patch);
     };
-    const warns = captureConsole(t, "warn");
+    const said = recordConsole(t);
     try {
       await runCompanionReconcile();
     } finally {
@@ -2712,7 +2676,7 @@ describe("reconciling a cue's Companion button", () => {
     assert.ok(second, "the first pass wrote nothing, so nothing overlapped");
     const f = readFingerprint(paramsOf("room_a_screens_projectors_on"));
     assert.deepEqual([f.status, f.row, f.col], ["moved", 4, 6]);
-    assert.deepEqual(warns.filter((w) => /edited while reconciling/.test(w)), [], "a concurrent pass's own write was called an edit");
+    assert.deepEqual(said.text("warn").filter((w) => /edited while reconciling/.test(w)), [], "a concurrent pass's own write was called an edit");
   });
 
   test("two passes probing one pair at once write its candidates once and call neither an edit", async (t) => {
@@ -2741,12 +2705,12 @@ describe("reconciling a cue's Companion button", () => {
         }
         return real(id, patch);
       };
-      const warns = captureConsole(t, "warn");
+      const said = recordConsole(t);
       await runCompanionReconcile();
       assert.ok(second, "the first pass wrote nothing, so nothing overlapped");
       const on = automationEngine.cueRules().find((r) => automationEngine.cueNameOf(r).endsWith("_on"))!;
       assert.equal(String(on.trigger.params.stateCandidates), "Lighting:status,Lighting:mute");
-      assert.deepEqual(warns.filter((w) => /edited while reconciling/.test(w)), [], "a concurrent probe's own write was called an edit");
+      assert.deepEqual(said.text("warn").filter((w) => /edited while reconciling/.test(w)), [], "a concurrent probe's own write was called an edit");
     } finally {
       automationEngine.updateRule = real;
       delete variables["Lighting:status"];
@@ -2787,10 +2751,11 @@ describe("reconciling a cue's Companion button", () => {
         }
         return real(id, patch);
       };
-      const warns = captureConsole(t, "warn");
+      const said = recordConsole(t);
       await runCompanionReconcile();
       assert.equal(bound, true, "the pass wrote nothing, so nothing raced it");
       assert.equal(String(half("_on").trigger.params.stateCandidates ?? ""), "", "the probe wrote candidates beside a binding");
+      const warns = said.text("warn");
       assert.ok(warns.some((w) => /edited while reconciling/.test(w)), warns.join("\n"));
     } finally {
       automationEngine.updateRule = real;
@@ -2843,18 +2808,19 @@ describe("reconciling a cue's Companion button", () => {
         trigger: { ...rule.trigger, params: { ...rule.trigger.params, ...learnAgainParams() } },
       });
       variables["Lighting:status"] = "Running";
-      const warns = captureConsole(t, "warn");
+      const said = recordConsole(t);
+      const warns = () => said.text("warn");
       for (let fn = timers.shift(); fn; fn = timers.shift()) {
         fn();
         await turns();
       }
       // The watch's write is a save to disk, which no count of turns waits for.
       const candidates = () => String(onRule().trigger.params.stateCandidates);
-      for (let i = 0; i < 100 && candidates() === "" && !warns.some((w) => /changed while learning/.test(w)); i++) {
+      for (let i = 0; i < 100 && candidates() === "" && !warns().some((w) => /changed while learning/.test(w)); i++) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
       assert.equal(String(onRule().trigger.params.stateCandidates), "", "the watch wrote its candidates back over Learn again");
-      assert.ok(warns.some((w) => /changed while learning/.test(w)), warns.join("\n"));
+      assert.ok(warns().some((w) => /changed while learning/.test(w)), warns().join("\n"));
     } finally {
       stateProbeDeps.setTimeout = realSetTimeout;
       stateProbeDeps.now = realNow;
@@ -2915,7 +2881,7 @@ describe("reconciling a cue's Companion button", () => {
       };
       restoreUpdate = () => (automationEngine.updateRule = real);
       variables["Lighting:status"] = "Running";
-      const warns = captureConsole(t, "warn");
+      const said = recordConsole(t);
       for (let fn = timers.shift(); fn; fn = timers.shift()) {
         fn();
         await turns();
@@ -2925,6 +2891,7 @@ describe("reconciling a cue's Companion button", () => {
       await watchWrite;
       await turns();
       assert.equal(String(onRule().trigger.params.stateCandidates), "", "the watch wrote its candidates back over Learn again");
+      const warns = said.text("warn");
       assert.ok(warns.some((w) => /changed while learning/.test(w)), warns.join("\n"));
     } finally {
       restoreUpdate();
@@ -2985,19 +2952,20 @@ describe("reconciling a cue's Companion button", () => {
       });
       variables["Lighting:status"] = "Running";
       variables["Lighting:mute"] = "1";
-      const warns = captureConsole(t, "warn");
+      const said = recordConsole(t);
+      const warns = () => said.text("warn");
       for (let fn = timers.shift(); fn; fn = timers.shift()) {
         fn();
         await turns();
       }
       // The watch's write is a save to disk, which no count of turns waits for.
       const now = () => JSON.stringify([onRule().trigger.params.stateCandidates, onRule().trigger.params.stateLearning]);
-      for (let i = 0; i < 100 && now() === learning && !warns.some((w) => /changed while learning/.test(w)); i++) {
+      for (let i = 0; i < 100 && now() === learning && !warns().some((w) => /changed while learning/.test(w)); i++) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
       assert.equal(String(onRule().trigger.params.stateVariable ?? ""), "", "the watch bound the ON half over a binding typed on the OFF half");
       assert.equal(now(), learning, "the watch wrote learning beside a binding");
-      assert.ok(warns.some((w) => /changed while learning/.test(w)), warns.join("\n"));
+      assert.ok(warns().some((w) => /changed while learning/.test(w)), warns().join("\n"));
     } finally {
       stateProbeDeps.setTimeout = realSetTimeout;
       stateProbeDeps.now = realNow;
@@ -3007,7 +2975,7 @@ describe("reconciling a cue's Companion button", () => {
     }
   });
 
-  test("an hourly pass that changed nothing logs no summary line", async () => {
+  test("an hourly pass that changed nothing logs no summary line", async (t) => {
     // 24 lines a day saying "4 in place" on the same /log page an operator
     // reads on a Sunday morning, burying the lines that matter. Every actual
     // decision already logs itself; the summary exists to total those.
@@ -3019,36 +2987,30 @@ describe("reconciling a cue's Companion button", () => {
     const settling = await runCompanionReconcile();
     assert.equal(settling?.applied, 1, "the settling pass wrote something other than the binding");
 
-    const realLog = console.log;
-    const lines: string[] = [];
-    console.log = (...args: unknown[]) => {
-      lines.push(args.map(String).join(" "));
-    };
-    try {
-      const first = await runCompanionReconcile();
-      assert.equal(first?.applied, 0, "the import left something for the pass to write");
-      assert.deepEqual(
-        lines.filter((l) => l.includes("reconciled")),
-        [],
-        "an unchanged pass logged a summary",
-      );
+    const said = recordConsole(t);
+    const first = await runCompanionReconcile();
+    assert.equal(first?.applied, 0, "the import left something for the pass to write");
+    assert.deepEqual(
+      // Every level, not only log: that nothing was said is the point here.
+      said.text().filter((l) => l.includes("reconciled")),
+      [],
+      "an unchanged pass logged a summary",
+    );
 
-      // And a pass that DID change something still says so.
-      const d = exportDoc as unknown as Doc;
-      const control = d.pages["1"]!.controls["0"]!["1"];
-      delete d.pages["1"]!.controls["0"]!["1"];
-      d.pages["1"]!.controls["4"] = { "6": control };
-      companionApi.invalidate();
-      lines.length = 0;
-      await runCompanionReconcile();
-      assert.equal(
-        lines.filter((l) => l.includes("reconciled")).length,
-        1,
-        `a pass that moved a cue logged no summary; got ${lines.join(" | ")}`,
-      );
-    } finally {
-      console.log = realLog;
-    }
+    // And a pass that DID change something still says so.
+    const d = exportDoc as unknown as Doc;
+    const control = d.pages["1"]!.controls["0"]!["1"];
+    delete d.pages["1"]!.controls["0"]!["1"];
+    d.pages["1"]!.controls["4"] = { "6": control };
+    companionApi.invalidate();
+    said.lines.length = 0;
+    await runCompanionReconcile();
+    const lines = said.text("log");
+    assert.equal(
+      lines.filter((l) => l.includes("reconciled")).length,
+      1,
+      `a pass that moved a cue logged no summary; got ${lines.join(" | ")}`,
+    );
   });
 
   test("a clean refresh says so, with nothing failed", async () => {
@@ -3797,19 +3759,6 @@ describe("a bound cue does not press when the device is already there", () => {
   // The Companion stub here never moves the variable at all, which is that lag
   // taken to its limit and the only thing these cases need.
 
-  /** Every console line one call wrote. */
-  async function withLines(fn: () => Promise<void>): Promise<string[]> {
-    const lines: string[] = [];
-    const real = console.log;
-    console.log = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
-    try {
-      await fn();
-    } finally {
-      console.log = real;
-    }
-    return lines;
-  }
-
   test("a repeat of what was just commanded skips without reading the variable", async () => {
     await withPair();
     variables.projectors_state = "off";
@@ -3827,7 +3776,7 @@ describe("a bound cue does not press when the device is already there", () => {
     assert.deepEqual(variableReads, [], "a decision the command had already made read Companion");
   });
 
-  test("the OPPOSITE state presses against a reading from before the press", async () => {
+  test("the OPPOSITE state presses against a reading from before the press", async (t) => {
     // THE DEFECT. Both calls must press: the second one is being told `off` by
     // a variable that has not caught up with the first press yet.
     await withPair();
@@ -3835,10 +3784,9 @@ describe("a bound cue does not press when the device is already there", () => {
     await call("projectors_on");
     assert.equal(presses.length, 1);
 
-    let body: Record<string, unknown> = {};
-    const lines = await withLines(async () => {
-      body = (await call("projectors_off")).json as Record<string, unknown>;
-    });
+    const said = recordConsole(t);
+    const body = (await call("projectors_off")).json as Record<string, unknown>;
+    const lines = said.text("log");
     assert.equal(presses.length, 2, "off was skipped against a reading from before the on press");
     assert.equal(body.skipped, undefined);
     // The stale reading is still reported as what was read. The answer does not

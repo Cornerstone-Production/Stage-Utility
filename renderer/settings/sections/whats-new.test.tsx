@@ -28,10 +28,11 @@
 // Every version, tag and change line below is INVENTED. This is a public repository.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
-import { eventually, installDom, isPlumbing, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, isPlumbing, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import type { UpdateStatus } from "@main/types/state";
 
 const teardown = installDom();
@@ -56,21 +57,19 @@ const net = fakeNetwork({
 /** Every request the panel made, as `METHOD path`, plumbing excluded. */
 const sent = () => net.requests.filter((r) => !isPlumbing(r.url)).map((r) => `${r.method} ${r.url}`);
 
-const { render, screen, cleanup, fireEvent, within } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, within } = await appProviders();
 const React = (await import("react")).default;
 const { UpdatesPanel } = await import("./advanced-section.js");
-const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 beforeEach(() => {
-  cleanup();
   net.requests.length = 0;
   notesReply = null;
 });
-afterEach(async () => {
-  cleanup();
-  await settle();
-});
+
+/** The panel as last drawn: what the card shows is looked for inside it, since a toast can say the same. */
+let page: ReturnType<typeof render>;
+const here = () => within(page.container);
 
 function status(over: Partial<UpdateStatus> = {}): UpdateStatus {
   return {
@@ -122,27 +121,21 @@ async function mount(over: Partial<UpdateStatus> = {}) {
     handleApplyUpdate: async () => {},
     handleSetAutoUpdate: async () => {},
   };
-  const view = render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(UpdatesPanel, {
-        updateStatus: status(over),
-        autoUpdate: { mode: "manual", dayOfWeek: null, hour: 3 },
-        handlers: handlers as unknown as Parameters<typeof UpdatesPanel>[0]["handlers"],
-      }),
-      React.createElement(ConfirmHost, null),
-    ),
+  page = render(
+    React.createElement(UpdatesPanel, {
+      updateStatus: status(over),
+      autoUpdate: { mode: "manual", dayOfWeek: null, hour: 3 },
+      handlers: handlers as unknown as Parameters<typeof UpdatesPanel>[0]["handlers"],
+    }),
   );
   await settle();
   await settle();
-  return view;
 }
 
 const notesReads = () => sent().filter((r) => r.includes("/api/update/release-notes"));
 
 async function open() {
-  fireEvent.click(screen.getByRole("button", { name: "What's new" }));
+  fireEvent.click(here().getByRole("button", { name: "What's new" }));
   // The answer resolves on microtasks after the click's own act() has closed;
   // let it land inside one, or React reports the update as escaping act.
   await settle();
@@ -152,7 +145,7 @@ async function open() {
 describe("the What's new button", () => {
   test("sits on the Updates card and reads nothing until it is pressed", async () => {
     await mount();
-    assert.ok(screen.getByRole("button", { name: "What's new" }));
+    assert.ok(here().getByRole("button", { name: "What's new" }));
     assert.deepEqual(notesReads(), [], "the notes were fetched on page load, not on demand");
   });
 
@@ -160,7 +153,7 @@ describe("the What's new button", () => {
     // The early return for an install with no usable updater still prints the
     // running version, and the notes for it are no less readable.
     await mount({ canUpdate: false, updateBlockedReason: "Update from the command line." });
-    assert.ok(screen.getByRole("button", { name: "What's new" }));
+    assert.ok(here().getByRole("button", { name: "What's new" }));
   });
 
   test("opens the release dialog read-only: the version in the title, Close at the foot", async () => {
@@ -242,7 +235,7 @@ describe("the What's new button", () => {
       cleanup();
       notesReply = reply;
       await mount();
-      const trigger = screen.getByRole("button", { name: "What's new" });
+      const trigger = here().getByRole("button", { name: "What's new" });
       const dialog = await open();
       await eventually(() => within(dialog).getByText(reply.ok ? "a pinned stage message" : /could not be loaded/));
       const [foot] = within(dialog).getAllByRole("button", { name: "Close" });
@@ -279,9 +272,10 @@ describe("the pending list beside it", () => {
       changelog: ["feat: video feeds report their delay"],
     });
     // Whole-line text: the tag sits in its own mono span.
-    assert.ok(screen.getByText((_, el) => el?.tagName === "P" && el.textContent === "Coming in v9.9.0"));
-    assert.ok(screen.getByText("feat: video feeds report their delay"));
-    assert.equal(screen.getAllByText("What's new").length, 1, "two What's new labels on one card");
+    assert.ok(here().getByText((_, el) => el?.tagName === "P" && el.textContent === "Coming in v9.9.0"));
+    assert.ok(here().getByText("feat: video feeds report their delay"));
+    assert.equal(here().getAllByText("What's new").length, 1, "two What's new labels on one card");
+    assert.equal(screen.getAllByText("What's new").length, 1, "a What's new label drawn outside the card");
   });
 
   test("a track with no tags names no version it cannot know", async () => {
@@ -294,17 +288,20 @@ describe("the pending list beside it", () => {
       behindUserFacing: 2,
       changelog: ["fix: a tip commit"],
     });
-    assert.ok(screen.getByText("Coming in the next update"));
+    assert.ok(here().getByText("Coming in the next update"));
   });
 });
 
 describe("the status line with nothing to install", () => {
-  const P = (text: string) => screen.queryByText((_, el) => el?.tagName === "P" && el.textContent === text);
+  const isP = (text: string) => (_: string, el: Element | null) => el?.tagName === "P" && el.textContent === text;
+  /** The line as the card draws it, and the same line anywhere on the screen. */
+  const P = (text: string) => here().queryByText(isP(text));
+  const PAnywhere = (text: string) => screen.queryByText(isP(text));
 
   test("a checkout past the newest release says it updates at the next one, and is not 'latest' or a failure", async () => {
     await mount({ isGitRepo: true, aheadOfRelease: true, lastResult: { ok: true, finishedAt: "2020-01-02T00:00:00.000Z", log: null, unchanged: true } });
     assert.ok(P("This install is newer than v9.8.1, the latest release. It will update at the next one."));
-    assert.equal(P(" You're on the latest release."), null);
+    assert.equal(PAnywhere(" You're on the latest release."), null);
     assert.equal(screen.queryByText(/Last update failed/), null);
   });
 

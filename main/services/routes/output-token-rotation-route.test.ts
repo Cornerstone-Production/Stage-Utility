@@ -10,7 +10,7 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole, type ConsoleRecord } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-token-rotation-", { home: true });
@@ -33,12 +33,12 @@ async function enroll(token: string): Promise<string> {
   return "holding";
 }
 
-/** Run `body` and return the [output-helper] lines it logged, out of what
- *  `log` (the test's console capture) has gathered so far. */
-async function logged(log: string[], body: () => Promise<unknown>): Promise<string[]> {
-  const from = log.length;
+/** Run `body` and return the [output-helper] lines it logged at `log`, the recorder's
+ *  lines emptied before it. */
+async function logged(said: ConsoleRecord, body: () => Promise<unknown>): Promise<string[]> {
+  said.lines.length = 0;
   await body();
-  return log.slice(from).filter((l) => l.startsWith("[output-helper]"));
+  return said.text("log").filter((l) => l.startsWith("[output-helper]"));
 }
 
 beforeEach(async () => {
@@ -83,8 +83,8 @@ describe("a helper output's token replaced on its Mac", () => {
   });
 
   it("logs the mismatch once, and again only after it has matched", async (t) => {
-    const log = captureConsole(t, "log");
-    const first = await logged(log, async () => {
+    const said = recordConsole(t);
+    const first = await logged(said, async () => {
       for (let i = 0; i < 3; i++) {
         assert.equal(await enroll(NEW), "holding");
         // What the discovery responder does on every probe from a bound device.
@@ -93,9 +93,11 @@ describe("a helper output's token replaced on its Mac", () => {
     });
     assert.equal(first.length, 1, first.join("\n"));
     assert.match(first[0], /^\[output-helper\] mac-1\.decklink-ab-0 showed a token other than the one pinned for screen display-1, so it gets the holding screen; if its token was replaced on its Mac, release it from that screen and set it up again$/);
-    assert.ok(!first[0].includes(NEW) && !first[0].includes(OLD), "a token reached the log");
+    // Every line at every level, not only the [output-helper] one: no token is in any of them.
+    const everything = said.everything();
+    assert.ok(!everything.includes(NEW) && !everything.includes(OLD), "a token reached the log");
 
-    const again = await logged(log, async () => {
+    const again = await logged(said, async () => {
       await enroll(OLD);
       await enroll(NEW);
     });
@@ -103,8 +105,8 @@ describe("a helper output's token replaced on its Mac", () => {
   });
 
   it("says nothing for a bound output that shows no token, or a device that is not bound", async (t) => {
-    const log = captureConsole(t, "log");
-    const lines = await logged(log, async () => {
+    const said = recordConsole(t);
+    const lines = await logged(said, async () => {
       await callRoute(kioskDeviceRoutes, `/enroll?device=${encodeURIComponent(ID)}`);
       await kioskDevicesStore.save([]);
       await enroll(NEW);

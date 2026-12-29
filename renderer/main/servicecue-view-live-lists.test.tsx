@@ -11,8 +11,7 @@
 // one. NOT asserted here, because jsdom lays nothing out: what the columns look like after the
 // swap. That was driven in a browser against a real server. Also not covered: that the public
 // page keeps no retry timer (the hook builds one only outside public mode); a test with the
-// public attribute set hung this harness, so a reviewer probed it in the public viewer harness. NOTHING BELOW PASSES A DOM NODE AS
-// AN ASSERT OPERAND.
+// public attribute set hung this harness, so a reviewer probed it in the public viewer harness.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
@@ -21,21 +20,19 @@ import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { alerts } from "../test-fixtures/alerts.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, cleanup, act } = await appProviders();
 const { ServiceCue } = await import("./servicecue-view.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { __resetForTests: resetStageState } = await import("./use-stage-state.js");
 const { __resetReplayCacheForTests: resetReplayCache } = await import("../lib/api.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 afterEach(() => {
-  cleanup();
   resetStageState();
   resetReplayCache();
 });
@@ -93,7 +90,7 @@ function stubFetch(t: TestContext, failing: Read[] = []) {
 }
 
 async function mount(): Promise<void> {
-  render(React.createElement(TooltipProvider, null, React.createElement(ServiceCue, { serviceCueLayoutId: "svl-audio" })));
+  render(<ServiceCue serviceCueLayoutId="svl-audio" />);
   await settle();
   await settle();
   await settle();

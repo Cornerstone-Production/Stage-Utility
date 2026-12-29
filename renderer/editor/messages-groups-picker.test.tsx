@@ -6,6 +6,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
@@ -109,7 +110,7 @@ describe("MessagesGroupsPicker", () => {
     assert.deepEqual(changes, [["g-00000001", "g-00000002", "g-deadbeef", "g-cafef00d"]], "the unknown ids were dropped from the value");
   });
 
-  test("no note while the groups are still being read, and none after a read that failed", async () => {
+  test("no note while the groups are still being read, and none after a read that failed", async (t) => {
     // Every saved id would look unknown against a list that has not arrived, or
     // that never will: claiming they no longer exist would be false.
     cleanup();
@@ -128,15 +129,10 @@ describe("MessagesGroupsPicker", () => {
     }
     cleanup();
     readAnswersNothing = true;
-    const quiet = console.warn;
-    console.warn = () => {};
-    try {
-      const failed = await mount(["g-00000001", "g-deadbeef"]);
-      await eventually(() => assert.ok((failed.view.container.textContent ?? "").includes("Could not read the groups")));
-      assert.ok(!(failed.view.container.textContent ?? "").includes("no longer exist"), "warned off a read that failed");
-    } finally {
-      console.warn = quiet;
-    }
+    recordConsole(t);
+    const failed = await mount(["g-00000001", "g-deadbeef"]);
+    await eventually(() => assert.ok((failed.view.container.textContent ?? "").includes("Could not read the groups")));
+    assert.ok(!(failed.view.container.textContent ?? "").includes("no longer exist"), "warned off a read that failed");
   });
 
   test("no note when every saved group exists", async () => {

@@ -3,13 +3,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 test("a correction names its reading, transport and visibility, and the browser", async (t) => {
   await import("./api.js"); // names the transport
   const { serverClock } = await import("./server-clock.js");
   const net = fakeNetwork({}, t);
-  t.mock.method(console, "warn", () => {});
+  recordConsole(t);
   Object.defineProperty(globalThis, "document", { value: { visibilityState: "hidden" }, configurable: true });
   t.after(() => Reflect.deleteProperty(globalThis, "document"));
   t.mock.method(navigator, "userAgent", () => "Panel/1.0", { getter: true });

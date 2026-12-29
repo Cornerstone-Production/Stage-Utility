@@ -11,14 +11,13 @@
 // jsdom cannot see whether the sidebar is on screen, so chromelessness is
 // asserted through isSharedChromelessPath, the function the shell asks; the
 // pictures are in the browser run.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
@@ -26,21 +25,15 @@ const teardown = installRenderDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, act, fireEvent } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, cleanup, client, act, fireEvent } = await appProviders();
 const { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } = await import(
   "@tanstack/react-router"
 );
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { ALL_DESTINATIONS, NESTED_ROUTES } = await import("../app/destinations.js");
 const { isSharedChromelessPath } = await import("../app/active-page.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(resetClientCaches);
 
 const RUNDOWN: ServiceCueRundownDTO = {
   serviceTypeId: "st1",
@@ -72,10 +65,11 @@ fakeNetwork({
 
 /**
  * A page load at `href`: a new router over the app's own pages, a new document.
- * Nothing but the address crosses from the previous page.
+ * Nothing but the address crosses from the previous page: not what the last one read.
  */
 async function loadPage(href: string) {
   cleanup();
+  client().clear();
   const root = createRootRoute({ component: Outlet });
   const pages = [...ALL_DESTINATIONS, ...NESTED_ROUTES].filter((r) => r.path.startsWith("/servicecue"));
   const router = createRouter({
@@ -84,14 +78,7 @@ async function loadPage(href: string) {
     ),
     history: createMemoryHistory({ initialEntries: [href] }),
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router })),
-    ),
-  );
+  render(<RouterProvider router={router} />);
   await settle();
   await settle();
   await settle();

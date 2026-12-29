@@ -8,7 +8,7 @@ import {
 } from "./kiosk-presence.js";
 import { HEALTH_TTL_MS } from "./output-health.js";
 import { addBroadcastListener } from "./broadcaster.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 // Devices heard on the network. The whole point of this module is that it does
 // NOT persist: an unclaimed device exists only while it is probing, which is why
@@ -114,13 +114,11 @@ describe("devices heard", () => {
 // bounded and logged.
 describe("a list that is always open", () => {
   const T0 = 1_000_000;
-  let lines: string[] = [];
-  let warnings: string[] = [];
+  let said: ReturnType<typeof recordConsole>;
   const frames: { seen: { id: string }[] }[] = [];
   let listening = false;
   beforeEach((t) => {
-    lines = captureConsole(t, "log");
-    warnings = captureConsole(t, "warn");
+    said = recordConsole(t);
     frames.length = 0;
     if (!listening) {
       listening = true;
@@ -137,7 +135,7 @@ describe("a list that is always open", () => {
     recordSeen(dev("pi-1", { os: "Linux", hostname: "lobby-pi" }), T0);
     recordSeen(dev("pi-1", { os: "Linux", hostname: "lobby-pi" }), T0 + 30_000);
     recordSeen(dev("pi-1", { os: "Linux", hostname: "lobby-pi" }), T0 + 60_000);
-    assert.deepEqual(lines.filter((l) => l.startsWith(SEEN)), [`${SEEN} pi-1 (Linux) on lobby-pi`]);
+    assert.deepEqual(said.text("log").filter((l) => l.startsWith(SEEN)), [`${SEEN} pi-1 (Linux) on lobby-pi`]);
   });
 
   test("a device heard again after it aged out is a new sighting: said, and the page is told", () => {
@@ -156,7 +154,7 @@ describe("a list that is always open", () => {
       recordSeen(dev("pi-1", { os: "Linux" }), T0 + 100_000);
       assert.ok(frames.length > before, "the page was not told it was back");
       assert.deepEqual(frames.at(-1)?.seen.map((d) => d.id).sort(), ["pi-1", "pi-2"]);
-      assert.equal(lines.filter((l) => l.startsWith(`${SEEN} pi-1`)).length, 2, `lines: ${lines.join(" | ")}`);
+      assert.equal(said.text("log").filter((l) => l.startsWith(`${SEEN} pi-1`)).length, 2, `lines: ${said.text("log").join(" | ")}`);
     } finally {
       mock.timers.reset();
     }
@@ -168,8 +166,8 @@ describe("a list that is always open", () => {
     for (let i = 0; i < 50; i++) recordSeen(dev(`over-${i}`), T0 + 1_000);
     assert.equal(seenDevices(T0 + 1_000).length, MAX_SEEN, "the list grew past its bound");
     assert.equal(seenDevices(T0 + 1_000).some((d) => d.id.startsWith("over-")), false);
-    assert.equal(warnings.length, 1, `warned ${warnings.length} times: ${warnings.join(" | ")}`);
-    assert.match(warnings[0], /^\[kiosk-presence\] 256 devices are already listed/);
+    assert.equal(said.text("warn").length, 1, `warned ${said.text("warn").length} times: ${said.text("warn").join(" | ")}`);
+    assert.match(said.text("warn")[0], /^\[kiosk-presence\] 256 devices are already listed/);
   });
 
   test("a device already listed is still refreshed when the list is full", () => {
@@ -190,7 +188,7 @@ describe("a list that is always open", () => {
     assert.equal(seenDevices(T0 + 100_000).length, MAX_SEEN);
     recordSeen(dev("over-2"), T0 + 101_000); // full again: the second
     recordSeen(dev("over-3"), T0 + 101_000); // but not a third
-    assert.equal(warnings.length, 2, `${warnings.length} warnings: ${warnings.join(" | ")}`);
+    assert.equal(said.text("warn").length, 2, `${said.text("warn").length} warnings: ${said.text("warn").join(" | ")}`);
   });
 
   test("room returns as devices age out", () => {
@@ -323,17 +321,17 @@ describe("what is broadcast", () => {
   test("secrets made up by a flood of enrolments stay bounded, and a real one still lands", (t) => {
     // Every distinct id /enroll is called with is remembered, so without a bound
     // anything on the LAN can grow this Map for as long as it keeps asking.
-    const warnings = captureConsole(t, "warn");
+    const said = recordConsole(t);
     for (let i = 0; i < MAX_SEEN * 4; i++) rememberSecret(`made-up-${i}`, `t${i}`);
     let held = 0;
     for (let i = 0; i < MAX_SEEN * 4; i++) if (secretFor(`made-up-${i}`) !== undefined) held++;
     assert.equal(held, MAX_SEEN, "the secrets Map grew past its bound");
     assert.equal(secretFor("made-up-0"), undefined, "the oldest secret was not the one dropped");
-    assert.equal(warnings.length, 1, `a flood should be one line, not ${warnings.length}`);
+    assert.equal(said.text("warn").length, 1, `a flood should be one line, not ${said.text("warn").length}`);
     // A screen already held reloading its holding page mid-flood is not room.
     rememberSecret(`made-up-${MAX_SEEN * 4 - 1}`, "again");
     rememberSecret("another-made-up", "t");
-    assert.equal(warnings.length, 1, `a held id re-enrolling re-armed the warning (${warnings.length} lines)`);
+    assert.equal(said.text("warn").length, 1, `a held id re-enrolling re-armed the warning (${said.text("warn").length} lines)`);
     rememberSecret("real-screen", "its-token");
     assert.equal(secretFor("real-screen"), "its-token");
   });
@@ -344,23 +342,24 @@ describe("what is broadcast", () => {
 // being shown.
 describe("output health", () => {
   const report = (over: Record<string, number> = {}) => ({ fps: 59.94, repeated: 0.2, dropped: 0, at: 1, ...over });
-  let lines: string[] = [];
+  let said: ReturnType<typeof recordConsole>;
   beforeEach((t) => {
-    lines = captureConsole(t, "log");
+    said = recordConsole(t);
   });
 
   test("a healthy output reporting for a long time logs nothing", () => {
     for (let i = 0; i < 30; i++) recordHealth("mac1.sdi-1", report(), "decklink", 1_000_000 + i * 10_000);
-    assert.deepEqual(lines, [], "every report was logged");
+    // Nothing at any level: this check is that nothing was said.
+    assert.deepEqual(said.text(), [], "every report was logged");
   });
 
   test("a sustained drop is logged once when it starts and once when it ends", () => {
     const t0 = 1_000_000;
     let n = 0;
     for (const dropped of [0, 4, 9, 15, 15, 15, 15]) recordHealth("mac1.sdi-1", report({ dropped }), "decklink", t0 + n++ * 10_000);
-    assert.equal(lines.length, 2, lines.join("\n"));
-    assert.match(lines[0], /^\[output-helper\] mac1\.sdi-1 is struggling: 15 frames dropped so far/);
-    assert.match(lines[1], /^\[output-helper\] mac1\.sdi-1 has recovered/);
+    assert.equal(said.text("log").length, 2, said.text("log").join("\n"));
+    assert.match(said.text("log")[0], /^\[output-helper\] mac1\.sdi-1 is struggling: 15 frames dropped so far/);
+    assert.match(said.text("log")[1], /^\[output-helper\] mac1\.sdi-1 has recovered/);
   });
 
   test("a display output is never struggling: its figures come from a display link that sleeps", () => {
@@ -371,7 +370,8 @@ describe("output health", () => {
     for (const dropped of [0, 4, 9, 15]) {
       recordHealth("mac1.hdmi-1", report({ fps: 0, repeated: 30, dropped }), "display", 1_000_000 + n++ * 10_000);
     }
-    assert.deepEqual(lines, [], "a display output was logged as struggling");
+    // Nothing at any level: this check is that nothing was said.
+    assert.deepEqual(said.text(), [], "a display output was logged as struggling");
     assert.equal(healthList(1_000_000 + 40_000)[0].struggling, false);
   });
 
@@ -406,8 +406,8 @@ describe("output health", () => {
       assert.equal(healthList().length, 0);
       assert.ok(sentHere.length > before, "the page was never told the reading went");
       assert.ok(
-        lines.some((l) => l === "[output-helper] mac1.sdi-1 stopped reporting health"),
-        `no line said it stopped: ${lines.join(" | ")}`,
+        said.text("log").some((l) => l === "[output-helper] mac1.sdi-1 stopped reporting health"),
+        `no line said it stopped: ${said.text("log").join(" | ")}`,
       );
     } finally {
       mock.timers.reset();
@@ -422,12 +422,12 @@ describe("output health", () => {
 describe("the sweep timer", () => {
   const STEP = 15_000;
   const T0 = 1_000_000;
-  let lines: string[] = [];
+  let said: ReturnType<typeof recordConsole>;
   const frames: { seen: unknown[]; health: unknown[] }[] = [];
   let listening = false;
 
   beforeEach((t) => {
-    lines = captureConsole(t, "log");
+    said = recordConsole(t);
     frames.length = 0;
     if (!listening) {
       listening = true;
@@ -448,11 +448,11 @@ describe("the sweep timer", () => {
     const stopped: number[] = [];
     for (let elapsed = STEP; elapsed <= 6 * STEP; elapsed += STEP) {
       mock.timers.tick(STEP);
-      if (lines.includes(STOPPED) && stopped.length === 0) stopped.push(elapsed);
+      if (said.text("log").includes(STOPPED) && stopped.length === 0) stopped.push(elapsed);
     }
     // 60 s is the TTL: the reading is still good at 45 s and gone at 60 s.
-    assert.deepEqual(stopped, [4 * STEP], `the reading was not dropped at the step it went quiet:\n${lines.join("\n")}`);
-    assert.equal(lines.filter((l) => l === STOPPED).length, 1);
+    assert.deepEqual(stopped, [4 * STEP], `the reading was not dropped at the step it went quiet:\n${said.text("log").join("\n")}`);
+    assert.equal(said.text("log").filter((l) => l === STOPPED).length, 1);
   });
 
   test("keeps running for a device that is heard and not yet aged out, then tells the page at the first step past 90 s", () => {
@@ -494,10 +494,10 @@ describe("the sweep timer", () => {
 });
 
 describe("a device told it is no longer set up here", () => {
-  let lines: string[] = [];
+  let said: ReturnType<typeof recordConsole>;
   beforeEach((t) => {
     resetKioskPresence();
-    lines = captureConsole(t, "log");
+    said = recordConsole(t);
   });
   const LINE = "[kiosk-responder] d1 still names this server but is not set up here; told it so";
 
@@ -505,7 +505,7 @@ describe("a device told it is no longer set up here", () => {
     // An agent older than the reply's claimed field never forgets, and is told at
     // every probe.
     for (let i = 0; i < 5; i++) noteReleased("d1");
-    assert.deepEqual(lines, [LINE]);
+    assert.deepEqual(said.text("log"), [LINE]);
   });
 
   test("is logged again after it is set up here and released once more", () => {
@@ -514,6 +514,6 @@ describe("a device told it is no longer set up here", () => {
     noteReleased("d1");
     forgetSeen("d1");
     noteReleased("d1");
-    assert.deepEqual(lines, [LINE, LINE]);
+    assert.deepEqual(said.text("log"), [LINE, LINE]);
   });
 });

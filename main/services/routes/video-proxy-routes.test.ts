@@ -19,7 +19,7 @@ import { strict as assert } from "node:assert";
 import { after, before, describe, test } from "node:test";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { FakeSupervisor } from "../fixtures/fake-supervisor.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
@@ -359,7 +359,7 @@ describe("once the relay is attached and running", () => {
   });
 
   test("a relay redirect this proxy will not forward is a 502, not a redirect with no Location", async (t) => {
-    captureConsole(t, "warn", "log");
+    recordConsole(t);
     const res = await fetchSu(`/video/${badlocId}/index.m3u8`, { redirect: "manual" });
     assert.equal(res.status, 502, `got ${res.status} with Location ${res.headers.get("location")}`);
     assert.equal(res.headers.get("location"), null);
@@ -438,18 +438,18 @@ describe("once the relay is attached and running", () => {
 
   test("a relay dying mid-segment (after headers) IS reported — unlike a viewer leaving, this is genuinely news about the relay", async (t) => {
     videoService.proxyOutage.forget();
-    const warns = captureConsole(t, "warn");
+    const said = recordConsole(t);
     await assert.rejects(fetchSu(`/video/${camId}/dying.m3u8`).then((r) => r.text()));
     // The server side notices the torn-down connection on its own schedule:
     // the first line is waited for, bounded, rather than guessed. Then a
     // fixed window for a second one, which only time can rule out.
     const deadline = performance.now() + 2000;
-    while (!warns.some((l) => l.includes("proxy to relay failed")) && performance.now() < deadline) {
+    while (!said.text("warn").some((l) => l.includes("proxy to relay failed")) && performance.now() < deadline) {
       await new Promise((r) => setTimeout(r, 10));
     }
     await new Promise((r) => setTimeout(r, 200));
-    const relayFailureLines = warns.filter((l) => l.includes("proxy to relay failed"));
-    assert.equal(relayFailureLines.length, 1, `expected exactly one relay-failure line for a relay that died mid-segment; got: ${JSON.stringify(warns)}`);
+    const relayFailureLines = said.text("warn").filter((l) => l.includes("proxy to relay failed"));
+    assert.equal(relayFailureLines.length, 1, `expected exactly one relay-failure line for a relay that died mid-segment; got: ${JSON.stringify(said.text("warn"))}`);
   });
 
   test("the relay's own cookie-check redirect and session cookie both round-trip, with the Location rewritten onto Stage Utility's origin", async () => {
@@ -627,7 +627,7 @@ describe("a viewer leaving mid-hold", () => {
     // wire before .end()/.write(), so a request destroyed without one
     // never reaches the server at all; the first draft of this test forgot
     // that and chased a false lead. fetch() has no such trap.)
-    const warns = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const controller = new AbortController();
     const fetchPromise = fetchSu(`/video/${camId}/index.m3u8`, { signal: controller.signal });
     // The fixture holds for 2 s before answering; abort well inside that window.
@@ -636,8 +636,9 @@ describe("a viewer leaving mid-hold", () => {
     // Give the server side time to notice the close and run its own
     // cleanup (clientGone, upstreamReq.destroy()) before asserting.
     await new Promise((r) => setTimeout(r, 300));
-    const relayFailureLines = warns.filter((l) => l.includes("proxy to relay failed"));
-    assert.deepEqual(relayFailureLines, [], `expected no relay-failure warning for a viewer that left; got: ${JSON.stringify(warns)}`);
+    // No such line at any level, so every level is read.
+    const relayFailureLines = said.text().filter((l) => l.includes("proxy to relay failed"));
+    assert.deepEqual(relayFailureLines, [], `expected no relay-failure warning for a viewer that left; got: ${JSON.stringify(said.text())}`);
   });
 });
 
@@ -674,17 +675,17 @@ describe("an unreachable relay", () => {
 
   test("two consecutive failures against the same feed log exactly one relay-failure line — one per outage, not one per request", async (t) => {
     videoService.proxyOutage.forget();
-    const warns = captureConsole(t, "warn");
+    const said = recordConsole(t);
     await fetchSu(`/video/${camId}/whep`, { method: "POST", headers: { "content-type": "application/sdp" }, body: "v=0" });
     await fetchSu(`/video/${camId}/whep`, { method: "POST", headers: { "content-type": "application/sdp" }, body: "v=0" });
-    const relayFailureLines = warns.filter((l) => l.includes("proxy to relay failed"));
+    const relayFailureLines = said.text("warn").filter((l) => l.includes("proxy to relay failed"));
     assert.equal(relayFailureLines.length, 1, `expected exactly one line for two failures of the same outage; got: ${JSON.stringify(relayFailureLines)}`);
   });
 
   test("a feed removed mid-outage and added again logs its first relay failure afresh", async (t) => {
     videoService.proxyOutage.forget();
-    const warns = captureConsole(t, "warn");
-    const failures = () => warns.filter((l) => l.includes("proxy to relay failed for gonecam"));
+    const said = recordConsole(t);
+    const failures = () => said.text("warn").filter((l) => l.includes("proxy to relay failed for gonecam"));
     const addGone = async (): Promise<string> => {
       const made = await videoService.addFeed({ name: "gonecam", source: { kind: "push", protocol: "whip" } });
       assert.ok(made.ok, "the feed must be added for this to mean anything");
@@ -726,10 +727,10 @@ describe("an unreachable relay", () => {
       await publish();
       await new Promise((r) => setTimeout(r, 20)); // past the 1 ms settle window
 
-      const logs = captureConsole(t, "log");
+      const said = recordConsole(t);
       await fetchSu(`/video/${camId}/whep`, { method: "POST", headers: { "content-type": "application/sdp" }, body: "v=0" });
-      const recoveryLines = logs.filter((l) => l.includes("is answering again"));
-      assert.equal(recoveryLines.length, 1, `expected exactly one recovery line; got: ${JSON.stringify(logs)}`);
+      const recoveryLines = said.text("log").filter((l) => l.includes("is answering again"));
+      assert.equal(recoveryLines.length, 1, `expected exactly one recovery line; got: ${JSON.stringify(said.text("log"))}`);
     } finally {
       videoService.proxyOutage.settleAfter(2 * 60 * 1000); // restore the real default
     }

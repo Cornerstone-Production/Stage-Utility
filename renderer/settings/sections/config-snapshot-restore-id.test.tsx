@@ -6,14 +6,12 @@
 // answer only matters if it reaches the server: these drive the real panel, read
 // the request body it sent, and check the dialog stays as it was when there is
 // nothing to ask.
-//
-// Nothing below passes a DOM node to assert: every query is coerced first (see
-// advanced-section-writes.test.tsx for why).
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test, type TestContext } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
 import type { UpdateStatus } from "@main/types/state";
 import type { SectionHandlers } from "../types.js";
@@ -21,23 +19,16 @@ import type { ClearedCredential } from "../../../main/services/restore-credentia
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, within } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, screen, fireEvent, within } = await appProviders();
 const { AdvancedSection } = await import("./advanced-section.js");
-const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 const { __resetToastsForTests, toast } = await import("../../components/ui/toast.js");
 
 const OWN = "3f2a9c1e-5b7d-4e21-9a0c-6d8e2f41b7a3";
 const OTHER = "7c1e04ab-92f3-4d6a-b1e8-0f5c3a9d2e64";
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => {
-  cleanup();
-  __resetReplayCacheForTests();
-});
+after(teardown);
+afterEach(() => __resetReplayCacheForTests());
 
 /** Every restore request the panel sent: the path and its JSON body. */
 let restores: () => { url: string; body: Record<string, unknown> }[] = () => [];
@@ -94,26 +85,17 @@ function stubFetch(t: TestContext, snapshotServerId: string | null, opts: { boun
   restores = () => net.requests.filter((r) => r.route === "POST /api/config/import" || r.route === "POST /api/config/snapshots/:id/recall").map((r) => ({ url: r.url, body: r.body as Record<string, unknown> }));
 }
 
-function mount() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
-  return render(
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(AdvancedSection, {
-          tab: "data",
-          stageState: { kioskDiscovery: true, serverIdentity: { id: OWN } } as unknown as StageState,
-          updateStatus: null,
-          handlers: {} as unknown as SectionHandlers,
-        }),
-        React.createElement(ConfirmHost),
-        React.createElement(Toaster),
-      ),
-    ),
-  );
+/** The page of the latest mount: its buttons and file input are looked for inside it; the confirm and the toasts are drawn into the body. */
+let page: HTMLElement;
+function mount(): void {
+  page = render(
+    <AdvancedSection
+      tab="data"
+      stageState={{ kioskDiscovery: true, serverIdentity: { id: OWN } } as unknown as StageState}
+      updateStatus={null}
+      handlers={{} as unknown as SectionHandlers}
+    />,
+  ).container;
 }
 
 /** Pick a config file in the hidden input, as Upload & restore does. */
@@ -122,7 +104,7 @@ async function upload(serverId: string | null, opts: { bindings?: boolean } = {}
   const files: Record<string, unknown> = { "settings.json": settings };
   if (opts.bindings) files["kiosk-devices.json"] = [{ id: "pi-theirs", token: "", outputId: "display-2", macs: [] }];
   const json = JSON.stringify({ kind: "stage-utility-config", version: 1, files });
-  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+  const input = page.querySelector('input[type="file"]') as HTMLInputElement;
   const file = new File([json], "stage-utility-config-2026-11-08.json", { type: "application/json" });
   Object.defineProperty(input, "files", { value: [file], configurable: true });
   fireEvent.change(input);
@@ -214,7 +196,7 @@ describe("what a restore left out", () => {
     stubFetch(t, OWN, { leftOut: [LEFT] });
     mount();
     await settle();
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
+    fireEvent.click(await eventually(() => within(page).getByRole("button", { name: /Recall/ })));
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Recall" }));
     await eventually(() => assert.equal(shown(), true, "the left-out view is not on screen"));
@@ -330,7 +312,7 @@ describe("the credentials a restore cleared", () => {
     stubFetch(t, OWN, { credentialsCleared: moved("OBS") });
     mount();
     await settle();
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
+    fireEvent.click(await eventually(() => within(page).getByRole("button", { name: /Recall/ })));
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Recall" }));
     await eventually(() => assert.equal(onScreen(cases[0][2]), true, "the cleared credential is not on screen"));
@@ -353,7 +335,7 @@ describe("Recall", () => {
     stubFetch(t, OTHER);
     mount();
     await settle();
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
+    fireEvent.click(await eventually(() => within(page).getByRole("button", { name: /Recall/ })));
     const dialog = await screen.findByRole("alertdialog");
     assert.equal(hasCheckbox(dialog), true);
     fireEvent.click(within(dialog).getByRole("checkbox"));
@@ -368,7 +350,7 @@ describe("Recall", () => {
     stubFetch(t, OWN);
     mount();
     await settle();
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
+    fireEvent.click(await eventually(() => within(page).getByRole("button", { name: /Recall/ })));
     const dialog = await screen.findByRole("alertdialog");
     assert.equal(hasCheckbox(dialog), false);
     assert.equal(dialogText(dialog).includes("Recall \"Sunday AM\"?"), true);
@@ -428,7 +410,7 @@ describe("the release line: said exactly when this server's screens will be rele
     stubFetch(t, OTHER, { bound: 1, snapshotCarriesBindings: false });
     mount();
     await settle();
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
+    fireEvent.click(await eventually(() => within(page).getByRole("button", { name: /Recall/ })));
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("checkbox"));
     await settle();
@@ -444,7 +426,7 @@ describe("a restore during a service", () => {
     stubFetch(t, OWN, { locked: true });
     mount();
     await settle();
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
+    fireEvent.click(await eventually(() => within(page).getByRole("button", { name: /Recall/ })));
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Recall" }));
     const ask = await eventually(() => {
       const d = screen.getByRole("alertdialog");

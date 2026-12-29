@@ -5,19 +5,15 @@
 // it, wrote "nothing owed" over the failure, and the removed device's name was never stamped.
 
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { test } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+recordConsole();
 tempDataDir("patch-overlap-");
 
 const { patchStore, PatchLinksNotUpdated } = await import("./patch-store.js");
 type PatchFile = import("../types/patch.js").PatchFile;
-
-const quiet = console.error;
-console.error = () => undefined;
-after(async () => {
-  console.error = quiet;
-});
 
 const file = (name: string): PatchFile => ({
   updatedAt: "",

@@ -17,22 +17,18 @@
 // what keeps an install that does not use this from polling Companion every ten
 // seconds forever, and it is not observable anywhere but here.
 //
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND. node:assert builds its
-// failure message by inspecting `actual`, and inspecting a live jsdom element
-// does not terminate in any useful time — a sibling file ran for 81.5 s on one
-// such assertion and was killed with no line number.
-//
 // NOT unit-tested here, and driven in a browser instead: that `on` reads green,
 // `off` grey and `unknown` amber, that the reason appears on hover, and that the
 // pill sits inside the row's own button so pressing it opens the editor. jsdom
 // loads no stylesheet and has no pointer, so none of those is observable in it.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import type { Rule } from "@main/types/automation";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
@@ -99,26 +95,22 @@ const net = fakeNetwork({
   "PATCH /api/automation/rules/:id": (req) => ({ ...RULES.find((r) => req.path.endsWith(`/${r.id}`)), ...(req.body as object), issues: [] }),
 });
 
-const { render, cleanup, act, screen } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { client, render, cleanup, act, fireEvent, within } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
-async function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, {})),
-    ),
-  );
+/** The list of the latest mount: what a row shows is looked for inside it. The rule editor opens as a dialog drawn into the body. */
+let page: HTMLElement;
+async function mount(): Promise<void> {
+  page = render(<AutomationSection />).container;
   await settle();
-  return view;
 }
+
+/** The open rule editor: what it shows is looked for inside it. */
+const editor = (): HTMLElement => {
+  const el = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(el, "no editor is open");
+  return el;
+};
 
 /** Every state pill's word, in row order. */
 const pills = (): string[] =>
@@ -164,27 +156,27 @@ async function press(el: Element | null, what: string): Promise<void> {
  * several nodes, and `getByText` then throws rather than opening anything.
  */
 async function open(name: string): Promise<void> {
-  const pairRow = [...document.querySelectorAll("[data-cue-pair-row]")].find((row) =>
+  const pairRow = [...page.querySelectorAll("[data-cue-pair-row]")].find((row) =>
     [...row.querySelectorAll("span")].some((el) => (el.textContent ?? "").split(" / ").includes(name)),
   );
   if (pairRow) {
     await press(pairRow.querySelector("button"), `the pair row holding ${name}`);
     if (name.endsWith("_off")) {
-      const tab = [...document.querySelectorAll('[role="tab"]')].find((el) =>
+      const tab = [...editor().querySelectorAll('[role="tab"]')].find((el) =>
         (el.textContent ?? "").startsWith("Turn off"),
       );
       await press(tab ?? null, "the Turn off tab");
     }
     return;
   }
-  const label = document.querySelector(`[data-rule-name="${name}"]`);
+  const label = page.querySelector(`[data-rule-name="${name}"]`);
   assert.ok(label, `no row called ${name}`);
   await press(label.closest("button"), name);
 }
 
-/** The accessible names of every field the open editor renders. */
-const fieldNames = (): string[] =>
-  [...document.querySelectorAll("input[aria-label], select[aria-label]")].map(
+/** The accessible names of every field under `root`: the editor, for "it has this field", and the whole document for "it has no such field". */
+const fieldNames = (root: ParentNode): string[] =>
+  [...root.querySelectorAll("input[aria-label], select[aria-label]")].map(
     (el) => el.getAttribute("aria-label") ?? "",
   );
 
@@ -195,16 +187,7 @@ beforeEach(() => {
   STATES_FAILS = null;
   net.requests.length = 0;
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("the state pill on the rules list", () => {
   beforeEach(() => {
@@ -226,7 +209,7 @@ describe("the state pill on the rules list", () => {
       await mount();
       assert.deepEqual(pills(), [state], `the ${state} pill is on the wrong number of rows`);
       cleanup();
-      client?.clear();
+      client().clear();
       await settle();
     }
   });
@@ -301,7 +284,7 @@ describe("the state pill on the rules list", () => {
       },
     };
     await mount();
-    const pill = document.querySelector("[data-cue-state]");
+    const pill = page.querySelector("[data-cue-state]");
     assert.equal(pill === null, false, "no settling pill rendered");
     assert.equal(
       pill?.textContent?.includes("…"),
@@ -326,7 +309,7 @@ describe("the state pill on the rules list", () => {
     };
     await mount();
     assert.deepEqual(pills(), ["on"]);
-    const pill = document.querySelector("[data-cue-state]");
+    const pill = page.querySelector("[data-cue-state]");
     assert.equal(pill?.textContent, "on");
     assert.equal(pill?.getAttribute("title"), "projectors_state");
   });
@@ -412,7 +395,7 @@ describe("when the states route itself fails", () => {
     RULES = [cue("projectors_on", { stateVariable: "projectors_state" }), cue("projectors_off")];
     STATES_FAILS = { status: 500, error: "Companion is unreachable" };
     await mount();
-    const line = document.querySelector("[data-cue-state-error]");
+    const line = page.querySelector("[data-cue-state-error]");
     assert.equal(line === null, false, "a failed cue-state read said nothing at all");
     assert.equal(line?.textContent, "Cue state unavailable: Companion is unreachable");
     assert.deepEqual(pairPills(), [], "a pill appeared for a state nobody read");
@@ -434,7 +417,7 @@ describe("the state fields in the rule editor", () => {
     CUSTOM_VARIABLES = ["projectors_state", "lobby_tvs"];
     await mount();
     await open("projectors_on");
-    const names = fieldNames();
+    const names = fieldNames(editor());
     assert.equal(names.includes("State variable"), true);
     // The two value fields only once something is bound — they are meaningless
     // on their own.
@@ -466,7 +449,7 @@ describe("the state fields in the rule editor", () => {
     CUSTOM_VARIABLES = ["house_lights_state"];
     await mount();
     await open("house_lights_on");
-    assert.equal(fieldNames().includes("State variable"), false);
+    assert.equal(fieldNames(document).includes("State variable"), false);
   });
 
   test("the value fields are hidden until a variable is chosen", async () => {
@@ -474,9 +457,8 @@ describe("the state fields in the rule editor", () => {
     CUSTOM_VARIABLES = ["amps_state"];
     await mount();
     await open("amps_on");
-    const names = fieldNames();
-    assert.equal(names.includes("State variable"), true);
-    assert.equal(names.includes("Value meaning on"), false);
+    assert.equal(fieldNames(editor()).includes("State variable"), true);
+    assert.equal(fieldNames(document).includes("Value meaning on"), false);
   });
 
   test("CLEARING the select blanks the on and off values too", async () => {
@@ -495,14 +477,13 @@ describe("the state fields in the rule editor", () => {
     CUSTOM_VARIABLES = ["amps_state"];
     await mount();
     await open("amps_on");
-    const { fireEvent } = await import("@testing-library/react");
-    const select = document.querySelector('select[aria-label="State variable"]');
+    const select = editor().querySelector('select[aria-label="State variable"]');
     assert.equal(select === null, false, "the state select is not rendered");
     await act(async () => {
       fireEvent.change(select!, { target: { value: "" } });
     });
     await act(async () => {
-      screen.getByText("Save").click();
+      within(editor()).getByText("Save").click();
     });
     await settle();
     const patch = net.sent("PATCH /api/automation/rules/:id").find((r) => r.path === "/api/automation/rules/rule-amps_on");
@@ -528,13 +509,12 @@ describe("the state fields in the rule editor", () => {
     CUSTOM_VARIABLES = ["amps_state"];
     await mount();
     await open("amps_on");
-    const { fireEvent } = await import("@testing-library/react");
-    const select = document.querySelector('select[aria-label="State variable"]');
+    const select = editor().querySelector('select[aria-label="State variable"]');
     await act(async () => {
       fireEvent.change(select!, { target: { value: "amps_state" } });
     });
     await act(async () => {
-      screen.getByText("Save").click();
+      within(editor()).getByText("Save").click();
     });
     await settle();
     const patch = net.sent("PATCH /api/automation/rules/:id").find((r) => r.path === "/api/automation/rules/rule-amps_on");
@@ -565,7 +545,7 @@ describe("the state fields in the rule editor", () => {
     await mount();
     await open("amps_on");
     assert.equal(
-      document.body.textContent?.includes(
+      editor().textContent?.includes(
         "Learning: watching 2 candidates; press the pair on and off once to bind",
       ),
       true,
@@ -581,11 +561,11 @@ describe("the state fields in the rule editor", () => {
     await mount();
     await open("amps_on");
     assert.equal(
-      document.body.textContent?.includes("Learning gave up after 3 presses"),
+      editor().textContent?.includes("Learning gave up after 3 presses"),
       true,
       "learning stopped with nothing on screen saying why",
     );
-    assert.equal(document.body.textContent?.includes("Learn again"), true);
+    assert.equal(editor().textContent?.includes("Learn again"), true);
   });
 
   test("a pair with nothing to learn offers no Learn again", async () => {
@@ -614,10 +594,10 @@ describe("the state fields in the rule editor", () => {
     await mount();
     await open("amps_on");
     await act(async () => {
-      screen.getByText("Learn again").click();
+      within(editor()).getByText("Learn again").click();
     });
     await act(async () => {
-      screen.getByText("Save").click();
+      within(editor()).getByText("Save").click();
     });
     await settle();
     const patch = net.sent("PATCH /api/automation/rules/:id").find((r) => r.path === "/api/automation/rules/rule-amps_on");
@@ -643,16 +623,15 @@ describe("the state fields in the rule editor", () => {
     CUSTOM_VARIABLES = ["amps_state"];
     await mount();
     await open("amps_on");
-    const { fireEvent } = await import("@testing-library/react");
     // Queried by attribute, not by label text: the row's label also holds an
     // InfoHint button, so getByLabelText("State variable") matches two nodes.
-    const select = document.querySelector('select[aria-label="State variable"]');
+    const select = editor().querySelector('select[aria-label="State variable"]');
     assert.equal(select === null, false, "the state select is not rendered");
     await act(async () => {
       fireEvent.change(select!, { target: { value: "amps_state" } });
     });
     await act(async () => {
-      screen.getByText("Save").click();
+      within(editor()).getByText("Save").click();
     });
     await settle();
     const patch = net.sent("PATCH /api/automation/rules/:id").find((r) => r.path === "/api/automation/rules/rule-amps_on");
@@ -672,9 +651,10 @@ describe("the state fields in the rule editor", () => {
 // of the truth every other press. The field says so, and the hint lives behind
 // the row's InfoHint, so this opens it the way an operator does.
 describe("the State variable hint on a toggle pair", () => {
-  /** Open the InfoHint beside a row label and return the popover's text. */
-  async function hintFor(label: string): Promise<string> {
-    const span = [...document.querySelectorAll("label > span")].find((el) =>
+  /** Open the InfoHint beside a row label and return the popover's own text, for "it says",
+   *  and the whole document's, for "it does not say". */
+  async function hintFor(label: string): Promise<{ hint: string; all: string }> {
+    const span = [...editor().querySelectorAll("label > span")].find((el) =>
       (el.textContent ?? "").startsWith(label),
     );
     assert.equal(span === undefined, false, `no row labelled ${label}`);
@@ -684,7 +664,9 @@ describe("the State variable hint on a toggle pair", () => {
       (button as HTMLButtonElement).click();
     });
     await settle();
-    return document.body.textContent ?? "";
+    const popover = document.querySelector('[data-radix-popper-content-wrapper] [role="dialog"]');
+    assert.ok(popover, `the ${label} hint did not open`);
+    return { hint: popover.textContent ?? "", all: document.body.textContent ?? "" };
   }
 
   test("both halves on one button and nothing bound says Home cannot know which way it went", async () => {
@@ -694,9 +676,9 @@ describe("the State variable hint on a toggle pair", () => {
     CUSTOM_VARIABLES = ["house_lights_state"];
     await mount();
     await open("house_lights_on");
-    const text = await hintFor("State variable");
+    const { hint } = await hintFor("State variable");
     assert.equal(
-      text.includes(
+      hint.includes(
         "Both halves press the same button. Without a state variable, Home Assistant cannot know which way it went.",
       ),
       true,
@@ -708,9 +690,9 @@ describe("the State variable hint on a toggle pair", () => {
     CUSTOM_VARIABLES = ["house_lights_state"];
     await mount();
     await open("house_lights_on");
-    const text = await hintFor("State variable");
-    assert.equal(text.includes("Home Assistant cannot know which way it went"), false);
-    assert.equal(text.includes("A Companion custom variable your ON/OFF buttons set"), true);
+    const { hint, all } = await hintFor("State variable");
+    assert.equal(all.includes("Home Assistant cannot know which way it went"), false);
+    assert.equal(hint.includes("A Companion custom variable your ON/OFF buttons set"), true);
   });
 
   test('the off value hint says what "*" means, and the on value hint does not', async () => {
@@ -726,9 +708,9 @@ describe("the State variable hint on a toggle pair", () => {
     await mount();
     await open("deck_on");
     const off = await hintFor("Value meaning off");
-    assert.equal(off.includes('"*" means anything else — any value that is not the on value'), true);
+    assert.equal(off.hint.includes('"*" means anything else — any value that is not the on value'), true);
     const on = await hintFor("Value meaning on");
-    assert.equal(on.includes("anything else"), false);
+    assert.equal(on.all.includes("anything else"), false);
   });
 
   test("an ordinary pair on two buttons never says it", async () => {
@@ -738,7 +720,7 @@ describe("the State variable hint on a toggle pair", () => {
     CUSTOM_VARIABLES = ["house_lights_state"];
     await mount();
     await open("house_lights_on");
-    const text = await hintFor("State variable");
-    assert.equal(text.includes("Home Assistant cannot know which way it went"), false);
+    const { all } = await hintFor("State variable");
+    assert.equal(all.includes("Home Assistant cannot know which way it went"), false);
   });
 });

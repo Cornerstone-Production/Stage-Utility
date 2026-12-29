@@ -9,23 +9,22 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-restore-ceiling-", { home: true });
+const said = recordConsole();
 
 const { configSnapshot } = await import("./config-snapshot.js");
 const { MAX_CONFIG_BODY_BYTES } = await import("./routes/context.js");
 const { BRANDING_IMAGE_DIR } = await import("./branding-image-store.js");
 
 async function warningsOfBuild(): Promise<{ warned: string[]; fileBytes: number }> {
-  let fileBytes = 0;
-  const warned = await captureConsoleDuringAsync(["warn"], async () => {
-    const snapshot = await configSnapshot.build();
-    // What GET /api/config/export writes, byte for byte.
-    fileBytes = Buffer.byteLength(JSON.stringify(snapshot, null, 2), "utf8");
-  });
-  return { warned, fileBytes };
+  said.lines.length = 0;
+  const snapshot = await configSnapshot.build();
+  // What GET /api/config/export writes, byte for byte.
+  const fileBytes = Buffer.byteLength(JSON.stringify(snapshot, null, 2), "utf8");
+  return { warned: said.text("warn"), fileBytes };
 }
 
 describe("the restore-ceiling note", () => {

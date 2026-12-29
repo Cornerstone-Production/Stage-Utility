@@ -8,31 +8,29 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, within } = await appProviders();
 const React = await import("react");
 const { PvpNowInspector } = await import("./inspector.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { LAYOUT_OBJECTS } = await import("../main/layout-objects.js");
 
 import type { LayoutObjectConfig } from "@main/types/views";
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(resetClientCaches);
 
 type Cfg = Extract<LayoutObjectConfig, { type: "pvp-now" }>;
 const base = (over: Record<string, unknown> = {}): Cfg =>
   ({ ...LAYOUT_OBJECTS["pvp-now"].config(), ...over }) as Cfg;
 
 async function mount(c: Cfg, onConfig: (c: LayoutObjectConfig) => void = () => {}) {
-  render(React.createElement(TooltipProvider, null, React.createElement(PvpNowInspector, { c, pvp: null, onConfig })));
+  const page = await mountInAct(render, React.createElement(PvpNowInspector, { c, pvp: null, onConfig }));
   await settle();
+  return page;
 }
 
 /** The row a label sits in — the switch, select or field beside it. */
@@ -81,13 +79,14 @@ describe("which rows a layout does not draw", () => {
 
 describe("the Layout choice", () => {
   test("three choices, the one in force pressed; the hint follows it", async () => {
-    await mount(base({ layout: "countdown" }));
+    const { container } = await mount(base({ layout: "countdown" }));
     const group = screen.getByRole("group", { name: "Layout" });
     const buttons = [...group.querySelectorAll("button")];
     assert.deepEqual(buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [
       ["Full", "false"], ["Compact", "false"], ["Countdown only", "true"],
     ]);
-    assert.ok(screen.getByText(/Only the time left, as large as the widget allows/));
+    // Within the page: `screen` also finds a toast, which does not stay.
+    assert.ok(within(container).getByText(/Only the time left, as large as the widget allows/));
   });
 
   test("a legacy compact: true widget shows Compact pressed", async () => {
@@ -159,7 +158,7 @@ describe("the Layer picker with two PVP layers of one name", () => {
 
   test("offers the shared name once, labelled duplicate", async () => {
     const pvp = { connected: true, layers: [live("a", "Lyrics"), live("b", "lyrics "), live("c", "Graphics")], sampledAt: null, imageDurationSec: null };
-    render(React.createElement(TooltipProvider, null, React.createElement(PvpNowInspector, { c: base({ layerName: "Lyrics" }), pvp, onConfig: () => {} })));
+    await mountInAct(render, React.createElement(PvpNowInspector, { c: base({ layerName: "Lyrics" }), pvp, onConfig: () => {} }));
     await settle();
     assert.deepEqual(
       [...document.querySelectorAll("option")].map((o) => o.textContent),

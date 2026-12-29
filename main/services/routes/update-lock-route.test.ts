@@ -22,7 +22,7 @@ const { pcoHttp } = await import("../pco-http.js");
 // As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
 pcoHttp.configure(null, null);
 const { updater } = await import("../updater.js");
-const { captureConsole } = await import("../fixtures/capture-console.js");
+const { recordConsole } = await import("../fixtures/console-record.js");
 const { configSnapshot } = await import("../config-snapshot.js");
 const { splRecorder } = await import("../spl-recorder.js");
 
@@ -74,38 +74,40 @@ const wentAhead = (action: string) => (action === "import" || action === "recall
 describe("a request that restarts the server, while a service is under way", () => {
   for (const [route, action, body] of ROUTES) {
     it(`${route} is refused 409 with the reasons, reaches nothing, and says so on [updater]`, async (t: TestContext) => {
-      const lines = captureConsole(t, "log", "warn");
+      const said = recordConsole(t);
       underWay();
       const r = await post(route, body);
       assert.equal(r.status, 409, `${route} went ahead during a service`);
       assert.deepEqual(r.json, { error: "locked", locked: true, reasons: ["A PCO service is live"] });
       assert.deepEqual(called, []);
-      assert.equal(lines.filter((l) => /^\[updater\] .* refused while a service is under way \(A PCO service is live\): the update lock holds it; answered 409 with the reasons$/.test(l)).length, 1, lines.join("\n"));
+      assert.equal(said.text("log", "warn").filter((l) => /^\[updater\] .* refused while a service is under way \(A PCO service is live\): the update lock holds it; answered 409 with the reasons$/.test(l)).length, 1, said.text("log", "warn").join("\n"));
     });
 
     it(`${route} goes ahead with override: true, and says so once on [updater]`, async (t: TestContext) => {
-      const lines = captureConsole(t, "log", "warn");
+      const said = recordConsole(t);
       underWay();
       const r = await post(route, { ...body, override: true });
       assert.equal(r.status, wentAhead(action), r.body);
       assert.deepEqual(called, [action]);
-      assert.equal(lines.filter((l) => /^\[updater\] .* let through while a service is under way \(A PCO service is live\): the update lock was overridden, as asked$/.test(l)).length, 1, lines.join("\n"));
+      assert.equal(said.text("log", "warn").filter((l) => /^\[updater\] .* let through while a service is under way \(A PCO service is live\): the update lock was overridden, as asked$/.test(l)).length, 1, said.text("log", "warn").join("\n"));
     });
   }
 
   it("GET /api/update/lock logs nothing, held or not: the page polls it", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     assert.deepEqual((await callRoute(systemRoutes, "/api/update/lock")).json, { active: false, reasons: [] });
     underWay();
     assert.deepEqual((await callRoute(systemRoutes, "/api/update/lock")).json, { active: true, reasons: ["A PCO service is live"] });
-    assert.deepEqual(lines, []);
+    // Nothing at any level: "logs nothing" reads every one.
+    assert.deepEqual(said.text(), []);
   });
 
   it("with nothing under way, each goes ahead without override and logs no override", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
+    const said = recordConsole(t);
     for (const [route, action, body] of ROUTES) assert.equal((await post(route, body)).status, wentAhead(action), route);
     assert.deepEqual(called, ["apply", "restart", "track", "import", "recall"]);
-    assert.equal(lines.some((l) => /overridden|refused while/.test(l)), false);
+    // Nothing is said at any level: a check that a line is absent reads every one.
+    assert.equal(said.text().some((l) => /overridden|refused while/.test(l)), false);
   });
 });
 
@@ -117,26 +119,27 @@ describe("an override with a record open", () => {
   afterEach(() => { rec.current = was; });
 
   it("is one line naming the override and the recorder, not two", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
+    const said = recordConsole(t);
     underWay();
     assert.equal((await post("/api/update/restart", { override: true })).status, 200);
-    assert.deepEqual(lines, ["[updater] Restart let through while a service is under way (A PCO service is live, SPL is recording): the update lock was overridden, as asked; record open: SPL"]);
+    assert.deepEqual(said.text("log", "warn"), ["[updater] Restart let through while a service is under way (A PCO service is live, SPL is recording): the update lock was overridden, as asked; record open: SPL"]);
   });
 
   it("a bad config bundle refused after the lock is not said to have gone ahead", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
+    const said = recordConsole(t);
     underWay();
     snap.apply = realSnap.apply;
     const r = await post("/api/config/import", { bundle: { kind: "not-a-config" }, override: true });
     assert.equal(r.status, 400, r.body);
-    assert.equal(lines.some((l) => /went ahead|goes ahead/.test(l)), false, lines.join("\n"));
-    assert.equal(lines.filter((l) => /^\[updater\] Restoring a config backup let through while a service is under way /.test(l)).length, 1, lines.join("\n"));
+    // Absent at any level, so every level is read; the line that was said is read at log and warn.
+    assert.equal(said.text().some((l) => /went ahead|goes ahead/.test(l)), false, said.text().join("\n"));
+    assert.equal(said.text("log", "warn").filter((l) => /^\[updater\] Restoring a config backup let through while a service is under way /.test(l)).length, 1, said.text("log", "warn").join("\n"));
   });
 });
 
 describe("a track switch the updater refuses", () => {
   it("answers 409 with the updater's reason intact, for Settings to show", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const { Refused } = await import("../refused.js");
     const why = "Cannot switch to main: no signed release on this track yet: the newest release on main is v1.0.0, older than v1.32.0-beta.1, the first with a signed manifest, which this install checks every update against. It stays on its current track until main has a signed release.";
     u.switchTrack = async () => {
@@ -150,7 +153,7 @@ describe("a track switch the updater refuses", () => {
 
 describe("a config restore under the lock", () => {
   it("a bare bundle cannot override: override is read only from the {bundle} wrapper", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     underWay();
     const r = await post("/api/config/import", { kind: "stage-utility-config", files: {}, override: true });
     assert.equal(r.status, 409, r.body);
@@ -160,7 +163,7 @@ describe("a config restore under the lock", () => {
 
 describe("while the service state is not known", () => {
   it("a restart is refused 409 naming it, as a service under way would be, and the lock reports it", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const { serviceWindow } = await import("../service-window.js");
     const { STATE_UNKNOWN } = await import("../stage-controller.js");
     // Planning Center set up, and not yet read: just after a start, or while its reads fail.
@@ -179,7 +182,7 @@ describe("while the service state is not known", () => {
 
 describe("with Planning Center not set up", () => {
   it("nothing is unknown: the lock is open and a restart goes ahead, even before any window is read", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const { serviceWindow } = await import("../service-window.js");
     setPcoAccount(pcoHttp, null, null);
     serviceWindow.markUnknown();
@@ -191,7 +194,7 @@ describe("with Planning Center not set up", () => {
 
 describe("an unknown service state past the 30-minute hold", () => {
   it("lets a restart through, and says why on [updater]", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
+    const said = recordConsole(t);
     const { serviceWindow } = await import("../service-window.js");
     const { UNKNOWN_HOLD_MS } = await import("../stage-controller.js");
     setPcoAccount(pcoHttp, "app", "secret");
@@ -201,7 +204,7 @@ describe("an unknown service state past the 30-minute hold", () => {
     assert.ok(UNKNOWN_HOLD_MS > 0);
     assert.equal((await post("/api/update/restart", {})).status, 200);
     assert.deepEqual(called, ["restart"]);
-    assert.equal(lines.filter((l) => /^\[updater\] service state unknown for 30 min .*; updates and restarts go ahead$/.test(l)).length, 1, lines.join("\n"));
+    assert.equal(said.text("log", "warn").filter((l) => /^\[updater\] service state unknown for 30 min .*; updates and restarts go ahead$/.test(l)).length, 1, said.text("log", "warn").join("\n"));
   });
 });
 
@@ -213,22 +216,23 @@ describe("GET /api/update/may-restart, asked by an update script before its rest
   const ask = () => callRoute(systemRoutes, "/api/update/may-restart", { method: "GET", headers: { host: "127.0.0.1:8788" } });
 
   it("holds the restart while a service is under way, and says so on [updater]", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
+    const said = recordConsole(t);
     underWay();
     const r = await ask();
     assert.equal(r.status, 200);
     assert.deepEqual(r.json, { mayRestart: false, reasons: ["A PCO service is live"] });
     assert.equal(
-      lines.filter((l) => /^\[updater\] an update script asked to restart the server while a service is under way \(A PCO service is live\); held/.test(l)).length,
+      said.text("log", "warn").filter((l) => /^\[updater\] an update script asked to restart the server while a service is under way \(A PCO service is live\); held/.test(l)).length,
       1,
-      lines.join("\n"),
+      said.text("log", "warn").join("\n"),
     );
   });
 
   it("allows it with nothing under way, and logs nothing", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
+    const said = recordConsole(t);
     const r = await ask();
     assert.deepEqual(r.json, { mayRestart: true, reasons: [] });
-    assert.equal(lines.some((l) => /asked to restart/.test(l)), false);
+    // Absent at any level, so every level is read.
+    assert.equal(said.text().some((l) => /asked to restart/.test(l)), false);
   });
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { parseReleases } from "./release-check.js";
 
@@ -143,7 +143,7 @@ describe("CheckoutCheck, on a checkout past the newest release", () => {
     });
 
   it("reports it newer than the latest release, not behind, and says so on [updater] once per release", async (t: TestContext) => {
-    const logs = captureConsole(t, "log");
+    const said = recordConsole(t);
     const c = check(3);
     const first = await c.check();
     assert.equal(first.aheadOfRelease, true);
@@ -151,7 +151,7 @@ describe("CheckoutCheck, on a checkout past the newest release", () => {
     assert.equal(first.targetTag, "v2.0.0");
     await c.check();
     assert.deepEqual(
-      logs.filter((l) => l.includes("newer than")),
+      said.text("log").filter((l) => l.includes("newer than")),
       ["[updater] this install is newer than v2.0.0, the latest release on main; it will update at the next one"],
     );
   });

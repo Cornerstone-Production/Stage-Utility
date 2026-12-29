@@ -10,7 +10,7 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import type { Output, View } from "../../types/views.js";
 
@@ -141,7 +141,7 @@ describe("POST /api/messages", () => {
     messagesStore.save = (async () => {
       throw new Error("ENOSPC: no space left on device");
     }) as typeof messagesStore.save;
-    captureConsole(t, "error");
+    recordConsole(t);
     try {
       await assert.rejects(() => send({ to: [EVERYONE], text: "x" }), /ENOSPC/);
     } finally {

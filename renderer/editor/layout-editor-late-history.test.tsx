@@ -10,8 +10,9 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 import { idleReads, layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
@@ -22,10 +23,8 @@ Element.prototype.getBoundingClientRect = function () {
   return { width: 1000, height: 600, top: 0, left: 0, right: 1000, bottom: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
 };
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, screen, fireEvent, act } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { LayoutEditor } = await import("./layout-editor.js");
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 const { RouterContextProvider, createRouter, createRootRoute, createMemoryHistory } = await import("@tanstack/react-router");
@@ -33,12 +32,9 @@ const router = createRouter({ routeTree: createRootRoute({}), history: createMem
 
 after(() => {
   Element.prototype.getBoundingClientRect = realRect;
-  unmountAndTeardown(cleanup, teardown);
+  teardown();
 });
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(resetClientCaches);
 
 const settleAct = async () => act(async () => settle());
 
@@ -81,16 +77,14 @@ describe("a Button pick, landing after the operator typed", () => {
       id: "wall", name: "Test", kind: "custom", createdAt: new Date().toISOString(),
       layout: { version: 1, canvas: { width: 1920, height: 1080, background: null }, objects: [{ id: "o1", x: 0.1, y: 0.1, w: 0.3, h: 0.3, z: 1, config: { type: "cue-button", cue: "", showDevice: true }, style: {} }] },
     };
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-    render(
+    await mountInAct(
+      render,
       React.createElement(RouterContextProvider as never, { router },
-        React.createElement(QueryClientProvider, { client },
-          React.createElement(TooltipProvider, null,
-            React.createElement(LayoutEditor as never, {
-              view, templates: [], startEditing: true,
-              onSave: async (l: never) => { saved.push(l); },
-              onSaveTemplate: async () => {}, onUpdateTemplate: async () => {}, onDeleteTemplate: async () => {},
-            })))),
+        React.createElement(LayoutEditor as never, {
+          view, templates: [], startEditing: true,
+          onSave: async (l: never) => { saved.push(l); },
+          onSaveTemplate: async () => {}, onUpdateTemplate: async () => {}, onDeleteTemplate: async () => {},
+        })),
     );
     await settleAct();
     await settleAct();

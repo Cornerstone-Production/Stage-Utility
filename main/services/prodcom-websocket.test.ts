@@ -39,7 +39,7 @@ import {
   type StubEntry,
   type StubOptions,
 } from "./fixtures/prodcom-stub.js";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 const NOW = Date.parse("2026-09-11T12:00:00Z");
 
@@ -102,13 +102,6 @@ async function connected(
   return { stub, svc };
 }
 
-/** Run `fn` with console.log/warn captured. */
-function withLogs(fn: () => Promise<void>): Promise<string[]> {
-  return captureConsoleDuringAsync(["log", "warn"], fn);
-}
-
-/** Poll until `ready()` or give up — for the handful of assertions that observe
- *  the SERVICE rather than the stub and so have nothing to await on. */
 describe("the transcript comes over the websocket", () => {
   it("upgrades, subscribes to the transcript stream, and carries the pre-shared key in the documented header", async (t) => {
     const { stub } = await connected(t, { requireBearer: "s3cret" }, "s3cret");
@@ -156,13 +149,13 @@ describe("the transcript comes over the websocket", () => {
     await stub.waitForUpgrades(1);
     await svc.settled();
 
-    const lines = await withLogs(async () => {
-      stub.wsSend(JSON.stringify({ type: "automation", data: { name: "Flash on cue" } }));
-      stub.wsSend(JSON.stringify({ type: "automation", data: { name: "Flash again" } }));
-      stub.wsSend(JSON.stringify({ type: "status", data: { uptime: 12 } }));
-      await eventually(() => stub.wsReceived.length >= 1, "the client to still be alive");
-      await new Promise((r) => setTimeout(r, 40));
-    });
+    const said = recordConsole(t);
+    stub.wsSend(JSON.stringify({ type: "automation", data: { name: "Flash on cue" } }));
+    stub.wsSend(JSON.stringify({ type: "automation", data: { name: "Flash again" } }));
+    stub.wsSend(JSON.stringify({ type: "status", data: { uptime: 12 } }));
+    await eventually(() => stub.wsReceived.length >= 1, "the client to still be alive");
+    await new Promise((r) => setTimeout(r, 40));
+    const lines = said.text("log", "warn");
 
     assert.deepEqual(svc.texts(), [], "nothing that is not a transcript entry reaches a caption wall");
     assert.equal(
@@ -175,30 +168,26 @@ describe("the transcript comes over the websocket", () => {
 
 describe("a missed heartbeat reconnects", () => {
   it("drops the socket when the heartbeat stops, retries on the WebSocket's own cadence, and never touches SSE", async (t) => {
-    let stub: ProdComStub | null = null;
-    let svc: TestProdCom | null = null;
-    const lines = await withLogs(async () => {
-      const c = await connected(t);
-      stub = c.stub;
-      svc = c.svc;
-      await c.stub.waitForUpgrades(1);
-      // Say nothing at all: no heartbeat, no transcript. On the old SSE stream
-      // this was indistinguishable from a quiet room and cost 15 minutes; here
-      // it means the peer is gone. The socket was never proven, so giving up on
-      // it must not touch the SSE stream that has been live the whole time —
-      // only wait for the WebSocket's own retry cadence, not reconnect fast.
-      await c.stub.waitForUpgrades(2, 3000);
-    });
+    const said = recordConsole(t);
+    const { stub, svc } = await connected(t);
+    await stub.waitForUpgrades(1);
+    // Say nothing at all: no heartbeat, no transcript. On the old SSE stream
+    // this was indistinguishable from a quiet room and cost 15 minutes; here
+    // it means the peer is gone. The socket was never proven, so giving up on
+    // it must not touch the SSE stream that has been live the whole time —
+    // only wait for the WebSocket's own retry cadence, not reconnect fast.
+    await stub.waitForUpgrades(2, 3000);
+    const lines = said.text("log", "warn");
 
-    assert.ok(stub!.wsUpgrades >= 2, `expected a second upgrade, saw ${stub!.wsUpgrades}`);
+    assert.ok(stub.wsUpgrades >= 2, `expected a second upgrade, saw ${stub.wsUpgrades}`);
     assert.ok(
       lines.some((l) => l.startsWith("[prodcom] no websocket frame for 0s — heartbeat missed")),
       `expected the heartbeat-missed line, got: ${JSON.stringify(lines)}`,
     );
-    assert.equal(stub!.sseOpens, 1, "an unproven websocket's heartbeat timeout reconnected the live SSE fallback");
+    assert.equal(stub.sseOpens, 1, "an unproven websocket's heartbeat timeout reconnected the live SSE fallback");
     // Captions kept moving the whole time — the point of this fix.
-    stub!.sseSend(entry("said-while-the-socket-was-being-retried"));
-    await eventually(() => svc!.texts().includes("said-while-the-socket-was-being-retried"), "an SSE event to land");
+    stub.sseSend(entry("said-while-the-socket-was-being-retried"));
+    await eventually(() => svc.texts().includes("said-while-the-socket-was-being-retried"), "an SSE event to land");
   });
 
   it("does not reconnect while the heartbeat keeps arriving, even with nobody speaking", async (t) => {
@@ -217,26 +206,22 @@ describe("a missed heartbeat reconnects", () => {
 
 describe("falling back to the SSE stream", () => {
   it("opens the old stream when the upgrade is refused, and captions still arrive", async (t) => {
-    let stub: ProdComStub | null = null;
-    let svc: TestProdCom | null = null;
-    const lines = await withLogs(async () => {
-      const c = await connected(t, { refuseWebSocket: true, entries: [entry("from-backfill")] });
-      stub = c.stub;
-      svc = c.svc;
-      await c.stub.waitForRequest((r) => r.url.startsWith("/api/v1/transcript?"));
-      await c.svc.settled();
-    });
+    const said = recordConsole(t);
+    const { stub, svc } = await connected(t, { refuseWebSocket: true, entries: [entry("from-backfill")] });
+    await stub.waitForRequest((r) => r.url.startsWith("/api/v1/transcript?"));
+    await svc.settled();
+    const lines = said.text("log", "warn");
 
-    assert.equal(svc!.onWebSocketNow, false, "the live transport is the fallback");
+    assert.equal(svc.onWebSocketNow, false, "the live transport is the fallback");
     assert.ok(
       lines.some((l) => l.startsWith("[prodcom] websocket unavailable (")),
       `expected the fallback line, got: ${JSON.stringify(lines)}`,
     );
     // The fallback is a real path, not a placeholder: backfill primed it and a
     // live event lands on it.
-    assert.deepEqual(svc!.texts(), ["from-backfill"]);
-    stub!.sseSend(entry("spoken-live"));
-    await eventually(() => svc!.texts().includes("spoken-live"), "an SSE event to land");
+    assert.deepEqual(svc.texts(), ["from-backfill"]);
+    stub.sseSend(entry("spoken-live"));
+    await eventually(() => svc.texts().includes("spoken-live"), "an SSE event to land");
   });
 
   it("comes back to the websocket rather than staying on the fallback for ever", async (t) => {

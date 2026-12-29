@@ -8,9 +8,10 @@
 // Every id and name below is INVENTED. This is a public repository.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
 import { installRenderDom, mountInAct, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
@@ -23,17 +24,12 @@ fakeNetwork({
   "GET /api/state": DEFAULT_STAGE_STATE,
 });
 
-const { act, render, cleanup } = await import("@testing-library/react");
+const { act, render } = await appProviders();
 const React = (await import("react")).default;
 const { OutputRow } = await import("./outputs-section.js");
 type OutputRowProps = import("./outputs-section.js").OutputRowProps;
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-after(async () => { await settle(); teardown(); });
-beforeEach(() => { cleanup(); });
-afterEach(async () => { cleanup(); await settle(); });
+after(teardown);
 
 const noop = () => {};
 
@@ -65,11 +61,7 @@ function cardOf(over: {
     onRemove: noop,
     onRequestNewView: noop,
   };
-  return React.createElement(
-    QueryClientProvider,
-    { client: queryClient },
-    React.createElement(TooltipProvider, null, React.createElement(OutputRow, props)),
-  );
+  return React.createElement(OutputRow, props);
 }
 const card = (over: Parameters<typeof cardOf>[0]) => mountInAct(render, cardOf(over));
 
