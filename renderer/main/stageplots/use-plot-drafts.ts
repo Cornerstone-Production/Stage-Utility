@@ -8,12 +8,14 @@
 // editor keeps). A read that a later note overtook is dropped and made again, so an older
 // answer never puts back a draft that has gone. A read after the first that fails is made
 // again after 2 s, then 4, 8… up to 30, until it reads: until then the drafts held here may
-// miss one another desk kept, which this editor would store over. Not part of the SSE hello
-// burst: like the document itself, the drafts are read on mount.
+// miss one another desk kept. Not part of the SSE hello burst: like the document itself, the
+// drafts are read on mount.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { STAGEPLOT_DRAFTS_CHANNEL, type PlotDraft, type PlotDraftNotes } from "@main/types/stageplots";
+import { knowsDraft } from "@main/services/stageplots-doc";
+import { uid } from "@main/services/uid";
+import { STAGEPLOT_DRAFTS_CHANNEL, type DraftKnown, type PlotDraft, type PlotDraftNotes } from "@main/types/stageplots";
 
 import { onNotification } from "../../lib/api";
 import { logReadFailure } from "../../lib/client-log";
@@ -29,9 +31,12 @@ export interface PlotDraftsState {
   drafts: ReadonlyMap<string, PlotDraft> | null;
   /** The last read failed. */
   error: boolean;
-  /** This editor kept a draft, or saved, discarded or reloaded one: the server agrees, and a note need not read it back. */
+  /** This editor's own id, sent with every draft it keeps. One per mount: a reloaded page is another editor. */
+  editor: string;
+  /** The server answered that this is the plot's draft (this editor kept it, or was refused for it): a note need not read it back. */
   kept: (draft: PlotDraft) => void;
-  dropped: (plotId: string) => void;
+  /** This editor saved, discarded or reloaded the draft `known` names. Another desk's stays. */
+  dropped: (plotId: string, known: DraftKnown) => void;
   /** Read the drafts again. */
   refresh: () => Promise<void>;
   /** This editor is writing the plot's draft: its note is its own, not news. Call what it answers when the write is done. */
@@ -41,6 +46,7 @@ export interface PlotDraftsState {
 export function usePlotDrafts(): PlotDraftsState {
   const [drafts, setDrafts] = useState<ReadonlyMap<string, PlotDraft> | null>(null);
   const [error, setError] = useState(false);
+  const [editor] = useState(() => uid("editor"));
   const held = useRef<ReadonlyMap<string, PlotDraft> | null>(null);
   /** Notes heard so far: a read that started before one is older than it. */
   const heard = useRef(0);
@@ -109,8 +115,9 @@ export function usePlotDrafts(): PlotDraftsState {
 
   const kept = useCallback((draft: PlotDraft) => replace(new Map(held.current).set(draft.plotId, draft)), [replace]);
   const dropped = useCallback(
-    (plotId: string) => {
-      if (!held.current?.has(plotId)) return;
+    (plotId: string, known: DraftKnown) => {
+      const now = held.current?.get(plotId);
+      if (!now || !knowsDraft(now, known)) return;
       const next = new Map(held.current);
       next.delete(plotId);
       replace(next);
@@ -127,5 +134,5 @@ export function usePlotDrafts(): PlotDraftsState {
     };
   }, []);
 
-  return { drafts, error, kept, dropped, refresh, writing };
+  return { drafts, error, editor, kept, dropped, refresh, writing };
 }

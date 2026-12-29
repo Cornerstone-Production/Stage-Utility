@@ -18,6 +18,7 @@ const REFUSED: [string, unknown, RegExp][] = [
   ["the same plot twice", { drafts: [draft("p-1"), draft("p-2"), draft("p-1", { baseVersion: 3 })] }, /plot "p-1" has more than one draft/],
   ["more drafts than there can be plots", { drafts: Array.from({ length: MAX_DRAFTS + 1 }, (_, i) => draft(`p-${i}`)) }, new RegExp(`at most ${MAX_DRAFTS} plot drafts`)],
   ["a time that is not one", { drafts: [draft("p-1", { savedAt: "yesterday" })] }, /the draft for plot "p-1"'s time must be an ISO date and time/],
+  ["an editor that is not an id", { drafts: [draft("p-1", { editor: "desk a" })] }, /the draft for plot "p-1"'s editor must be 1 to 80 letters/],
   ["no time at all", { drafts: [draft("p-1", { savedAt: undefined })] }, /the draft for plot "p-1"'s time must be an ISO date and time/],
 ];
 
@@ -27,6 +28,12 @@ describe("the plot drafts file", () => {
     const read = checkDraftsDoc({ drafts: all });
     assert.equal(read.drafts.length, MAX_DRAFTS);
     assert.equal(read.drafts[0].plotId, "p-0001");
+  });
+
+  test("a restore takes a draft that names its editor, and one from before drafts did", async () => {
+    const file = { drafts: [draft("p-1"), draft("p-2", { editor: "desk-a" })] };
+    assert.deepEqual(checkDraftsDoc(file), file);
+    assert.equal((await restoreCheckFor("stageplot-drafts.json")!(file)).ok, true);
   });
 
   for (const [what, file, says] of REFUSED) {

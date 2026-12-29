@@ -336,8 +336,19 @@ nothing anyone else sees until **Save**, which saves the plot and deletes the dr
 - **Opening a plot with a draft** shows the draft, with a banner naming when it was
   kept (**Unsaved draft from Sat 14 Nov, 14:32**), **Discard draft** and **Save**. A
   plot with a draft carries a dot on its tab, and its venue a dot in the list.
-- **One draft per plot.** Two devices editing the same plot share it; the last
-  change kept wins. A draft drawn on a version of the plot whose items were saved
+- **One draft per plot.** Another device that opens the plot opens its draft, and can
+  carry on from it. A draft it did not open is never replaced or deleted from there:
+  when two devices (or two tabs) each have unsaved changes to one plot, the first kept
+  is the draft, and the other keeps its changes on its own page, with a red banner:
+  "The draft could not be kept. Another device or tab kept a draft of this plot Sat 14
+  Nov, 14:32. Leaving now loses this one." No winner is picked. **Save** there saves
+  what is on that page and leaves the other draft, which then opens as saved
+  elsewhere; **Discard** drops what is on that page and leaves it too. Once the other
+  draft is saved or discarded, this one is kept in its place. With nothing unsaved, a
+  line where the banner would be says the other draft is there; it opens the next
+  time the plot is opened: pick another plot and come back, or reload. Each draft refused, or
+  left by a Save or Discard, is on `/log` under `[stageplots]`.
+- **A draft gone stale.** A draft drawn on a version of the plot whose items were saved
   from elsewhere since opens as saved elsewhere, and **Reload** drops it. A rename, a
   fade or a background change that moved no items does not make a draft stale.
 - **When the server cannot take it**, the banner turns red: "The draft could not be

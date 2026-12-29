@@ -21,9 +21,10 @@
 //
 // The draft is kept on the server a second after each change (use-draft-keeper.ts,
 // stageplot-drafts.json), so a reload, a closed tab or another device opens it
-// again. Switching plot or venue stores it and goes on; it asks only when the draft
-// could not be stored. Leaving the page asks only while the newest change has not
-// reached the server.
+// again. A draft another desk kept is never stored over or deleted here: the banner says it is
+// there, and this editor's items stay on the page. Switching plot or venue stores the draft and
+// goes on; it asks only when the draft could not be stored. Leaving the page asks only while the
+// newest change has not reached the server.
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type Dispatch, type ReactNode } from "react";
 import { ChevronLeftIcon, MaximizeIcon, MinusIcon, PlusIcon, Redo2Icon, Undo2Icon } from "lucide-react";
@@ -523,7 +524,8 @@ function EditorBody({
   // move the canvas under the pointer and the item would jump across the plot,
   // so a gesture that began on a clean draft brings it up when it ends.
   const showBanner = dirty && !(draft.gesture && sameItems(draft.gesture.items, draft.savedItems));
-  const keeper = useDraftKeeper({ plotId: plot?.id ?? null, items: draft.items, dirty, baseVersion: base, onKept: drafts.kept, onDropped: drafts.dropped, onWriting: drafts.writing });
+  const held = plot ? (keptDrafts.get(plot.id) ?? null) : null;
+  const keeper = useDraftKeeper({ plotId: plot?.id ?? null, items: draft.items, dirty, baseVersion: base, held, editor: drafts.editor, onKept: drafts.kept, onDropped: drafts.dropped, onWriting: drafts.writing });
   /** The kept draft this plot opened with, while nothing has changed since: the banner says when it is from. */
   const [restored, setRestored] = useState<{ plotId: string; savedAt: string } | null>(null);
   /** The plot the draft was loaded for: the render that picks another still holds the one before. */
@@ -533,7 +535,7 @@ function EditorBody({
   // drawn on an older version than the plot's (its items changed since: a rename or a fade
   // carries the draft along) opens as saved elsewhere, and Reload drops it.
   useResyncOn([plot?.id], () => {
-    const kept = plot ? (keptDrafts.get(plot.id) ?? null) : null;
+    const kept = held;
     dispatch({ type: "load", items: plot?.items ?? [], height });
     if (kept) dispatch({ type: "restore", items: kept.items });
     setBase(kept ? kept.baseVersion : (plot?.version ?? 0));
@@ -568,6 +570,9 @@ function EditorBody({
 
   const drafted = useMemo(() => new Set(keptDrafts.keys()), [keptDrafts]);
   const where = venue && plot ? `${venue.name} · ${plot.name}` : "this plot";
+
+  /** Another desk's draft of this plot, which these items were not drawn from, in the banner's words. */
+  const otherKept = keeper.other && `Another device or tab kept a draft of this plot ${whenLabel(keeper.other, plan.timeZone)}.`;
 
   /**
    * Before anything that leaves this plot: true to go on. Unsaved changes are stored as the
@@ -614,15 +619,15 @@ function EditorBody({
     setSaving(true);
     let version = base;
     const send = async (on: number) => {
-      const r = await stageplotsApi.saveItems(plot.id, on, stamped);
+      const r = await stageplotsApi.saveItems(plot.id, on, stamped, keeper.known());
       onDraftNote(r.draftNotice ?? null);
       dispatch({ type: "saved", sent, items: r.plot.items });
       setBase(r.plot.version);
       version = r.plot.version;
       setSaveError(null);
     };
-    // After any draft write already on its way, and before any after: the server deletes the
-    // draft as the save lands, and no draft write may land after that and bring it back.
+    // After any draft write already on its way, and before any after: the server deletes this
+    // editor's draft as the save lands, and no draft write may land after that and bring it back.
     keeper.hold();
     try {
       await keeper.saving(sent, async () => {
@@ -635,8 +640,8 @@ function EditorBody({
           await send(fresh.version);
         }
       });
+      drafts.dropped(plot.id, keeper.known());
       keeper.forget();
-      drafts.dropped(plot.id);
       setRestored(null);
       // Changed again while the save was on its way: that is a draft on the saved version.
       if (!sameItems(draftRef.current.items, sent)) void keeper.flush(version);
@@ -691,6 +696,7 @@ function EditorBody({
           message={
             <>
               <b className="font-medium text-fg">This plot was saved elsewhere</b> after your draft began. Reload shows the saved plot and drops the draft.
+              {otherKept && ` ${otherKept} Leaving now loses this one.`}
             </>
           }
           actions={
@@ -724,9 +730,14 @@ function EditorBody({
           <UnsavedBanner
             className="mb-3"
             saving={saving}
-            marker={<BannerDot tone={keeper.status.kind === "failed" ? "danger" : "warn"} />}
+            marker={<BannerDot tone={keeper.status.kind === "failed" || otherKept ? "danger" : "warn"} />}
             message={
-              keeper.status.kind === "failed" ? (
+              otherKept ? (
+                <>
+                  Unsaved changes to <b className="font-medium text-fg">{where}</b>. <b className="font-medium text-danger-11">The draft could not be kept.</b> {otherKept}{" "}
+                  Leaving now loses this one. Save puts this one on the plot and leaves the other draft as it is.
+                </>
+              ) : keeper.status.kind === "failed" ? (
                 <>
                   Unsaved changes to <b className="font-medium text-fg">{where}</b>. <b className="font-medium text-danger-11">The draft could not be kept</b> (
                   {keeper.status.reason}); leaving now loses it. Trying again.
@@ -755,6 +766,12 @@ function EditorBody({
       {draftNote && (
         <p role="status" data-testid="draft-note" className="-mt-1 mb-3 text-caption1 text-fg-muted">
           {draftNote}
+        </p>
+      )}
+      {/* Where the banner comes, until it does: gone at the start of a drag, it would move the canvas under the pointer. */}
+      {otherKept && !showBanner && (
+        <p role="status" data-testid="draft-elsewhere" className="-mt-1 mb-3 text-caption1 text-fg-muted">
+          {otherKept} It opens the next time this plot is opened.
         </p>
       )}
       {error && <ErrorNote className="mb-3">Couldn&apos;t refresh the stage plots; showing the last ones read.</ErrorNote>}

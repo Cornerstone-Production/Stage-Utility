@@ -1055,18 +1055,18 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return apiFetch<T>("/api/stageplots/drafts");
 
     case "stageplots:keepDraft":
-      return put<T>(draftPath(p), { baseVersion: p.baseVersion, items: p.items });
+      return put<T>(draftPath(p), { baseVersion: p.baseVersion, items: p.items, drawnFrom: p.drawnFrom, editor: p.editor });
 
     // The page is going: a keepalive request is still sent once it has. Browsers cap its body
     // at 64 KB, so a very large draft is refused here, and the leave guard has already asked.
     case "stageplots:keepDraftOnLeave":
-      return put<T>(draftPath(p), { baseVersion: p.baseVersion, items: p.items }, { keepalive: true });
+      return put<T>(draftPath(p), { baseVersion: p.baseVersion, items: p.items, drawnFrom: p.drawnFrom, editor: p.editor }, { keepalive: true });
 
     case "stageplots:discardDraft":
-      return del<T>(draftPath(p));
+      return del<T>(`${draftPath(p)}?${new URLSearchParams({ editor: String(p.editor), ...(p.drawnFrom === null ? {} : { drawnFrom: String(p.drawnFrom) }) })}`);
 
     case "stageplots:saveItems":
-      return put<T>(`/api/stageplots/plots/${encodeURIComponent(p.id as string)}/items`, { version: p.version, items: p.items });
+      return put<T>(`/api/stageplots/plots/${encodeURIComponent(p.id as string)}/items`, { version: p.version, items: p.items, drawnFrom: p.drawnFrom, editor: p.editor });
 
     // Publishing a venue behind a secret link. Each answers the venue as it now is, or rejects
     // with the sentence the card shows (409, 502, or 400 for a plot too large to publish).

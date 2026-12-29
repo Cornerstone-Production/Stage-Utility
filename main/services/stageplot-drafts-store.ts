@@ -35,7 +35,14 @@ function checkDraft(raw: unknown, i: number): PlotDraft {
   if (typeof d.plotId !== "string" || !STAGEPLOT_ID.test(d.plotId)) refuse(`draft ${i + 1}'s plot id must be 1 to 80 letters, digits, - or _`);
   const what = `the draft for plot "${d.plotId}"`;
   if (typeof d.baseVersion !== "number" || !Number.isInteger(d.baseVersion) || d.baseVersion < 0) refuse(`${what}'s base version must be a whole number`);
-  return { plotId: d.plotId, baseVersion: d.baseVersion, items: checkItems(d.items, ANY_HEIGHT, what), savedAt: isoInstant(d.savedAt, `${what}'s time`) };
+  if (d.editor !== undefined && (typeof d.editor !== "string" || !STAGEPLOT_ID.test(d.editor))) refuse(`${what}'s editor must be 1 to 80 letters, digits, - or _`);
+  return {
+    plotId: d.plotId,
+    baseVersion: d.baseVersion,
+    items: checkItems(d.items, ANY_HEIGHT, what),
+    savedAt: isoInstant(d.savedAt, `${what}'s time`),
+    ...(d.editor === undefined ? {} : { editor: d.editor }),
+  };
 }
 
 /** The whole file, each draft rebuilt, at most one per plot, sorted: the restore check and the rule every write keeps. */

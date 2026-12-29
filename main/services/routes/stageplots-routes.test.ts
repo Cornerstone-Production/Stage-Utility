@@ -900,6 +900,12 @@ describe("plot items: PUT /api/stageplots/plots/:id/items", () => {
 describe("plot drafts", () => {
   const box = (id = "i-1", x = 10) => ({ id, type: "box", x, y: 10, w: 100, h: 50, rotation: 0, label: "Riser", color: null, notes: "", inputs: [] });
   const keep = (plotId: string, body: unknown) => call("PUT", `/api/stageplots/plots/${plotId}/draft`, body);
+  /** Keep a draft and answer when: what an editor that knows it sends as `drawnFrom`. */
+  const kept = async (plotId: string, body: unknown): Promise<string> => {
+    const r = await keep(plotId, body);
+    assert.equal(r.status, 200, r.body);
+    return (r.json as { savedAt: string }).savedAt;
+  };
   const draftsNow = async () => ((await call("GET", "/api/stageplots/drafts")).json as { drafts: { plotId: string; baseVersion: number; items: unknown[]; savedAt: string }[] }).drafts;
   const notes: unknown[] = [];
   addBroadcastListener((channel, payload) => {
@@ -962,41 +968,91 @@ describe("plot drafts", () => {
     assert.deepEqual(notes, []);
   });
 
-  test("one draft per plot: keeping again replaces it", async () => {
+  test("one draft per plot: a write drawn from the one kept replaces it, whichever desk kept it", async () => {
     const v = await venue();
     const p = await plot(v.id);
-    await keep(p.id, { baseVersion: 0, items: [box()] });
-    await keep(p.id, { baseVersion: 0, items: [box("i-1", 300)] });
-    const drafts = await draftsNow();
-    assert.equal(drafts.length, 1);
-    assert.equal((drafts[0].items[0] as { x: number }).x, 300);
+    const first = (await keep(p.id, { baseVersion: 0, items: [box()], editor: "desk-a" })).json as { savedAt: string };
+    const r = await keep(p.id, { baseVersion: 0, items: [box("i-1", 300)], editor: "desk-b", drawnFrom: first.savedAt });
+    assert.equal(r.status, 200, r.body);
+    const { savedAt } = r.json as { savedAt: string };
+    assert.deepEqual(await draftsNow(), [{ plotId: p.id, baseVersion: 0, items: [box("i-1", 300)], savedAt, editor: "desk-b" }]);
+  });
+
+  test("a write that does not know the draft another desk kept is refused with that draft, changes nothing and is said on [stageplots]", async () => {
+    const v = await venue();
+    const p = await plot(v.id);
+    const theirs = (await keep(p.id, { baseVersion: 0, items: [box()], editor: "desk-b" })).json as { savedAt: string };
+    const stored = { plotId: p.id, baseVersion: 0, items: [box()], savedAt: theirs.savedAt, editor: "desk-b" };
+    notes.length = 0;
+    // Drawn from no draft, from one that has gone, and a write that does not say.
+    for (const known of [{ editor: "desk-a", drawnFrom: null }, { editor: "desk-a", drawnFrom: "2026-11-14T14:32:00.000Z" }, {}]) {
+      const said = await warnings(async () => {
+        const r = await keep(p.id, { baseVersion: 0, items: [box("mine")], ...known });
+        assert.equal(r.status, 409, r.body);
+        assert.deepEqual(r.json, { error: "another device kept a draft of this plot", draft: stored });
+      });
+      assert.deepEqual(said, [`[stageplots] draft refused for plot ${p.id}: another editor kept one at ${theirs.savedAt}`]);
+    }
+    assert.deepEqual(await draftsNow(), [stored]);
+    assert.deepEqual(notes, []);
+  });
+
+  test("two desks' first drafts at once: one is kept and the other refused", async () => {
+    const v = await venue();
+    const p = await plot(v.id);
+    const both = await Promise.all(["desk-a", "desk-b"].map((editor) => keep(p.id, { baseVersion: 0, items: [box(editor)], editor, drawnFrom: null })));
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
+    assert.equal((await draftsNow())[0].items.length, 1);
+  });
+
+  test("an editor whose last write landed unanswered is not in conflict with itself", async () => {
+    const v = await venue();
+    const p = await plot(v.id);
+    await keep(p.id, { baseVersion: 0, items: [box()], editor: "desk-a", drawnFrom: null });
+    // It never heard the answer, so it still says it knows of no draft.
+    assert.equal((await keep(p.id, { baseVersion: 0, items: [box("i-1", 300)], editor: "desk-a", drawnFrom: null })).status, 200);
+    assert.equal((await call("DELETE", `/api/stageplots/plots/${p.id}/draft?editor=desk-a`)).status, 200);
+    assert.deepEqual(await draftsNow(), []);
+  });
+
+  test("a save and a Discard leave the draft another desk kept, and say so on [stageplots]", async () => {
+    const v = await venue();
+    const p = await plot(v.id);
+    const theirs = (await keep(p.id, { baseVersion: 0, items: [box("theirs")], editor: "desk-b" })).json as { savedAt: string };
+    heard.lines.length = 0;
+    const saved = await call("PUT", `/api/stageplots/plots/${p.id}/items`, { version: 0, items: [box()], editor: "desk-a", drawnFrom: null });
+    assert.equal(saved.status, 200, saved.body);
+    assert.deepEqual((await call("DELETE", `/api/stageplots/plots/${p.id}/draft?editor=desk-a`)).json, { ok: true });
+    assert.deepEqual((await call("DELETE", `/api/stageplots/plots/${p.id}/draft`)).json, { ok: true });
+    assert.deepEqual(await draftsNow(), [{ plotId: p.id, baseVersion: 0, items: [box("theirs")], savedAt: theirs.savedAt, editor: "desk-b" }]);
+    assert.equal(heard.text("log").filter((l) => l === `[stageplots] the unsaved draft of plot ${p.id} kept at ${theirs.savedAt} was left: another editor kept it`).length, 3);
   });
 
   test("a save deletes the plot's draft, an unchanged save too, before it answers", async () => {
     const v = await venue();
     const p = await plot(v.id);
-    await keep(p.id, { baseVersion: 0, items: [box()] });
-    assert.equal((await call("PUT", `/api/stageplots/plots/${p.id}/items`, { version: 0, items: [box()] })).status, 200);
+    const drawnFrom = await kept(p.id, { baseVersion: 0, items: [box()] });
+    assert.equal((await call("PUT", `/api/stageplots/plots/${p.id}/items`, { version: 0, items: [box()], drawnFrom })).status, 200);
     assert.deepEqual(await draftsNow(), []);
     assert.deepEqual(notes.at(-1), { drafts: [] });
-    await keep(p.id, { baseVersion: 1, items: [box("i-1", 50)] });
-    assert.equal((await call("PUT", `/api/stageplots/plots/${p.id}/items`, { version: 1, items: [box()] })).status, 200);
+    const again = await kept(p.id, { baseVersion: 1, items: [box("i-1", 50)] });
+    assert.equal((await call("PUT", `/api/stageplots/plots/${p.id}/items`, { version: 1, items: [box()], drawnFrom: again })).status, 200);
     assert.deepEqual(await draftsNow(), [], "an unchanged save left the draft");
   });
 
   test("a refused save keeps the draft", async () => {
     const v = await venue();
     const p = await plot(v.id);
-    await keep(p.id, { baseVersion: 0, items: [box()] });
-    assert.equal((await call("PUT", `/api/stageplots/plots/${p.id}/items`, { version: 7, items: [box()] })).status, 409);
+    const drawnFrom = await kept(p.id, { baseVersion: 0, items: [box()] });
+    assert.equal((await call("PUT", `/api/stageplots/plots/${p.id}/items`, { version: 7, items: [box()], drawnFrom })).status, 409);
     assert.equal((await draftsNow()).length, 1);
   });
 
   test("Discard deletes it; a plot with none is not an error", async () => {
     const v = await venue();
     const p = await plot(v.id);
-    await keep(p.id, { baseVersion: 0, items: [box()] });
-    assert.deepEqual((await call("DELETE", `/api/stageplots/plots/${p.id}/draft`)).json, { ok: true });
+    const drawnFrom = await kept(p.id, { baseVersion: 0, items: [box()] });
+    assert.deepEqual((await call("DELETE", `/api/stageplots/plots/${p.id}/draft?drawnFrom=${drawnFrom}`)).json, { ok: true });
     assert.deepEqual(await draftsNow(), []);
     const r = await call("DELETE", `/api/stageplots/plots/${p.id}/draft`);
     assert.deepEqual([r.status, r.json], [200, { ok: true }]);
@@ -1019,13 +1075,14 @@ describe("plot drafts", () => {
   test("a rename or a fade moves a draft's base to the new version; a background that moved items does not", async () => {
     const v = await venue();
     const p = await plot(v.id);
-    await keep(p.id, { baseVersion: 0, items: [box()] });
+    const drawnFrom = await kept(p.id, { baseVersion: 0, items: [box()] });
     await call("PATCH", `/api/stageplots/plots/${p.id}`, { name: "Renamed" });
     await call("PATCH", `/api/stageplots/plots/${p.id}`, { bgFade: 0.7 });
     assert.equal((await stageplotsStore.get()).plots[0].version, 2);
     assert.equal((await draftsNow())[0].baseVersion, 2, "a change that left the items alone made the draft look stale");
     // A draft drawn on an older version stays behind: its items were not these.
-    await keep(p.id, { baseVersion: 1, items: [box()] });
+    // The draft moved onto a new version is still the one its editor knows.
+    await kept(p.id, { baseVersion: 1, items: [box()], drawnFrom });
     await call("PATCH", `/api/stageplots/plots/${p.id}`, { name: "Again" });
     assert.equal((await draftsNow())[0].baseVersion, 1);
   });

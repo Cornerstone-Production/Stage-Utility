@@ -1,13 +1,22 @@
 // stageplots-doc.ts — pure readings of the stage plots document, shared by the
 // routes and the editor so the two cannot name things differently.
 
-import { PLOT_UNITS_WIDE, type Background, type PendingRemoval, type Plot, type PlotItem, type PlotOverride, type StagePlotsDoc, type Venue, type VenueView } from "../types/stageplots.js";
+import { PLOT_UNITS_WIDE, type Background, type DraftKnown, type PendingRemoval, type Plot, type PlotDraft, type PlotItem, type PlotOverride, type StagePlotsDoc, type Venue, type VenueView } from "../types/stageplots.js";
 
 /** A plot's height in plot units: its background's aspect ratio over
  *  PLOT_UNITS_WIDE, or 16:9 when it has none. */
 export function plotHeight(background: Pick<Background, "converted"> | null | undefined): number {
   if (!background || background.converted.width <= 0) return (PLOT_UNITS_WIDE * 9) / 16;
   return (PLOT_UNITS_WIDE * background.converted.height) / background.converted.width;
+}
+
+/**
+ * Whether the draft a plot has is one this editor may replace or delete: the one its items came
+ * from, or one it kept itself (a write that landed and whose answer was lost). Any other is
+ * another desk's work. The server decides by it, and the page shows by it.
+ */
+export function knowsDraft(draft: Pick<PlotDraft, "savedAt" | "editor">, by: DraftKnown): boolean {
+  return draft.savedAt === by.drawnFrom || (by.editor !== null && draft.editor === by.editor);
 }
 
 /**
