@@ -408,7 +408,9 @@ Settings → Integrations → **ProdCom** → **Transcription colors** lists eve
 channel ProdCom has — whether or not it has spoken yet — plus any channel that
 has spoken or has a saved color but is missing from ProdCom's own list (a
 rename or removal in ProdCom since). It refreshes on the same cadence the
-service already refreshes channels for keywords.
+service already refreshes channels for keywords. When the list cannot be read and
+there is nothing else to show, the panel says "Couldn’t load ProdCom’s channels."
+with the reason and **Retry**, not that there are none.
 
 Every caption's color — the full transcription view, the dashboard/stage
 strips, the transcript-strip layout object, and this panel's own swatches — is

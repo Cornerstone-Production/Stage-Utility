@@ -53,7 +53,9 @@ lists as well as the form.
 answer down, and an answer that arrives after a change is dropped rather than
 drawn against settings it was not about. OSC targets, RossTalk targets and
 wireless connections say "Couldn’t load …" with **Retry** when their list cannot
-be read, never an empty list.
+be read, never an empty list. So do the Plan page's service type and plan pickers,
+a plan import's service type picker, Saved layouts, Transcription colors and the
+video relay ports card.
 
 The answer always comes back to the dialog. A failure is also written to the
 integration's card (its connection and message), switched on or not, so the reason
