@@ -26,6 +26,8 @@ const PLAN = { id: "900", type: "Plan", attributes: { title: "A plan", dates: "T
 
 /** The service types whose plan list answers 503. */
 let down: string[] = [];
+/** The service types whose plan list this account may not read; every other is then empty. */
+let forbidden: string[] = [];
 /** Each test on a day of its own: the outage logs last as long as the process. */
 let day = Date.parse("2029-12-01T12:00:00Z");
 
@@ -40,7 +42,8 @@ beforeEach((context) => {
     if (pathname.endsWith("/service_types")) return Response.json(jsonApi(TYPES.map((id) => ({ id, type: "ServiceType", attributes: { name: `Type ${id}` } }))));
     const [, type] = /\/service_types\/(\d+)\/plans$/.exec(pathname) ?? [];
     if (type && down.includes(type)) return Response.json({ errors: [{ title: "No healthy upstream" }] }, { status: 503 });
-    return Response.json(jsonApi(type ? [PLAN] : []));
+    if (type && forbidden.includes(type)) return Response.json({ errors: [{ title: "Forbidden" }] }, { status: 403 });
+    return Response.json(jsonApi(type && forbidden.length === 0 ? [PLAN] : []));
   });
 });
 
@@ -146,4 +149,20 @@ describe("an outage of every plan list", () => {
     await assert.rejects(pcoServicesApi.listUpcomingPlans("105"));
     assert.equal(heard.text("warn").filter((l) => /^\[pco\] 429 from .*: slow down/.test(l)).length, 1);
   });
+});
+
+// With no plan to follow there is a scan every minute for as long as the type is refused.
+it("a service type this account may not read is said once per read, and once when it reads", async (t) => {
+  down = [];
+  forbidden = ["103"];
+  try {
+    const said = (await scans(t, 10)).filter((l) => /^\[pco\] 403 from /.test(l));
+    const urls = new Set(said.map((l) => l.split(": ")[0]));
+    assert.ok(urls.size > 0, "the refusal was never said");
+    assert.equal(said.length, urls.size, said.join("\n"));
+    forbidden = [];
+    assert.equal((await scans(t, 2)).filter((l) => /\/103\/plans\S* reads again/.test(l)).length, urls.size);
+  } finally {
+    forbidden = [];
+  }
 });
