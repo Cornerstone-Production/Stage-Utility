@@ -23,7 +23,7 @@ import { describe, it } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 
 import type { ServiceItemTimeEdit, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { timelineRecord, older } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -227,7 +227,7 @@ describe("a merge writes only corrections the edit route would take, and reports
   });
 
   it("through History's merge, on real stores", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const next = generator(2026, { openRecords: true, sameServiceOneIn: 2 });
     const seen = { same: 0, carried: 0 };
     const merge = async (target: ServiceTimeline, source: ServiceTimeline) => {
@@ -292,7 +292,7 @@ function withJunkItem<T extends ServiceTimeline>(rec: T, rnd: (k: number) => num
 // recorded starts, as the sound-level recorder stamps them.
 describe("every writer stores only corrections the edit route would take (generated records)", () => {
   it("an archive import, in every mode", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const next = generator(77, { openRecords: true, sameServiceOneIn: 2 });
     let salt = 13;
     const rnd = (k: number) => {
@@ -321,7 +321,7 @@ describe("every writer stores only corrections the edit route would take (genera
   });
 
   it("Rebuild from raw", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const next = generator(91, { openRecords: false, sameServiceOneIn: 2 });
     let seed = 5;
     const rnd = (k: number) => {

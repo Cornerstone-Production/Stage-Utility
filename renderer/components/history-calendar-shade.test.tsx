@@ -16,22 +16,17 @@
 // dark.
 
 import assert from "node:assert/strict";
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
 
 import { installRenderDom } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, cleanup } = await import("@testing-library/react");
-const React = await import("react");
+const { render } = await appProviders();
 const { HistoryCalendar, shadeStep } = await import("./history-calendar.js");
-const { TooltipProvider } = await import("./ui/tooltip-provider.js");
 
-afterEach(cleanup);
-after(() => {
-  cleanup();
-  teardown();
-});
+after(teardown);
 
 test("a day's shade step follows its service count", () => {
   // One line per case, so two branches adding different cases merge cleanly.
@@ -59,13 +54,7 @@ function monthWith(count: number): { counts: Map<string, number>; day: string } 
 
 function renderMonth(count: number) {
   const { counts, day } = monthWith(count);
-  const r = render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(HistoryCalendar, { counts, selected: day, onPick: () => {} }),
-    ),
-  );
+  const r = render(<HistoryCalendar counts={counts} selected={day} onPick={() => {}} />);
   const cells = [...r.container.querySelectorAll<HTMLElement>("button[data-shade]")];
   // Found by DATE, not by its text: the text is what one of the tests below is
   // asserting, and a helper that located the cell by reading it could never see
@@ -91,7 +80,7 @@ test("a day cell prints its day number and nothing else", () => {
   // The count is carried by the shade alone: no dot, no numeral. A cell that
   // printed "3" under the 7 is the thing this forbids — and an accessible name
   // is where the count belongs instead, for anyone who cannot see a tint.
-  const { r, cells, seventh } = renderMonth(3);
+  const { cells, seventh } = renderMonth(3);
   assert.equal(seventh.textContent?.trim(), "7", "the cell must carry the day number alone");
   assert.equal(seventh.getAttribute("aria-label"), "3 services");
   // Every OTHER cell in the grid is a bare day number too — a stray count
@@ -100,7 +89,6 @@ test("a day cell prints its day number and nothing else", () => {
     .map((c) => (c.textContent ?? "").trim())
     .filter((t) => !/^\d{1,2}$/.test(t));
   assert.deepEqual(offenders, [], "a day cell rendered something that is not its day number");
-  r.unmount();
 });
 
 test("the shade is green, and the accent is left to mean 'this is the day you picked'", () => {
@@ -108,11 +96,10 @@ test("the shade is green, and the accent is left to mean 'this is the day you pi
   // fill with it too gave one colour two meanings a cell apart. Asserted on the
   // inline style the component PUT on the element — a token named anywhere else
   // in the file cannot satisfy it.
-  const { r, seventh, cells } = renderMonth(3);
+  const { seventh, cells } = renderMonth(3);
   assert.match(seventh.style.backgroundColor, /--color-green-9/, `the shade is ${seventh.style.backgroundColor}`);
   const accented = cells.filter((c) => c.style.backgroundColor.includes("--color-accent"));
   assert.deepEqual(accented.map((c) => c.getAttribute("data-date")), [], "a cell is FILLED with the accent");
-  r.unmount();
 });
 
 test("the shade is explained in a sentence, not a row of tints", () => {
@@ -124,5 +111,4 @@ test("the shade is explained in a sentence, not a row of tints", () => {
   assert.ok(text.includes("Shade is how many services ran that day."), `no explanation: ${text}`);
   assert.ok(text.includes("Today is outlined."), "the outline is not explained either");
   assert.ok(!text.includes("4+"), "the old step legend is still there");
-  r.unmount();
 });

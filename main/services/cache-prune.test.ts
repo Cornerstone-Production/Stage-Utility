@@ -11,7 +11,7 @@ import * as path from "node:path";
 import { describe, it, type TestContext } from "node:test";
 
 import { pruneCacheDir } from "./cache-prune.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { scratchDir } from "./fixtures/scratch-dir.js";
 
 const OLD = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
@@ -29,44 +29,48 @@ async function oldFiles(t: TestContext, n: number): Promise<string> {
 
 describe("pruneCacheDir failures", () => {
   it("logs one line for several files it could not delete, and counts them", { skip: process.getuid?.() === 0 }, async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     const dir = await oldFiles(t, 3);
     await fs.chmod(dir, 0o555);
     try {
       const r = await pruneCacheDir(dir, opts);
       assert.equal(r.removed, 0);
       assert.equal(r.failed, 3);
-      const said = lines.filter((l) => l.startsWith("[cache-maintenance]"));
-      assert.equal(said.length, 1, lines.join("\n"));
-      assert.match(said[0]!, /could not prune 3 file\(s\) in the test cache/);
-      assert.match(said[0]!, /EACCES/);
+      const lines = said.text("log", "warn", "error");
+      const pruneLines = lines.filter((l) => l.startsWith("[cache-maintenance]"));
+      assert.equal(pruneLines.length, 1, lines.join("\n"));
+      assert.match(pruneLines[0]!, /could not prune 3 file\(s\) in the test cache/);
+      assert.match(pruneLines[0]!, /EACCES/);
     } finally {
       await fs.chmod(dir, 0o755);
     }
   });
 
   it("logs a directory that cannot be listed, and nothing for one that is missing", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     const dir = await oldFiles(t, 1);
     const missing = await pruneCacheDir(path.join(dir, "nope"), opts);
     assert.deepEqual(missing, { removed: 0, freedBytes: 0, failed: 0, keptFiles: 0, keptBytes: 0 });
-    assert.deepEqual(lines, []);
+    // Nothing at all was said, at any level (the old capture read log, warn and error).
+    assert.deepEqual(said.text(), []);
     // A file where the directory should be: readdir fails with ENOTDIR.
     const notDir = await pruneCacheDir(path.join(dir, "f0"), opts);
     assert.equal(notDir.failed, 1);
+    const lines = said.text("log", "warn", "error");
     assert.equal(lines.length, 1, lines.join("\n"));
     assert.match(lines[0]!, /^\[cache-maintenance\] could not prune 1 file\(s\) in the test cache/);
   });
 
   it("says nothing when every file is deleted", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     const dir = await oldFiles(t, 2);
     assert.deepEqual(await pruneCacheDir(dir, opts), { removed: 2, freedBytes: 2, failed: 0, keptFiles: 0, keptBytes: 0 });
-    assert.deepEqual(lines, []);
+    // Nothing at all was said, at any level (the old capture read log, warn and error).
+    assert.deepEqual(said.text(), []);
   });
 
   it("does not count a file that vanished before it was deleted", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     const dir = await oldFiles(t, 2);
     const real = fs.unlink;
     t.mock.method(fsDefault, "unlink", async (p: string) => {
@@ -77,7 +81,8 @@ describe("pruneCacheDir failures", () => {
     try {
       const r = await pruneCacheDir(dir, opts);
       assert.equal(r.failed, 0);
-      assert.deepEqual(lines, []);
+      // Nothing at all was said, at any level (the old capture read log, warn and error).
+      assert.deepEqual(said.text(), []);
     } finally {
       t.mock.restoreAll();
       syncBuiltinESMExports();

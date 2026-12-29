@@ -11,7 +11,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { after, before, beforeEach, describe, it, mock } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { FakeReceiver, PAGE_STATUS, waitFor } from "../fixtures/publish-receiver.js";
 import { MASK } from "../mask.js";
 import { callRoute } from "./route-harness.js";
@@ -167,7 +167,7 @@ describe("POST /api/servicecue/publish", () => {
   });
 
   it("sends the token to the address it was saved for, and to no other: a new address needs its own", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     await post({ url: page.origin, token: TOKEN, enabled: true });
     await waitFor(() => page.requests.length > 0, "the first request", 10000);
 
@@ -182,7 +182,8 @@ describe("POST /api/servicecue/publish", () => {
     assert.equal(await readPublishToken(page.origin), "", "the token stayed attached to an address it was not saved for");
     await new Promise((r) => setTimeout(r, 250));
     assert.equal(other.requests.length, 0, "the other address was sent something");
-    assert.equal(lines.some((l) => l.includes(TOKEN)), false, "the token reached the log");
+    // Every level: the token must not reach the log at any of them.
+    assert.equal(said.everything().includes(TOKEN), false, "the token reached the log");
 
     // With its own token, the new address is fine.
     const on = await post({ url: other.origin, token: "tok-for-the-other-".padEnd(40, "0"), enabled: true });
@@ -244,7 +245,7 @@ describe("POST /api/servicecue/publish", () => {
   });
 
   it("puts the token back when the settings could not be written, and the save fails out loud", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await post({ url: page.origin, token: TOKEN });
     const failing = mock.method(servicecuePublishStore, "save", async () => {
       throw new Error("disk full");

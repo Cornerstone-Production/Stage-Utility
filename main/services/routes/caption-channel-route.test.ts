@@ -6,9 +6,10 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { captureConsoleDuringAsync } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
+const said = recordConsole();
 const TMP = tempDataDir("stage-caption-channel-", { home: true });
 const LONG = "L".repeat(80);
 
@@ -22,7 +23,7 @@ ctl.broadcast = () => {};
 ctl.startUpdateChecks = () => {};
 
 await fs.writeFile(path.join(TMP, "settings.json"), JSON.stringify({ captionChannelColors: { [LONG]: "#ffcc00" } }));
-await captureConsoleDuringAsync(["log", "warn", "error"], () => stageController.init());
+await stageController.init();
 
 const post = (body: unknown) => callRoute(displaySettingsRoutes, "/api/caption-colors", { method: "POST", body });
 const colors = () => stageController.getState().captionChannelColors;
@@ -56,11 +57,10 @@ describe("the channel of a caption color pick", () => {
 
 describe("a restored caption color", () => {
   it("is dropped and said, not a reason to refuse the backup", async () => {
-    let result: Awaited<ReturnType<typeof settingsRestoreCheck>> | undefined;
-    const lines = await captureConsoleDuringAsync(["warn"], async () => {
-      result = await settingsRestoreCheck({ captionChannelColors: { Pastor: "#ffcc00", Band: "red; nonsense", __proto__x: "#fff", constructor: "#fff" } });
-    });
-    assert.ok(result?.ok, `refused: ${result && !result.ok ? result.reason : ""}`);
+    said.lines.length = 0;
+    const result = await settingsRestoreCheck({ captionChannelColors: { Pastor: "#ffcc00", Band: "red; nonsense", __proto__x: "#fff", constructor: "#fff" } });
+    const lines = said.text("warn");
+    assert.ok(result.ok, `refused: ${!result.ok ? result.reason : ""}`);
     const value = (result as { ok: true; value: { captionChannelColors: Record<string, string> } }).value;
     assert.deepEqual(value.captionChannelColors, { Pastor: "#ffcc00", __proto__x: "#fff" });
     assert.equal(lines.filter((l) => l.startsWith("[config-snapshot] restore:")).length, 2, JSON.stringify(lines));

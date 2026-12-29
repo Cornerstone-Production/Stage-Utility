@@ -11,6 +11,7 @@
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-prodcom-boot-", { home: true });
@@ -18,7 +19,6 @@ tempDataDir("stage-prodcom-boot-", { home: true });
 const { settingsStore } = await import("./settings-store.js");
 const { secretsStore } = await import("./secrets.js");
 const { integrationManager } = await import("./integration-manager.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
 const { prodcomService } = await import("./prodcom-service.js");
@@ -35,7 +35,7 @@ after(() => {
 });
 
 test("a failed ProdCom start at boot is the ProdCom row's, not an unhandled rejection", { timeout: 15_000 }, async (t) => {
-  const logs = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
   await settingsStore.patchIntegrationConfig("prodcom", { host: "127.0.0.1", port: 9 });
   await settingsStore.patchIntegrationEnabled("prodcom", true);
   const store = secretsStore as unknown as { getSecrets: (id: string) => Promise<Record<string, string>> };
@@ -56,7 +56,7 @@ test("a failed ProdCom start at boot is the ProdCom row's, not an unhandled reje
   assert.deepEqual(escaped, [], "ProdCom's start failed as an unhandled rejection");
   const row = integrationManager.getStates().find((s) => s.id === "prodcom");
   assert.equal(row?.connection, "error", "the ProdCom row did not say its start failed");
-  assert.ok(logs.some((l) => l.includes("[integration-manager] prodcom did not start")), "the failure was not logged");
+  assert.ok(said.text("log", "warn", "error").some((l) => l.includes("[integration-manager] prodcom did not start")), "the failure was not logged");
 
   // Applied again once the cause is gone (a config save, a switch), it has
   // started: the row stops saying it did not.

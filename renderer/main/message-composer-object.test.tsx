@@ -11,6 +11,7 @@ import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom } from "../test-dom.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { ALERT_MS, EVERYONE, type MessagesState, type StageMessage } from "@main/types/messages";
 
@@ -235,26 +236,21 @@ describe("composing", () => {
     assert.deepEqual(["Green room", "Stage"].map((n) => pressed(c, n)), ["true", "true"], "the targets were cleared");
   });
 
-  test("a failed send keeps the text, the targets and the alert switch, and says why on /log", async () => {
+  test("a failed send keeps the text, the targets and the alert switch, and says why on /log", async (t) => {
     failWith = { status: 400, error: "no group has the id g-00000009" };
-    const quiet = console.warn;
-    console.warn = () => {};
-    try {
-      const c = mount();
-      await press(button(c, "Stage"));
-      await type(c, "Walk now");
-      await press(c.querySelector('[role="switch"]') as HTMLElement);
-      await press(button(c, "Send alert"));
-      // The operator being told is the failure having been handled; what the
-      // composer kept is read after it, since "kept" is about what did NOT change.
-      await eventually(() => assert.equal(toasts.length, 1, "the operator was not told"));
-      assert.equal(box(c).value, "Walk now", "the typed text was dropped on a failed send");
-      assert.equal(pressed(c, "Stage"), "true");
-      assert.ok(button(c, "Send alert"), "the alert switch was reset on a failed send");
-      await eventually(() => assert.equal(button(c, "Send alert")!.disabled, false, "stuck sending after a failure"));
-    } finally {
-      console.warn = quiet;
-    }
+    recordConsole(t);
+    const c = mount();
+    await press(button(c, "Stage"));
+    await type(c, "Walk now");
+    await press(c.querySelector('[role="switch"]') as HTMLElement);
+    await press(button(c, "Send alert"));
+    // The operator being told is the failure having been handled; what the
+    // composer kept is read after it, since "kept" is about what did NOT change.
+    await eventually(() => assert.equal(toasts.length, 1, "the operator was not told"));
+    assert.equal(box(c).value, "Walk now", "the typed text was dropped on a failed send");
+    assert.equal(pressed(c, "Stage"), "true");
+    assert.ok(button(c, "Send alert"), "the alert switch was reset on a failed send");
+    await eventually(() => assert.equal(button(c, "Send alert")!.disabled, false, "stuck sending after a failure"));
     const logged = await eventually(() => {
       const found = net.logs[0];
       assert.ok(found, "the failure never reached /log");
@@ -336,20 +332,15 @@ describe("the thread", () => {
     assert.deepEqual(posts().map((r) => [r.url, r.body]), [[`/api/messages/${running.id}/clear-alert`, { from: "Booth console" }]]);
   });
 
-  test("a failed Clear alert is told and logged, and the button stays", async () => {
+  test("a failed Clear alert is told and logged, and the button stays", async (t) => {
     failWith = { status: 500, error: "could not save" };
-    const quiet = console.warn;
-    console.warn = () => {};
-    try {
-      const running = msg(7, { alert: true, alertUntil: NOW + 10_000 });
-      const c = mount({ state: stateOf([running]) });
-      await press(button(c, "Clear alert"));
-      // The operator being told is the failure having been handled.
-      await eventually(() => assert.equal(toasts.length, 1, "the operator was not told"));
-      assert.ok(button(c, "Clear alert") && !button(c, "Clear alert")!.disabled);
-    } finally {
-      console.warn = quiet;
-    }
+    recordConsole(t);
+    const running = msg(7, { alert: true, alertUntil: NOW + 10_000 });
+    const c = mount({ state: stateOf([running]) });
+    await press(button(c, "Clear alert"));
+    // The operator being told is the failure having been handled.
+    await eventually(() => assert.equal(toasts.length, 1, "the operator was not told"));
+    assert.ok(button(c, "Clear alert") && !button(c, "Clear alert")!.disabled);
     const logged = await eventually(() => {
       const found = net.logs[0];
       assert.ok(found, "the failure never reached /log");

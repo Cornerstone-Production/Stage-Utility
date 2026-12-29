@@ -11,7 +11,7 @@ import type * as http from "node:http";
 import { Readable } from "node:stream";
 import { after, beforeEach, describe, test } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("su-export-limits-");
@@ -89,7 +89,7 @@ describe("the targets in a file carry no host", () => {
 
 describe("an export fits what an import reads", () => {
   test("images past the limit are left out, largest first, and named", (t) => {
-    const warns = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const bundle = {
       kind: "stage-utility-view", version: 1, appVersion: "1.0.0", createdAt: "x", source: { server: "s" },
       views: [], sideData: { slots: {}, notes: {}, serviceCueLayouts: [] }, targets: { osc: [], rosstalk: [] },
@@ -100,13 +100,14 @@ describe("an export fits what an import reads", () => {
     assert.deepEqual(Object.keys(fitted.images), ["layout-images/a.png", "layout-images/c.png"]);
     assert.deepEqual(fitted.omittedImages, ["layout-images/b.png"]);
     assert.ok(Buffer.byteLength(JSON.stringify(fitted, null, 2)) <= bare + 1000 + Buffer.byteLength(JSON.stringify(fitted.omittedImages)) + 100);
+    const warns = said.text("warn");
     assert.equal(warns.length, 1);
     assert.match(warns[0]!, /^\[view-export\] left 1 image\(s\) out of the file/);
     assert.equal(withinImportLimit(bundle, bare + 10_000), bundle, "a bundle that fits was rebuilt");
   });
 
   test("an export of images past the import's body limit is imported whole, with the images it kept", async (t) => {
-    captureConsole(t, "warn");
+    recordConsole(t);
     // Six images of 11 MiB are 88 MiB as base64: past the 64 MiB an import reads.
     const files: string[] = [];
     for (let i = 1; i <= 6; i++) {
@@ -135,8 +136,7 @@ describe("an export fits what an import reads", () => {
   });
 
   test("a plan export of images past the import's body limit fits it too", async (t) => {
-    captureConsole(t, "warn");
-    captureConsole(t, "log");
+    recordConsole(t);
     // The plan export is built on its own path (buildPlanBundle), so it holds the limit separately.
     const files: string[] = [];
     for (let i = 1; i <= 6; i++) files.push(await saveLayoutImage(`data:image/png;base64,${Buffer.alloc(11 * MIB, 20 + i).toString("base64")}`));

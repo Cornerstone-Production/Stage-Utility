@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 import { decide, describe as sentence, MachineUpdates, MAX_MACHINES, parseCheck, REPORT_TTL_MS, type CheckInput, type Gate } from "./machine-updates.js";
 import { setAppTimeZone } from "./app-timezone.js";
@@ -129,14 +129,14 @@ describe("parseCheck on what Screens shows", () => {
 });
 
 describe("MachineUpdates", () => {
-  let lines: string[];
+  let said: ReturnType<typeof recordConsole>;
   let changes: number;
   let updates: MachineUpdates;
   const check = (over: Partial<CheckInput> = {}): CheckInput => ({ machine: "5f1c09ab-7e22-4c1d", platform: "macos", host: "booth-mini", have: "1.26.0", state: "idle", ...over });
   const gate = { want: "1.27.0", auto: true, live: false, windowCloses: null, unknownHolds: false };
 
   beforeEach((t) => {
-    lines = captureConsole(t, "log");
+    said = recordConsole(t);
     changes = 0;
     updates = new MachineUpdates(() => changes++);
     setAppTimeZone("America/Chicago");
@@ -149,7 +149,7 @@ describe("MachineUpdates", () => {
     updates.check(check(), { ...gate, live: true }, 0);
     updates.check(check(), { ...gate, live: true }, 300_000);
     updates.check(check(), gate, 600_000);
-    assert.deepEqual(lines, [
+    assert.deepEqual(said.text("log"), [
       "[helper-update] Mac booth-mini (5f1c09ab) is on 1.26.0, this server is 1.27.0: waiting, a service is live",
       "[helper-update] Mac booth-mini (5f1c09ab) is on 1.26.0, this server is 1.27.0: going ahead",
     ]);
@@ -163,7 +163,7 @@ describe("MachineUpdates", () => {
     const closes = Date.UTC(2026, 9, 18, 17, 30);
     const m = updates.check(check(), { ...gate, windowCloses: closes }, closes - 3_600_000);
     assert.equal(m.reason, "Helper 1.26.0. Updates to 1.27.0 after the service window closes at 23:00");
-    assert.match(lines[0], /waiting, a service window is open until 23:00$/);
+    assert.match(said.text("log")[0], /waiting, a service window is open until 23:00$/);
   });
 
   it("names the close's day when it is not today, in the app's zone", () => {
@@ -172,7 +172,7 @@ describe("MachineUpdates", () => {
     const closes = Date.UTC(2026, 9, 18, 17, 30);
     const m = updates.check(check(), { ...gate, windowCloses: closes }, closes - 2 * 86_400_000);
     assert.equal(m.reason, "Helper 1.26.0. Updates to 1.27.0 after the service window closes at 23:00 Sunday");
-    assert.match(lines[0], /waiting, a service window is open until 23:00 Sunday$/);
+    assert.match(said.text("log")[0], /waiting, a service window is open until 23:00 Sunday$/);
   });
 
   it("logs what the Mac says it did, once", () => {
@@ -180,7 +180,7 @@ describe("MachineUpdates", () => {
     updates.check(check({ state: "failed", target: "1.27.0", detail: "Chromium did not start" }), gate, 300_000);
     const m = updates.check(check({ state: "failed", target: "1.27.0", detail: "Chromium did not start" }), gate, 600_000);
     assert.equal(m.reason, "Helper 1.26.0. The update to 1.27.0 failed and was undone: Chromium did not start");
-    assert.deepEqual(lines.slice(1), [
+    assert.deepEqual(said.text("log").slice(1), [
       "[helper-update] Mac booth-mini (5f1c09ab): the update to 1.27.0 failed: Chromium did not start; it is not tried again until someone asks from Screens",
       "[helper-update] Mac booth-mini (5f1c09ab) is on 1.26.0, this server is 1.27.0: waiting, this version failed here before",
     ]);
@@ -190,12 +190,12 @@ describe("MachineUpdates", () => {
     const m = updates.check(check({ state: "retrying", target: "1.27.0", detail: "could not reach it (curl exit 7)", at: 5 }), gate, 0);
     assert.equal(m.update, true);
     assert.equal(m.reason, "Helper 1.26.0. The update to 1.27.0 did not finish: could not reach it (curl exit 7). It is tried again later");
-    assert.equal(lines[0], "[helper-update] Mac booth-mini (5f1c09ab): the update to 1.27.0 did not finish: could not reach it (curl exit 7); it is tried again later");
+    assert.equal(said.text("log")[0], "[helper-update] Mac booth-mini (5f1c09ab): the update to 1.27.0 did not finish: could not reach it (curl exit 7); it is tried again later");
   });
 
   it("logs a Local Network refusal after an update", () => {
     updates.check(check({ have: "1.27.0", state: "local-network", target: "1.27.0" }), gate, 0);
-    assert.equal(lines[0], "[helper-update] Mac booth-mini (5f1c09ab): macOS refuses the helper Local Network access since the update to 1.27.0; answer the prompt at the Mac");
+    assert.equal(said.text("log")[0], "[helper-update] Mac booth-mini (5f1c09ab): macOS refuses the helper Local Network access since the update to 1.27.0; answer the prompt at the Mac");
   });
 
   it("Update now goes ahead at the next check, once", () => {
@@ -237,7 +237,7 @@ describe("MachineUpdates", () => {
   it("forgets a machine that stops asking, and says so", () => {
     updates.check(check(), gate, 0);
     assert.equal(updates.list(REPORT_TTL_MS + 1).length, 0);
-    assert.match(lines.at(-1)!, /Mac booth-mini \(5f1c09ab\) stopped checking for updates$/);
+    assert.match(said.text("log").at(-1)!, /Mac booth-mini \(5f1c09ab\) stopped checking for updates$/);
   });
 
   it("holds no more machines than its cap", () => {
@@ -249,7 +249,7 @@ describe("MachineUpdates", () => {
 
   it("scrubs what a machine says before it reaches the log", () => {
     updates.check(check({ host: "booth\n[stage-controller] forged", state: "failed", target: "1.27.0", detail: "bad\nline" }), gate, 0);
-    assert.ok(lines.every((l) => !l.includes("\n")));
+    assert.ok(said.text("log").every((l) => !l.includes("\n")));
   });
 });
 

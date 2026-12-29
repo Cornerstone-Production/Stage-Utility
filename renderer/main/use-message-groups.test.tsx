@@ -11,6 +11,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
@@ -82,20 +83,15 @@ describe("useMessageGroups", () => {
     assert.deepEqual(seen.current.groups, []);
   });
 
-  test("a read that throws is failed too", async () => {
+  test("a read that throws is failed too", async (t) => {
     answer = async () => {
       throw new Error("network down");
     };
-    const warn = console.warn;
-    console.warn = () => {};
+    recordConsole(t);
     net.requests.length = 0;
-    try {
-      const seen = mount();
-      await settle();
-      await eventually(() => assert.equal(seen.current.failed, true));
-    } finally {
-      console.warn = warn;
-    }
+    const seen = mount();
+    await settle();
+    await eventually(() => assert.equal(seen.current.failed, true));
     // And said on /log: a screen that cannot read the messages is otherwise a
     // screen that silently never shows an alert.
     await eventually(() => assert.ok(net.logs.length > 0, "the failure never reached /log"));

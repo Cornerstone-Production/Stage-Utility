@@ -10,8 +10,9 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
-import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
@@ -20,10 +21,8 @@ const teardown = installRenderDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
-const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
+const { render, screen, fireEvent, act, within } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { LayoutEditor } = await import("./layout-editor.js");
 // The editor calls useBlocker, which needs a router in context even when
 // nothing navigates.
@@ -34,11 +33,8 @@ const testRouter = createRouter({
   history: createMemoryHistory({ initialEntries: ["/"] }),
 });
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(resetClientCaches);
 
 const VIEW: View = {
   id: "v1",
@@ -64,28 +60,20 @@ fakeNetwork({
 });
 
 async function mount(): Promise<void> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
+  await mountInAct(
+    render,
     React.createElement(
       RouterContextProvider as unknown as React.FunctionComponent<Record<string, unknown>>,
       { router: testRouter },
-      React.createElement(
-        QueryClientProvider,
-        { client },
-        React.createElement(
-          TooltipProvider,
-          null,
-          React.createElement(LayoutEditor, {
-            view: VIEW,
-            templates: [],
-            startEditing: true,
-            onSave: async () => {},
-            onSaveTemplate: async () => {},
-            onUpdateTemplate: async () => {},
-            onDeleteTemplate: async () => {},
-          }),
-        ),
-      ),
+      React.createElement(LayoutEditor, {
+        view: VIEW,
+        templates: [],
+        startEditing: true,
+        onSave: async () => {},
+        onSaveTemplate: async () => {},
+        onUpdateTemplate: async () => {},
+        onDeleteTemplate: async () => {},
+      }),
     ),
   );
   await settle();

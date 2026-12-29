@@ -16,7 +16,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 import { within } from "./fixtures/within.js";
 import { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 import type { Slot, StageState, TeamMemberDTO } from "../types/stage.js";
@@ -146,9 +146,11 @@ async function followA(): Promise<void> {
   assert.equal(shownNow().name, "Person A", "precondition: plan A's vocalist is on screen");
 }
 
-let lines: string[] = [];
+let heard: ConsoleRecord;
+/** Everything the code logged since the test began, at the levels the old capture read. */
+const lines = (): string[] => heard.text("log", "warn", "error");
 beforeEach(async (t) => {
-  lines = captureConsole(t, "log", "warn", "error");
+  heard = recordConsole(t);
   reads = [];
   readWaiters = [];
   answered = new Map();
@@ -195,8 +197,8 @@ describe("a roster read for the plan just left", () => {
     await within(tick, "the roster tick");
     await assertBShown("plan A's read failed after plan B loaded");
     // Dropped, but not silent: an outage during a switch still reaches /log.
-    assert.deepEqual(lines.filter((l) => l.includes("changed mid-window")), [], "the dropped read was reported as a roster change");
-    const said = lines.filter((l) => l.includes("discarding"));
+    assert.deepEqual(lines().filter((l) => l.includes("changed mid-window")), [], "the dropped read was reported as a roster change");
+    const said = lines().filter((l) => l.includes("discarding"));
     assert.equal(said.length, 1, JSON.stringify(said));
     assert.ok(
       said[0]!.startsWith(`[stage-controller] discarding a failed roster read for a plan that is no longer selected: ${TYPE}:${A} Error: Planning Center answered 503`),
@@ -225,7 +227,7 @@ describe("a roster read for the plan just left", () => {
     await within(tick, "the roster tick");
     await assertBShown("plan A's read succeeded late");
     // The tick read plan A's roster, which was dropped: it changed nothing, so it says nothing changed.
-    assert.deepEqual(lines.filter((l) => l.includes("changed mid-window")), [], "the dropped read was reported as a roster change");
+    assert.deepEqual(lines().filter((l) => l.includes("changed mid-window")), [], "the dropped read was reported as a roster change");
     // Plan A's roster equals what the tick started from, so nothing is re-sent
     // whether or not it was kept: the next re-resolve (any one) shows which.
     stageController.setConnectionNames(new Map());

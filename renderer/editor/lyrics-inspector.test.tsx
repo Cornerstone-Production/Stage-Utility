@@ -9,24 +9,22 @@
 // checked in a browser.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
 import type { LayoutObject, LayoutObjectConfig } from "@main/types/views";
-import { installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom, mountInAct, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, cleanup, fireEvent, within } = await import("@testing-library/react");
+const { render, cleanup, client, fireEvent, within } = await appProviders();
 const React = await import("react");
 const { Inspector } = await import("./inspector.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 const { LAYOUT_OBJECTS } = await import("../main/layout-objects.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 /** The ProPresenter machines the next mount sees. */
 let machines = [{ id: "default", name: "Main" }];
@@ -44,24 +42,18 @@ async function mount(config: Record<string, unknown>, instances = [{ id: "defaul
   machines = instances;
   const writes: LayoutObjectConfig[] = [];
   const o = { id: "l1", x: 0.1, y: 0.1, w: 0.5, h: 0.5, z: 0, config, style: { color: "#ffffff" } } as LayoutObject;
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const noop = () => {};
-  const utils = render(
-    React.createElement(
-      QueryClientProvider,
-      { client: qc },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(Inspector, {
-          o, viewId: "v1", viewName: "Test",
-          draftObjects: [], canvas: { width: 1920, height: 1080 }, parentW: 1920, parentH: 1080, nested: false, locked: false,
-          onGeom: noop, onStyle: noop, onResetLook: noop,
-          onConfig: (c: LayoutObjectConfig) => writes.push(c),
-          onReorder: noop, onDuplicate: noop, onRemove: noop, onReparentOut: noop, onToggleLock: noop, onSaveGroup: noop, onSnapToGrid: noop, onBound: noop,
-        }),
-      ),
-    ),
+  // A test mounts again with other machines: each mount reads them afresh, as a page opened anew does.
+  client().clear();
+  const utils = await mountInAct(
+    render,
+    React.createElement(Inspector, {
+      o, viewId: "v1", viewName: "Test",
+      draftObjects: [], canvas: { width: 1920, height: 1080 }, parentW: 1920, parentH: 1080, nested: false, locked: false,
+      onGeom: noop, onStyle: noop, onResetLook: noop,
+      onConfig: (c: LayoutObjectConfig) => writes.push(c),
+      onReorder: noop, onDuplicate: noop, onRemove: noop, onReparentOut: noop, onToggleLock: noop, onSaveGroup: noop, onSnapToGrid: noop, onBound: noop,
+    }),
   );
   await settle();
   await settle();

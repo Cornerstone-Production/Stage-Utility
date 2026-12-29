@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 import {
   ChannelReports,
@@ -20,12 +20,12 @@ import {
 
 let clock = 0;
 let reports: ChannelReports;
-let logged: string[] = [];
+let said: ReturnType<typeof recordConsole>;
 
 beforeEach((t) => {
   clock = 1_000_000;
   reports = new ChannelReports({ now: () => clock });
-  logged = captureConsole(t, "log");
+  said = recordConsole(t);
 });
 
 describe("a report nothing claims", () => {
@@ -155,16 +155,16 @@ describe("what a report may carry", () => {
 
 test("the first drop is logged at once, and the rest as one count a minute", () => {
   for (let i = 0; i < MAX_UNCLAIMED + 44; i++) reports.report(`flood-${i}`, []);
-  assert.equal(logged.length, 1, logged.join("\n"));
-  assert.match(logged[0]!, /^\[events\] dropped 1 channel report that no stream or poll client claimed/);
+  assert.equal(said.text("log").length, 1, said.text("log").join("\n"));
+  assert.match(said.text("log")[0]!, /^\[events\] dropped 1 channel report that no stream or poll client claimed/);
 
   for (let i = 0; i < 100; i++) reports.report(`more-${i}`, []);
-  assert.equal(logged.length, 1, "a second line inside the same minute");
+  assert.equal(said.text("log").length, 1, "a second line inside the same minute");
 
   clock += 60_000;
   reports.report("after", []);
-  assert.equal(logged.length, 2);
+  assert.equal(said.text("log").length, 2);
   // 43 more pushed out by the first burst and 100 by the second, then the 256
   // still waiting, which have now waited the whole minute.
-  assert.match(logged[1]!, /dropped 399 channel reports/);
+  assert.match(said.text("log")[1]!, /dropped 399 channel reports/);
 });

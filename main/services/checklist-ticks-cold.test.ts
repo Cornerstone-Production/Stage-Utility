@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-ticks-cold-");
@@ -77,23 +78,17 @@ describe("a tick that could not be saved is not shown as done", () => {
 // The one line telling an operator why a tick would not save is then the one
 // line that has lost the reason.
 describe("a row label cannot eat the error it is reported beside", () => {
-  it("keeps the failure reason when the row contains a format directive", async () => {
+  it("keeps the failure reason when the row contains a format directive", async (t) => {
     await fs.rm(FILE, { force: true, recursive: true });
     await fs.mkdir(FILE);
 
-    const calls: unknown[][] = [];
-    const realError = console.error;
-    console.error = (...args: unknown[]) => {
-      calls.push(args);
-    };
-    try {
-      await assert.rejects(() =>
-        checklistTicksStore.set("77005566", "Production|Batteries %s%d%j charged", true),
-      );
-    } finally {
-      console.error = realError;
-    }
+    const said = recordConsole(t);
+    await assert.rejects(() =>
+      checklistTicksStore.set("77005566", "Production|Batteries %s%d%j charged", true),
+    );
 
+    // The arguments as the console was given them, at error level.
+    const calls = said.lines.filter((l) => l.level === "error").map((l) => l.args);
     const line = calls.find((args) => String(args[0]).includes("[checklist]"));
     assert.ok(line, "the failed save reported nothing at all");
 

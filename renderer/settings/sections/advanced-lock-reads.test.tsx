@@ -19,35 +19,28 @@
 // `endedAt == null` — and
 // reads the lock again only when a LIVE (non-replayed) frame changes that
 // fact from what was last known.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import type { UpdateStatus } from "@main/types/state";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup } = await import("@testing-library/react");
-const React = await import("react");
+const { render, cleanup } = await appProviders();
 const { UpdatesPanel } = await import("./advanced-section.js");
-const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index.js");
 const { __resetReplayCacheForTests: resetReplayCache } = await import("../../lib/api.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 // The stream replays each channel's last frame to a late subscriber, so a push
 // in one case would be one more lock read in the next.
-afterEach(async () => {
-  cleanup();
-  await settle();
-  resetReplayCache();
-});
+afterEach(() => resetReplayCache());
 
 const STATUS = {
   isGitRepo: true,
@@ -81,20 +74,17 @@ const lockReads = () => net.sent("GET /api/update/lock").length;
 
 async function mount(): Promise<void> {
   render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(UpdatesPanel, {
-        updateStatus: STATUS,
-        autoUpdate: { mode: "manual", dayOfWeek: null, hour: 3 },
-        handlers: {
+    <UpdatesPanel
+      updateStatus={STATUS}
+      autoUpdate={{ mode: "manual", dayOfWeek: null, hour: 3 }}
+      handlers={
+        {
           handleCheckUpdates: async () => {},
           handleApplyUpdate: async () => {},
           handleSetAutoUpdate: async () => {},
-        } as unknown as Parameters<typeof UpdatesPanel>[0]["handlers"],
-      }),
-      React.createElement(ConfirmHost, null),
-    ),
+        } as unknown as Parameters<typeof UpdatesPanel>[0]["handlers"]
+      }
+    />,
   );
   await settle();
   await settle();

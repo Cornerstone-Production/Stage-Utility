@@ -35,38 +35,34 @@
 // thing that was actually broken: whether the text reaches the DOM at all.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installDom();
 
-const { render, cleanup } = await import("@testing-library/react");
-const { TooltipProvider } = await import("./ui/index.js");
+const { cleanup, render } = await appProviders();
 const { ConnectionBadge } = await import("./connection-badge.js");
 
-after(() => teardown());
-afterEach(() => cleanup());
+after(teardown);
 
-/** Mount one badge and hand back everything it put on screen. */
-function badgeText(props: {
+/** Mount one badge and hand back the element that holds it: what the badge shows is read inside it, since a toast is in the body beside it. */
+function badge(props: {
   connection: string;
   message?: string | null;
   cause?: string | null;
   inbound?: boolean;
-}): string {
-  const { container } = render(
-    <TooltipProvider>
-      <ConnectionBadge
-        connection={props.connection as never}
-        message={props.message ?? null}
-        cause={props.cause}
-        inbound={props.inbound}
-      />
-    </TooltipProvider>,
-  );
-  return container.textContent ?? "";
+}): HTMLElement {
+  return render(
+    <ConnectionBadge connection={props.connection as never} message={props.message ?? null} cause={props.cause} inbound={props.inbound} />,
+  ).container;
 }
+
+/** Everything the badge put on screen, as text. */
+const badgeText = (props: Parameters<typeof badge>[0]): string => badge(props).textContent ?? "";
+/** The accessible name the badge carries. */
+const labelOf = (props: Parameters<typeof badge>[0]): string | null | undefined => badge(props).querySelector("[aria-label]")?.getAttribute("aria-label");
 
 describe("a non-error message reaches the grid", () => {
   test("RossTalk's simulate suffix shows on a CONNECTED row", () => {
@@ -106,10 +102,12 @@ describe("a non-error message reaches the grid", () => {
   });
 });
 
-/** What the badge reads as: its text spans in order, with the gap CSS puts between them. */
-const readAs = (props: Parameters<typeof badgeText>[0]): string => {
-  badgeText(props);
-  return [...document.querySelectorAll("[aria-label] > span")].map((e) => e.textContent).filter(Boolean).join(" ");
+/** What the badge reads as: its text spans in order, with the gap CSS puts between them. Looked for on the whole page, where a word said twice would be. */
+const readAs = (props: Parameters<typeof badge>[0]): string => {
+  badge(props);
+  const spans = [...document.querySelectorAll("[aria-label] > span")].map((e) => e.textContent);
+  cleanup();
+  return spans.filter(Boolean).join(" ");
 };
 
 describe("a message that opens with the state word does not say it twice", () => {
@@ -118,23 +116,16 @@ describe("a message that opens with the state word does not say it twice", () =>
   // header read "Connected Connected to OBS 30.0".
   test("a bare 'Connected' adds nothing", () => {
     assert.equal(readAs({ connection: "connected", message: "Connected" }), "Connected");
-    cleanup();
     assert.equal(readAs({ connection: "connected", message: "connected." }), "Connected");
   });
 
   test("a message that continues the word keeps only the continuation", () => {
     assert.equal(readAs({ connection: "connected", message: "Connected to OBS 30.0 (obs-websocket 5.5)" }), "Connected to OBS 30.0 (obs-websocket 5.5)");
-    cleanup();
     assert.equal(readAs({ connection: "connected", message: "Connected — found 3 service type(s)" }), "Connected — found 3 service type(s)");
   });
 
   test("the label and the tooltip keep the server's words whole", () => {
-    render(
-      <TooltipProvider>
-        <ConnectionBadge connection={"connected" as never} message="Connected to OBS 30.0" />
-      </TooltipProvider>,
-    );
-    assert.equal(document.querySelector("[aria-label]")?.getAttribute("aria-label"), "Connected to OBS 30.0");
+    assert.equal(labelOf({ connection: "connected", message: "Connected to OBS 30.0" }), "Connected to OBS 30.0");
   });
 
   test("a word that merely starts the message is not stripped from another state", () => {
@@ -152,9 +143,9 @@ describe("what the badge did before, unchanged", () => {
   test("an error with a cause shows the cause, and the whole sentence is its accessible name", () => {
     // The tooltip itself needs a hover; the accessible name is the same string.
     const sentence = "No API password is set · add it under Wireless Gear";
-    const text = badgeText({ connection: "error", message: sentence, cause: "No API password" });
-    assert.equal(text, "No API password", "the badge must show only the cause");
-    assert.equal(document.querySelector("[aria-label]")?.getAttribute("aria-label"), sentence, "a screen reader would not hear where to fix it");
+    const page = badge({ connection: "error", message: sentence, cause: "No API password" });
+    assert.equal(page.textContent, "No API password", "the badge must show only the cause");
+    assert.equal(page.querySelector("[aria-label]")?.getAttribute("aria-label"), sentence, "a screen reader would not hear where to fix it");
   });
 
   test("a cause is only for an error", () => {
@@ -181,12 +172,6 @@ describe("what the badge did before, unchanged", () => {
 
 describe("what a screen reader is given", () => {
   test("the word and the message are one label, not two fragments", () => {
-    render(
-      <TooltipProvider>
-        <ConnectionBadge connection={"connected" as never} message="2 of 2 target(s) — simulate mode" />
-      </TooltipProvider>,
-    );
-    const el = document.querySelector("[aria-label]");
-    assert.equal(el?.getAttribute("aria-label"), "Connected — 2 of 2 target(s) — simulate mode");
+    assert.equal(labelOf({ connection: "connected", message: "2 of 2 target(s) — simulate mode" }), "Connected — 2 of 2 target(s) — simulate mode");
   });
 });

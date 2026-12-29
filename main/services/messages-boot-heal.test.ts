@@ -14,7 +14,7 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { Output } from "../types/views.js";
 
@@ -33,18 +33,20 @@ type Ctl = { state: { outputs: Output[]; [k: string]: unknown }; broadcast: () =
 const ctl = stageController as unknown as Ctl;
 ctl.broadcast = () => {};
 
-let lines: string[] = [];
+let heard: ReturnType<typeof recordConsole>;
 const services: InstanceType<typeof MessagesService>[] = [];
 
 beforeEach((t) => {
-  lines = captureConsole(t, "log", "warn", "error");
+  heard = recordConsole(t);
 });
 afterEach(() => {
   for (const s of services.splice(0)) s.stop();
   for (const f of fs.readdirSync(DATA).filter((n) => n.startsWith("messaging.json"))) fs.rmSync(path.join(DATA, f), { force: true });
 });
 
-const logged = (prefix: string) => lines.filter((l) => l.startsWith(prefix));
+/** What was said at log, warn and error since the test began (or since `heard.lines` was emptied). */
+const lines = () => heard.text("log", "warn", "error");
+const logged = (prefix: string) => lines().filter((l) => l.startsWith(prefix));
 const held = () => ctl.state.outputs.map((o) => [o.id, o.groups]);
 
 /** Screens that hold `groups`, then messaging.json as `content` (null: no file), read fresh, then start(). */
@@ -81,7 +83,7 @@ describe("start() when messaging.json did not read cleanly leaves every screen's
     test(what, async () => {
       await bootWith(content, [[GREEN], [GREEN, STAGE], []]);
       assert.deepEqual(held(), [["screen-0", [GREEN]], ["screen-1", [GREEN, STAGE]], ["screen-2", undefined]], "a screen lost its groups");
-      assert.equal(logged(skip).length, 1, `expected one skip line, got ${JSON.stringify(lines)}`);
+      assert.equal(logged(skip).length, 1, `expected one skip line, got ${JSON.stringify(lines())}`);
       assert.ok(logged(skip)[0].includes(said), `expected ${said} in ${logged(skip)[0]}`);
       assert.deepEqual(logged("[messages] group"), [], "something was taken off a screen");
     });
@@ -96,7 +98,7 @@ describe("start() when messaging.json did not read cleanly leaves every screen's
 
   test("a clean read earlier in the process does not carry over to the file read next", async () => {
     await bootWith(config([{ id: GREEN, name: "Green room" }]), [[GREEN]]);
-    lines.length = 0;
+    heard.lines.length = 0;
     await bootWith('{"version":3,"groups":[{"id":"g-0a0a0a0a","na', [[GREEN]]);
     assert.deepEqual(held(), [["screen-0", [GREEN]]]);
     assert.equal(logged(skip).length, 1);

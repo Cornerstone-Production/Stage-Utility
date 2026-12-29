@@ -16,7 +16,7 @@ import { describe, it, type TestContext } from "node:test";
 
 import { ProdComService } from "./prodcom-service.js";
 import { eventually } from "./fixtures/prodcom-stub.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 class TestProdCom extends ProdComService {
   protected override get requestTimeoutMs(): number {
@@ -60,7 +60,7 @@ const KEYS: [label: string, key: string, wire: string | null][] = [
 describe("ProdCom Test connection sends the key the live connection sends", () => {
   for (const [label, key, wire] of KEYS) {
     it(`${label}`, { timeout: 8000 }, async (t) => {
-      captureConsole(t, "log", "warn", "debug");
+      recordConsole(t);
       const { port, seen } = await silentPeer(t);
 
       const tested = await new TestProdCom().test("127.0.0.1", port, key);
@@ -81,7 +81,7 @@ describe("ProdCom Test connection sends the key the live connection sends", () =
   }
 
   it("a bad key never reaches the Test message", { timeout: 8000 }, async (t) => {
-    captureConsole(t, "log", "warn", "debug");
+    recordConsole(t);
     const { port } = await silentPeer(t);
     const r = await new TestProdCom().test("127.0.0.1", port, "abc123\nsecret-tail");
     assert.doesNotMatch(r.message ?? "", /abc123|secret-tail/);

@@ -8,14 +8,13 @@
 // department's columns showed every department's notes with nothing on screen
 // to say so. A failure now says so while there is nothing to keep, and only
 // then — once a list has loaded, a failed retry changes nothing on screen.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, readLedger, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, readLedger, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { alerts } from "../test-fixtures/alerts.js";
 import { fakeNetwork, ok } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
@@ -23,16 +22,13 @@ import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, act } = await appProviders();
 const { ServiceCue } = await import("./servicecue-view.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { __resetForTests: resetStageState } = await import("./use-stage-state.js");
 const { __resetReplayCacheForTests: resetReplayCache } = await import("../lib/api.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 afterEach(() => {
-  cleanup();
   resetStageState();
   resetReplayCache();
 });
@@ -99,11 +95,13 @@ function stubFetch(t: TestContext, failing: Read[], state: Omit<typeof CONNECTED
   };
 }
 
-async function mount(serviceCueLayoutId: string | null = "svl-audio"): Promise<void> {
-  render(React.createElement(TooltipProvider, null, React.createElement(ServiceCue, { serviceCueLayoutId })));
+/** The screen's own element: a line it says is in it, and a toast is not. */
+async function mount(serviceCueLayoutId: string | null = "svl-audio"): Promise<HTMLElement> {
+  const { container } = render(<ServiceCue serviceCueLayoutId={serviceCueLayoutId} />);
   await settle();
   await settle();
   await settle();
+  return container;
 }
 
 const lines = (logs: { tag: string; message: string }[], re: RegExp) =>
@@ -162,8 +160,8 @@ test("a rundown that cannot be read reaches the log", async (t) => {
 
 test("Planning Center not connected: the display says so quietly and asks for no plan", async (t) => {
   const f = stubFetch(t, [], { ...CONNECTED, pcoConfigured: false });
-  await mount();
-  await eventually(() => assert.equal(document.body.textContent?.includes("Planning Center isn't connected, so this display can't find its plan."), true));
+  const screenEl = await mount();
+  await eventually(() => assert.equal(screenEl.textContent?.includes("Planning Center isn't connected, so this display can't find its plan."), true));
   assert.equal(alerts(), "", "not connected is a state, not a failure");
   assert.equal(f.asked.some((u) => u.includes("/api/servicecue/rundown")), false, "without credentials the plan can only come back empty");
   assert.deepEqual(f.logs, []);
@@ -171,8 +169,8 @@ test("Planning Center not connected: the display says so quietly and asks for no
 
 test("no service type selected: the display says so quietly, not that Planning Center is missing", async (t) => {
   stubFetch(t, [], { ...CONNECTED, serviceTypeId: null, planId: null });
-  await mount();
-  await eventually(() => assert.equal(document.body.textContent?.includes("No service type is selected, so this display has no plan to follow."), true));
+  const screenEl = await mount();
+  await eventually(() => assert.equal(screenEl.textContent?.includes("No service type is selected, so this display has no plan to follow."), true));
   assert.equal(document.body.textContent?.includes("not configured"), false, "Planning Center is connected");
   assert.equal(alerts(), "");
 });

@@ -13,6 +13,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import type { PlanDTO } from "../types/stage.js";
@@ -23,7 +24,6 @@ const { stageController } = await import("./stage-controller.js");
 const { pcoHttp } = await import("./pco-http.js");
 const { pcoLive } = await import("./pco-live.js");
 const { pcoServicesApi } = await import("./pco-services-api.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Mutable = {
   state: Record<string, unknown>;
@@ -95,7 +95,7 @@ describe("getServiceCueRundown's isDefaultPlan", () => {
     // when the app's plan is not in the upcoming one. That read is not what the
     // request asked for: a plan named in the request that IS in the upcoming list
     // answered before the label followed the default, and must not start to 502.
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const kept = ctl.state;
     const keptRecent = svc.listRecentPlans;
     ctl.state = { ...kept, planId: "gone" };
@@ -108,6 +108,7 @@ describe("getServiceCueRundown's isDefaultPlan", () => {
       assert.equal(first.isDefaultPlan, false, "compared against the app's own plan when the default could not be resolved");
       const again = await stageController.getServiceCueRundown(ACTIVE, "p3");
       assert.equal(again.planId, "p3");
+      const lines = said.text("warn");
       assert.equal(
         lines.filter((l) => l.includes("[plans] could not resolve the followed plan")).length,
         1,

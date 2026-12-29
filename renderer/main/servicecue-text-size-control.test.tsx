@@ -5,42 +5,42 @@
 //
 // NOT asserted here, because jsdom loads no stylesheet and does no layout: that
 // the rundown actually grows, and that the header does not. Those were driven in
-// a browser (see the PR). NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
+// a browser (see the PR).
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
+import { useState } from "react";
 
-import { installRenderDom, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, cleanup, within, fireEvent, act } = await appProviders();
 const { TextSizeControl } = await import("./servicecue-text-size-control.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(cleanup);
+after(teardown);
+
+/** The page's own element: a line the control says is in it, and a toast is not. */
+let page: HTMLElement;
 
 /** The control with its size held in state, as the page holds it. `committed`
  *  records every size the control asked for, in order. */
 function mount(initial = 100) {
   const committed: number[] = [];
   function Host() {
-    const [size, setSize] = React.useState(initial);
-    return React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(TextSizeControl, {
-        size,
-        onChange: (n: number) => {
+    const [size, setSize] = useState(initial);
+    return (
+      <TextSizeControl
+        size={size}
+        onChange={(n: number) => {
           committed.push(n);
           setSize(n);
-        },
-      }),
+        }}
+      />
     );
   }
-  render(React.createElement(Host));
+  page = render(<Host />).container;
   return committed;
 }
 
@@ -74,7 +74,7 @@ test("A+ and A- step by five, and an off-grid size lands on the next multiple of
 
 test("it says the size is this browser's only, because a screen's own is kept on the server", () => {
   mount(100);
-  assert.equal(!!screen.queryByText("This browser only"), true);
+  assert.equal(!!within(page).queryByText("This browser only"), true);
 });
 
 test("the steppers stop being pressable at 50 and 300", () => {

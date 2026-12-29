@@ -132,7 +132,7 @@ describe("pinToOrigin", () => {
     const out = pinToOrigin("https://vendor.example", "https://user:pw@vendor.example/x", "t");
     assert.equal(out, "https://vendor.example/x");
     assert.equal(errors().length, 1);
-    assert.doesNotMatch(errors()[0], /pw/);
+    assert.ok(!said.everything().includes("user:pw"), "the credentials reached the log");
   });
 
   it("refuses a URL it cannot parse rather than sending something", () => {
@@ -201,7 +201,7 @@ describe("SafeSpace", () => {
     await safeSpaceFetch(`https://evil.example/api/raw-data/live-occupancy/${SPACE}` as unknown as SafeSpaceUrl, {});
     assert.equal(net.requests[0].url, `https://app.safespace.io/api/raw-data/live-occupancy/${SPACE}`);
     assert.match(errors()[0], /^\[safespace\] BUG/);
-    assert.doesNotMatch(errors()[0], new RegExp(SPACE));
+    assert.ok(!said.everything().includes(SPACE), "the id reached the log");
   });
 });
 

@@ -13,6 +13,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, mock, test } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // companion-api's getTarget seam reaches the integration manager, which resolves
@@ -912,33 +913,23 @@ describe("each Companion request is sent with its own timeout", () => {
 });
 
 describe("each Companion request answers an unset host in the same words", () => {
-  test("press, with no log line", async () => {
+  test("press, with no log line", async (t) => {
     target(null);
-    const warn = mock.method(console, "warn", () => {});
-    try {
-      assert.deepEqual(await companionApi.press({ page: 1, row: 0, col: 0 }), {
-        ok: false,
-        status: null,
-        detail: SENTENCE,
-      });
-      assert.equal(warn.mock.callCount(), 0);
-    } finally {
-      mock.restoreAll();
-    }
+    const said = recordConsole(t);
+    assert.deepEqual(await companionApi.press({ page: 1, row: 0, col: 0 }), {
+      ok: false,
+      status: null,
+      detail: SENTENCE,
+    });
+    // Nothing at any level: this check is that nothing was said.
+    assert.deepEqual(said.text(), []);
   });
 
-  test("the export, with its own log line", async () => {
+  test("the export, with its own log line", async (t) => {
     target(null);
-    const warn = mock.method(console, "warn", () => {});
-    try {
-      assert.deepEqual(await companionApi.fetchExport({ force: true }), { ok: false, reason: SENTENCE });
-      assert.deepEqual(
-        warn.mock.calls.map((c) => c.arguments[0]),
-        [`[companion] export unavailable: ${SENTENCE}`],
-      );
-    } finally {
-      mock.restoreAll();
-    }
+    const said = recordConsole(t);
+    assert.deepEqual(await companionApi.fetchExport({ force: true }), { ok: false, reason: SENTENCE });
+    assert.deepEqual(said.text("warn"), [`[companion] export unavailable: ${SENTENCE}`]);
   });
 
   test("a module variable", async () => {
@@ -963,18 +954,15 @@ describe("each Companion request says a failed fetch in the same words", () => {
     };
   };
 
-  test("press names the coordinate and the address, and logs it", async () => {
+  test("press names the coordinate and the address, and logs it", async (t) => {
     target({ host: "10.0.0.5", port: 8000 });
     refused();
-    const warn = mock.method(console, "warn", () => {});
-    try {
-      const r = await companionApi.press({ page: 17, row: 2, col: 6 });
-      assert.deepEqual(r, { ok: false, status: null, detail: "could not reach 17/2/6 at http://10.0.0.5:8000" });
-      assert.equal(warn.mock.callCount(), 1);
-      assert.match(String(warn.mock.calls[0]!.arguments[0]), /^\[companion\] press p17 r2 c6 failed: /);
-    } finally {
-      mock.restoreAll();
-    }
+    const said = recordConsole(t);
+    const r = await companionApi.press({ page: 17, row: 2, col: 6 });
+    assert.deepEqual(r, { ok: false, status: null, detail: "could not reach 17/2/6 at http://10.0.0.5:8000" });
+    const warned = said.text("warn");
+    assert.equal(warned.length, 1);
+    assert.match(warned[0]!, /^\[companion\] press p17 r2 c6 failed: /);
   });
 
   test("press falls back to the coordinate alone when the host could not be resolved", async () => {

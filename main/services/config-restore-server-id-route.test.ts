@@ -13,10 +13,12 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-restore-id-route-", { home: true });
+recordConsole();
 
 const { RemoteServer } = await import("./remote-server.js");
 const { configSnapshot } = await import("./config-snapshot.js");
@@ -29,12 +31,10 @@ pcoHttp.configure(null, null);
 let server: SocketServer;
 const realApply = configSnapshot.apply;
 const realRecall = configSnapshot.recall;
-const realWarn = console.warn;
 /** The options each call reached apply() or recall() with, in order. */
 let seen: unknown[] = [];
 
 before(async () => {
-  console.warn = () => {};
   const record = async (_what: unknown, opts?: unknown) => {
     seen.push(opts);
     throw new Error("stubbed: nothing is restored");
@@ -52,7 +52,6 @@ after(async () => {
   (configSnapshot as unknown as Record<string, unknown>).apply = realApply;
   (configSnapshot as unknown as Record<string, unknown>).recall = realRecall;
   await server.close();
-  console.warn = realWarn;
 });
 
 const BUNDLE = { kind: "stage-utility-config", version: 1, files: {} };

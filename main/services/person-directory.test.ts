@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 
 import { PersonDirectory, RETRY_MS } from "./person-directory.js";
 import type { PersonCardDTO } from "../types/stage.js";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
@@ -40,8 +40,6 @@ function rig(opts: { creds?: boolean } = {}) {
   };
 }
 
-const quiet = (fn: () => Promise<void>) => captureConsoleDuringAsync(["warn"], fn);
-
 describe("the person directory", () => {
   it("reads an unknown ID once, however often it is asked", async () => {
     const r = rig();
@@ -60,13 +58,13 @@ describe("the person directory", () => {
     assert.equal(r.calls.length, 1, "a known person was read again");
   });
 
-  it("does not retry a failure inside the back-off, and does after it", async () => {
+  it("does not retry a failure inside the back-off, and does after it", async (t) => {
     const r = rig();
-    const lines = await quiet(async () => {
-      r.dir.want(["1"]);
-      r.calls[0]?.reject(new Error("PCO API error 500"));
-      await tick();
-    });
+    const said = recordConsole(t);
+    r.dir.want(["1"]);
+    r.calls[0]?.reject(new Error("PCO API error 500"));
+    await tick();
+    const lines = said.text("warn");
     assert.equal(lines.length, 1);
     assert.match(lines[0] ?? "", /\[pco\] could not read Planning Center person 1/);
     r.advance(RETRY_MS - 1);
@@ -77,15 +75,15 @@ describe("the person directory", () => {
     assert.equal(r.calls.length, 2, "never retried after the back-off");
   });
 
-  it("remembers a person PCO does not have and does not ask again", async () => {
+  it("remembers a person PCO does not have and does not ask again", async (t) => {
     const r = rig();
-    const lines = await quiet(async () => {
-      r.dir.want(["999"]);
-      r.calls[0]?.resolve(null);
-      await tick();
-      r.advance(RETRY_MS * 10);
-      r.dir.want(["999"]);
-    });
+    const said = recordConsole(t);
+    r.dir.want(["999"]);
+    r.calls[0]?.resolve(null);
+    await tick();
+    r.advance(RETRY_MS * 10);
+    r.dir.want(["999"]);
+    const lines = said.text("warn");
     assert.equal(r.calls.length, 1, "a missing person was asked for again");
     assert.equal(lines.length, 1);
     assert.match(lines[0] ?? "", /no Planning Center person 999/);

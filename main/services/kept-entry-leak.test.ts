@@ -289,7 +289,8 @@ describe("an entry no reader can use, in the covered stores", () => {
     }
     assert.deepEqual(markersIn(replies.join("\n")), [], `an entry's content reached a restore's reply:\n${replies.filter((r) => markersIn(r).length > 0).join("\n")}`);
     assert.deepEqual(markersIn(thrown.join("\n")), [], `an entry's content reached a thrown message:\n${thrown.filter((m) => markersIn(m).length > 0).join("\n")}`);
-    assert.deepEqual(markersIn(said.text().join("\n")), [], `an entry's content reached a log line:\n${said.text().filter((l) => markersIn(l).length > 0).join("\n")}`);
+    const all = said.everything();
+    assert.deepEqual(markersIn(all), [], `an entry's content reached a log line:\n${all.split("\n").filter((l) => markersIn(l).length > 0).join("\n")}`);
     assert.deepEqual(notWritten, [], "a covered store's save never wrote its file, so what it keeps is not shown");
     assert.deepEqual(notKept.sort(), DOES_NOT_KEEP, "what the covered stores' real saves keep changed");
     assert.deepEqual(refused.sort(), EXPECTED_REFUSED, "which restores are refused, or why, changed");

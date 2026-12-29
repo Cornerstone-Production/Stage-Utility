@@ -26,6 +26,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { Rule } from "../types/automation.js";
 
@@ -41,7 +42,6 @@ const { automationEngine } = await import("./automation-engine.js");
 const { automationStore } = await import("./automation-store.js");
 const { secretsStore } = await import("./secrets.js");
 const { wirelessSecretSlot } = await import("./wireless-credentials.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Held = { payload: unknown; resolve: () => void; reject: (e: Error) => void };
 
@@ -458,20 +458,20 @@ for (const w of withdrawals) {
     });
 
     it(`stays out when its save fails, and says so on ${w.tag}`, async (t) => {
-      const warned = captureConsole(t, "warn");
+      const said = recordConsole(t);
       const pending = holdSaves(t, w.owner, w.method);
       const call = w.withdraw();
       (await heldSave(pending, 0)).reject(FULL());
       await assert.rejects(call, /no space left/);
       assert.ok(w.out(), "a failed save put it back in service");
       assert.ok(
-        warned.some((l) => l.includes(w.tag) && /until a restart/.test(l)),
-        `the failed save was not logged: ${warned.join("|")}`,
+        said.text("warn").some((l) => l.includes(w.tag) && /until a restart/.test(l)),
+        `the failed save was not logged: ${said.text("warn").join("|")}`,
       );
     });
 
     it("the next save that lands carries it to disk", async (t) => {
-      captureConsole(t, "warn");
+      recordConsole(t);
       const pending = holdSaves(t, w.owner, w.method);
       await assert.rejects(Promise.all([w.withdraw(), heldSave(pending, 0).then((h) => h.reject(FULL()))]));
       const next = w.other();
@@ -498,7 +498,7 @@ for (const w of withdrawals) {
 
     if (w.restore) {
       it("switching it back on waits for its save, and a newer one that lands wins", async (t) => {
-        captureConsole(t, "warn");
+        recordConsole(t);
         const pending = holdSaves(t, w.owner, w.method);
         await assert.rejects(Promise.all([w.withdraw(), heldSave(pending, 0).then((h) => h.reject(FULL()))]));
         const on = w.restore!();
@@ -512,7 +512,7 @@ for (const w of withdrawals) {
       // that only withdrew a row reading on would queue as a plain edit: the on
       // lands and puts it in service, and the off, failing, leaves it there.
       it("a switch-off made while a switch-on is saving keeps it out, even when the off fails", async (t) => {
-        captureConsole(t, "warn");
+        recordConsole(t);
         const pending = holdSaves(t, w.owner, w.method);
         const first = w.withdraw();
         (await heldSave(pending, 0)).resolve();
@@ -571,7 +571,7 @@ describe("beside an edit whose save is out", () => {
 
   it("wireless: a failed save whose credentials cannot be put back says so, and fails with both reasons", async (t) => {
     internals<unknown>(wirelessManager).connections = [wirelessConn("a")];
-    const errors = captureConsole(t, "error");
+    const said = recordConsole(t);
     let calls = 0;
     t.mock.method(secretsStore, "setManySecrets", async () => {
       if (++calls > 1) throw new Error("EACCES: permission denied, open secrets.bin");
@@ -586,8 +586,8 @@ describe("beside an edit whose save is out", () => {
     });
     assert.equal(calls, 2, "the credentials were not put back");
     assert.ok(
-      errors.some((l) => l.startsWith("[wireless]") && /could not be put back/.test(l)),
-      `the second failure was not logged: ${errors.join("|")}`,
+      said.text("error").some((l) => l.startsWith("[wireless]") && /could not be put back/.test(l)),
+      `the second failure was not logged: ${said.text("error").join("|")}`,
     );
     assert.equal(wirelessManager.listConnections()[0]?.name, "A");
   });
@@ -673,8 +673,7 @@ describe("against the real stores", () => {
       },
     ];
     it("a file that stays unwritable is said once, not once per write that lands elsewhere", async (t) => {
-      const warned = captureConsole(t, "warn");
-      captureConsole(t, "log");
+      const said = recordConsole(t);
       const id = (await oscManager.addTarget({ name: `Kept ${Math.random()}` })).at(-1)!.id;
       const heal = await failWrites(t, "osc-targets.json");
       await assert.rejects(oscManager.removeTarget({ id }));
@@ -685,7 +684,7 @@ describe("against the real stores", () => {
         await rosstalkSettings.update((c) => ({ ...c, simulate: true }));
         await drained();
       }
-      assert.equal(warned.filter((l) => /still not saved/.test(l)).length, 1, `said more than once: ${warned.join("|")}`);
+      assert.equal(said.text("warn").filter((l) => /still not saved/.test(l)).length, 1, `said more than once: ${said.text("warn").join("|")}`);
       await heal();
       await rosstalkSettings.update((c) => ({ ...c, simulate: true }));
       await drained();
@@ -694,8 +693,7 @@ describe("against the real stores", () => {
 
     for (const c of cases) {
       it(c.name, async (t) => {
-        captureConsole(t, "warn");
-        const logged = captureConsole(t, "log");
+        const said = recordConsole(t);
         const id = await c.add();
         const heal = await failWrites(t, c.file);
         await assert.rejects(c.remove(id), /EISDIR|EPERM|ENOTEMPTY|EEXIST/);
@@ -706,12 +704,12 @@ describe("against the real stores", () => {
         const deadline = Date.now() + 2000;
         // The file is in place at the rename; the save resolves, and logs, once the
         // directory is flushed after it. So wait for both.
-        const savedNow = () => logged.some((l) => l.startsWith(`[${c.name}]`) && /saved now/.test(l));
+        const savedNow = () => said.text("log").some((l) => l.startsWith(`[${c.name}]`) && /saved now/.test(l));
         while (((await onDisk(c.file)).includes(id) || !savedNow()) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
         assert.ok(!(await onDisk(c.file)).includes(id), "the removal was still owed to the file, so a restart would bring it back");
         assert.ok(
-          logged.some((l) => l.startsWith(`[${c.name}]`) && /saved now/.test(l)),
-          `the late save was not logged: ${logged.join("|")}`,
+          said.text("log").some((l) => l.startsWith(`[${c.name}]`) && /saved now/.test(l)),
+          `the late save was not logged: ${said.text("log").join("|")}`,
         );
       });
     }

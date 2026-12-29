@@ -3,32 +3,25 @@
 // Where an update restarts the server itself (Homebrew: brew stops the service and
 // swaps the keg), "Install, restart when I say" cannot be kept, so the card does not
 // offer it and says what happens instead. Every other install keeps the three modes.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import type { UpdateStatus } from "@main/types/state";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup } = await import("@testing-library/react");
-const React = await import("react");
+const { render } = await appProviders();
 const { UpdatesPanel } = await import("./advanced-section.js");
-const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index.js");
 const { __resetReplayCacheForTests: resetReplayCache } = await import("../../lib/api.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await settle();
-  resetReplayCache();
-});
+after(teardown);
+afterEach(() => resetReplayCache());
 
 const STATUS = {
   isGitRepo: true,
@@ -63,16 +56,11 @@ const SENTENCE = "An update restarts the server when it installs.";
 /** The card as the operator reads it: its text, and the title of every mode button. */
 async function card(status: UpdateStatus, mode: "manual" | "auto-install" | "auto-full"): Promise<{ text: string; hints: string[] }> {
   const { container } = render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(UpdatesPanel, {
-        updateStatus: status,
-        autoUpdate: { mode, dayOfWeek: null, hour: 3 },
-        handlers: { handleCheckUpdates: async () => {}, handleApplyUpdate: async () => {}, handleSetAutoUpdate: async () => {} } as unknown as Parameters<typeof UpdatesPanel>[0]["handlers"],
-      }),
-      React.createElement(ConfirmHost, null),
-    ),
+    <UpdatesPanel
+      updateStatus={status}
+      autoUpdate={{ mode, dayOfWeek: null, hour: 3 }}
+      handlers={{ handleCheckUpdates: async () => {}, handleApplyUpdate: async () => {}, handleSetAutoUpdate: async () => {} } as unknown as Parameters<typeof UpdatesPanel>[0]["handlers"]}
+    />,
   );
   await settle();
   await settle();

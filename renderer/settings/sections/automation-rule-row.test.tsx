@@ -16,11 +16,6 @@
 //    rule in the list is noise, and readFingerprint would happily read a
 //    `status` param off an action that has none.
 //
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND. node:assert builds its
-// failure message by inspecting `actual`, and inspecting a live jsdom element
-// does not terminate in any useful time — a sibling file ran for 81.5 s on one
-// such assertion and was killed with no line number.
-//
 // NOT unit-tested here, and driven in a browser instead: that the pill sits
 // inside the row's own button (so pressing the warning opens the editor that
 // fixes it), that amber reads as amber and red as red, and that a long detail
@@ -28,9 +23,10 @@
 // reports every offsetHeight as 0, so none of those is observable in it.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import type { Rule } from "@main/types/automation";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
@@ -79,27 +75,14 @@ fakeNetwork({
   "GET /api/state": {},
 });
 
-const { render, cleanup } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { render } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
-/** Several macrotasks: the queries, their re-renders and the portals are turns. */
-
-let client: InstanceType<typeof QueryClient> | null = null;
-
-async function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, {})),
-    ),
-  );
+/** Drawn, and returned as the page's own element: what it shows is looked for inside it. */
+async function mount(): Promise<HTMLElement> {
+  const { container } = render(<AutomationSection />);
   await settle();
-  return view;
+  return container;
 }
 
 /** A cue whose Companion button the last reconcile could not find. */
@@ -125,36 +108,25 @@ const missing = (over: Partial<Rule> = {}): Rule => ruleOf({
   ...over,
 });
 
-/** The pill's own status, from its attribute rather than from the node. */
-const pill = (): string =>
-  document.querySelector("[data-cue-button-status]")?.getAttribute("data-cue-button-status") ??
-  "none";
+/** The pill's own status, from its attribute rather than from the node. `where` is the page for "it shows", the whole document for "there is none". */
+const pill = (where: ParentNode): string =>
+  where.querySelector("[data-cue-button-status]")?.getAttribute("data-cue-button-status") ?? "none";
 
 /** Everything the pill's wrapper says, as one string. */
-const pillText = (): string =>
-  document.querySelector("[data-cue-button-status]")?.textContent?.trim() ?? "";
+const pillText = (page: HTMLElement): string => page.querySelector("[data-cue-button-status]")?.textContent?.trim() ?? "";
 
 beforeEach(() => {
   RULES = [missing()];
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("the rules list row", () => {
   test("shows the button-missing pill for a cue whose button is gone", async () => {
-    await mount();
-    assert.equal(pill(), "button missing");
-    assert.match(pillText(), /button missing/);
+    const page = await mount();
+    assert.equal(pill(page), "button missing");
+    assert.match(pillText(page), /button missing/);
     // And it names the button, because "missing" alone is not actionable.
-    assert.match(pillText(), /Projectors ON is no longer on Companion page 1/);
+    assert.match(pillText(page), /Projectors ON is no longer on Companion page 1/);
   });
 
   test("shows the moved pill, with where it went", async () => {
@@ -176,18 +148,18 @@ describe("the rules list row", () => {
         },
       }),
     ];
-    await mount();
-    assert.equal(pill(), "moved");
-    assert.match(pillText(), /r0c1 → r4c6/);
+    const page = await mount();
+    assert.equal(pill(page), "moved");
+    assert.match(pillText(page), /r0c1 → r4c6/);
   });
 
   test("shows NOTHING for a rule whose action is not a Companion press", async () => {
-    RULES = [missing({ action: { id: "log.message", params: { message: "x", status: "missing" } } })];
+    // The params are a whole fingerprint of a missing button, only under another action id.
+    RULES = [missing({ action: { id: "log.message", params: { ...missing().action.params, message: "x" } } })];
     await mount();
-    // `status: "missing"` is deliberately left in the params: readFingerprint
-    // would read it happily, so the guard is on the action id, not on the shape
-    // of what it holds.
-    assert.equal(pill(), "none", "a non-Companion rule got a Companion pill");
+    // readFingerprint would read these happily, so the guard is on the action id,
+    // not on the shape of what the params hold.
+    assert.equal(pill(document), "none", "a non-Companion rule got a Companion pill");
   });
 
   test("shows nothing for a press rule that has never been reconciled", async () => {
@@ -197,6 +169,6 @@ describe("the rules list row", () => {
       }),
     ];
     await mount();
-    assert.equal(pill(), "none", "an upgraded install got a pill on every cue");
+    assert.equal(pill(document), "none", "an upgraded install got a pill on every cue");
   });
 });

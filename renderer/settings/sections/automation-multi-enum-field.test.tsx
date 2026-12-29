@@ -10,20 +10,17 @@
 // REAL `messages.send` params: a To picker that lists Everyone then the groups,
 // and an Alert that shows "no" while stored blank.
 //
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND. node:assert builds its
-// failure message by inspecting `actual`, and inspecting a live jsdom element
-// does not terminate in any useful time.
-//
 // NOT unit-tested here, and driven in a browser instead: how the popover sits
 // under its trigger and scrolls at a long list. jsdom loads no stylesheet and
 // reports every offsetHeight as 0.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
@@ -121,27 +118,24 @@ const net = fakeNetwork({
   "PATCH /api/automation/rules/rule-1": { id: "rule-1", issues: [] },
 });
 
-const { render, cleanup, act, fireEvent, screen, within } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { render, act, fireEvent, within } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
 async function open(): Promise<void> {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab: "rules" })),
-    ),
-  );
+  const { container } = render(<AutomationSection tab="rules" />);
   await settle();
-  fireEvent.click(screen.getByText("Pick days"));
+  fireEvent.click(within(container).getByText("Pick days"));
   await settle();
 }
+
+/** The rule's editor: a dialog drawn outside the page, and where its fields, its notes and its Save are looked for. */
+const editor = (): HTMLElement => {
+  const el = document.querySelector<HTMLElement>("[data-rule-editor]");
+  assert.ok(el, "the rule's editor is not open");
+  return el;
+};
+
+const saveButton = (): HTMLElement => within(editor()).getByRole("button", { name: "Save" });
 
 const press = async (el: HTMLElement) => {
   await act(async () => {
@@ -151,7 +145,7 @@ const press = async (el: HTMLElement) => {
 };
 
 /** The Days picker's trigger. Its accessible name is the caption then the summary. */
-const trigger = (): HTMLElement => screen.getByRole("button", { name: /^Days\b/ });
+const trigger = (): HTMLElement => within(editor()).getByRole("button", { name: /^Days\b/ });
 
 /** Open the picker and tick a row by its label. */
 async function tick(label: string): Promise<void> {
@@ -170,16 +164,7 @@ beforeEach(() => {
   params = {};
   net.requests.length = 0;
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("a multi-enum param", () => {
   test("takes more than one value, stored comma-separated in the list's own order", async () => {
@@ -187,7 +172,7 @@ describe("a multi-enum param", () => {
     // Ticked out of order on purpose: the stored string follows the options, not the clicks.
     await tick("Tue");
     await tick("Sun");
-    await press(screen.getByRole("button", { name: "Save" }));
+    await press(saveButton());
     const writes = saved();
     assert.equal(writes.length, 1, "Save did not write");
     assert.equal(writes[0]!.action.params.days, "0,2");
@@ -198,7 +183,7 @@ describe("a multi-enum param", () => {
     await open();
     assert.match(trigger().textContent ?? "", /All \(3\)/);
     await tick("Mon");
-    await press(screen.getByRole("button", { name: "Save" }));
+    await press(saveButton());
     assert.equal(saved()[0]!.action.params.days, "0,2");
   });
 });
@@ -209,7 +194,7 @@ describe("the All link", () => {
     await press(trigger());
     const list = document.querySelector('[role="dialog"][aria-label="Days"]') as HTMLElement;
     await press(within(list).getByText("All", { exact: true }));
-    await press(screen.getByRole("button", { name: "Save" }));
+    await press(saveButton());
     assert.equal(saved()[0]!.action.params.days, "0,1,2");
   });
 });
@@ -233,35 +218,35 @@ describe("the To picker on Send a stage message", () => {
 
   test("lists Everyone first, then the groups in the config's order", async () => {
     await open();
-    await press(screen.getByRole("button", { name: /^To\b/ }));
+    await press(within(editor()).getByRole("button", { name: /^To\b/ }));
     assert.deepEqual(toChoices(), ["Everyone", "Stage", "Green room"]);
   });
 
   test("a group ticked is stored by id", async () => {
     await open();
-    await press(screen.getByRole("button", { name: /^To\b/ }));
+    await press(within(editor()).getByRole("button", { name: /^To\b/ }));
     const list = document.querySelector('[role="dialog"][aria-label="To"]') as HTMLElement;
     await press(within(list).getByText("Stage").closest("button") as HTMLElement);
-    await press(screen.getByRole("button", { name: "Save" }));
+    await press(saveButton());
     assert.equal(saved()[0]!.action.params.to, "g-0000000b,g-0000000a");
   });
 
   test("a group deleted since the rule was saved stays in the value, with a note, and the picker still opens", async () => {
     params = { to: "g-0000000a,g-deadbeef", text: "Walk now" };
     await open();
-    assert.match(document.body.textContent ?? "", /A saved choice is no longer offered/);
-    await press(screen.getByRole("button", { name: /^To\b/ }));
+    assert.match(editor().textContent ?? "", /A saved choice is no longer offered/);
+    await press(within(editor()).getByRole("button", { name: /^To\b/ }));
     assert.deepEqual(toChoices(), ["Everyone", "Stage", "Green room"]);
     const list = document.querySelector('[role="dialog"][aria-label="To"]') as HTMLElement;
     await press(within(list).getByText("Stage").closest("button") as HTMLElement);
-    await press(screen.getByRole("button", { name: "Save" }));
+    await press(saveButton());
     // The group that is gone is still there, last: nothing here deletes it.
     assert.equal(saved()[0]!.action.params.to, "g-0000000b,g-0000000a,g-deadbeef");
   });
 
   test("Alert shows No while stored blank, with no blank choice", async () => {
     await open();
-    const row = [...document.querySelectorAll("label")].find((l) => (l.textContent ?? "").startsWith("Alert"));
+    const row = [...editor().querySelectorAll("label")].find((l) => (l.textContent ?? "").startsWith("Alert"));
     const select = row?.querySelector("select") as HTMLSelectElement | null;
     assert.ok(select, "no Alert select");
     assert.equal(select.value, "no");
@@ -272,7 +257,7 @@ describe("the To picker on Send a stage message", () => {
     actionId = "x.default";
     params = {};
     await open();
-    const row = [...document.querySelectorAll("label")].find((l) => (l.textContent ?? "").startsWith("Mode"));
+    const row = [...editor().querySelectorAll("label")].find((l) => (l.textContent ?? "").startsWith("Mode"));
     const select = row?.querySelector("select") as HTMLSelectElement | null;
     assert.ok(select, "no Mode select");
     assert.equal(select.value, "b");
@@ -281,7 +266,7 @@ describe("the To picker on Send a stage message", () => {
 
   test("there is no All link: it would tick Everyone beside every group", async () => {
     await open();
-    await press(screen.getByRole("button", { name: /^To\b/ }));
+    await press(within(editor()).getByRole("button", { name: /^To\b/ }));
     const list = document.querySelector('[role="dialog"][aria-label="To"]') as HTMLElement;
     assert.equal(within(list).queryByText("All", { exact: true }), null);
   });
@@ -289,27 +274,27 @@ describe("the To picker on Send a stage message", () => {
   test("ticking a group while Everyone is held drops Everyone", async () => {
     params = { to: "everyone", text: "Walk now" };
     await open();
-    await press(screen.getByRole("button", { name: /^To\b/ }));
+    await press(within(editor()).getByRole("button", { name: /^To\b/ }));
     const list = document.querySelector('[role="dialog"][aria-label="To"]') as HTMLElement;
     await press(within(list).getByText("Stage").closest("button") as HTMLElement);
-    await press(screen.getByRole("button", { name: "Save" }));
+    await press(saveButton());
     assert.equal(saved()[0]!.action.params.to, "g-0000000b");
   });
 
   test("ticking Everyone while groups are held leaves only Everyone", async () => {
     params = { to: "g-0000000a,g-0000000b", text: "Walk now" };
     await open();
-    await press(screen.getByRole("button", { name: /^To\b/ }));
+    await press(within(editor()).getByRole("button", { name: /^To\b/ }));
     const list = document.querySelector('[role="dialog"][aria-label="To"]') as HTMLElement;
     await press(within(list).getByText("Everyone").closest("button") as HTMLElement);
-    await press(screen.getByRole("button", { name: "Save" }));
+    await press(saveButton());
     assert.equal(saved()[0]!.action.params.to, "everyone");
   });
 
   test("a groups read that failed is said under the field and reaches /log", async () => {
     MESSAGING_DOWN = true;
     await open();
-    assert.match(document.body.textContent ?? "", /The message groups could not be read\./);
+    assert.match(editor().textContent ?? "", /The message groups could not be read\./);
     const logged = net.logs;
     assert.ok(
       logged.some((l) => l.tag === "messages" && /could not read the groups for the rule editor/.test(l.message)),

@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test, type TestContext } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { fakeNetwork, type FakeNetwork, type FakeRequest } from "./fixtures/fake-network.js";
 import { youtubeService, type YouTubeConfig } from "./youtube-service.js";
 
@@ -56,12 +57,10 @@ function fakeGoogle(t: TestContext, api: (path: string, apiKey: string | null) =
 }
 
 const realScheduleIn = inner.scheduleIn;
-const { warn } = console;
 
 afterEach(() => {
   youtubeService.stop();
   inner.scheduleIn = realScheduleIn;
-  console.warn = warn;
 });
 
 async function settle(): Promise<void> {
@@ -77,7 +76,7 @@ async function pollAgain(): Promise<void> {
 const exchanges = (net: FakeNetwork) => net.sent(EXCHANGE).length;
 
 test("a 5xx keeps the access token: a retry does not exchange the refresh token again", async (t) => {
-  console.warn = () => {};
+  recordConsole(t);
   const net = fakeGoogle(t, () => answer({}, 503));
   youtubeService.configure(oauth());
   await settle();
@@ -86,7 +85,7 @@ test("a 5xx keeps the access token: a retry does not exchange the refresh token 
 });
 
 test("a 401 drops the access token: the next attempt exchanges again", async (t) => {
-  console.warn = () => {};
+  recordConsole(t);
   const net = fakeGoogle(t, () => answer({ error: { code: 401, message: "Invalid Credentials" } }, 401));
   youtubeService.configure(oauth());
   await settle();
@@ -95,7 +94,7 @@ test("a 401 drops the access token: the next attempt exchanges again", async (t)
 });
 
 test("a Test click that hits the quota does not put the live poll on the quota wait", async (t) => {
-  console.warn = () => {};
+  recordConsole(t);
   let liveUp = true;
   fakeGoogle(t, (path, apiKey) => {
     if (apiKey === "spent") return answer(QUOTA, 403);

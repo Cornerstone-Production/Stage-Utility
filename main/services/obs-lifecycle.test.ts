@@ -18,6 +18,7 @@
 import assert from "node:assert/strict";
 import * as net from "node:net";
 import { after, before, beforeEach, test, type TestContext } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { sleep, until } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -66,14 +67,9 @@ async function refusingPort(): Promise<number> {
 }
 
 /** [obs] warn lines, and every delay handed to scheduleIn, for the test. */
-function watch(t: TestContext): { lines: string[]; delays: number[] } {
-  const lines: string[] = [];
-  const { warn, log } = console;
-  console.warn = (...a: unknown[]) => {
-    const line = a.map(String).join(" ");
-    if (line.startsWith("[obs]")) lines.push(line);
-  };
-  console.log = () => {};
+function watch(t: TestContext): { lines: () => string[]; delays: number[] } {
+  const said = recordConsole(t);
+  const lines = (): string[] => said.text("warn").filter((l) => l.startsWith("[obs]"));
   const delays: number[] = [];
   const svc = obsService as unknown as { scheduleIn(ms: number): void };
   const real = svc.scheduleIn.bind(obsService);
@@ -82,8 +78,6 @@ function watch(t: TestContext): { lines: string[]; delays: number[] } {
     real(ms);
   };
   t.after(() => {
-    console.warn = warn;
-    console.log = log;
     delete (svc as { scheduleIn?: unknown }).scheduleIn;
   });
   return { lines, delays };
@@ -136,7 +130,8 @@ test("OBS: a failure after the handshake is one line and one retry", async (t) =
   // same tick; a few turns is margin, not a wait for something in flight.
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
 
-  assert.equal(lines.length, 1, `one failure wrote ${lines.length} lines:\n${lines.join("\n")}`);
+  const wrote = lines();
+  assert.equal(wrote.length, 1, `one failure wrote ${wrote.length} lines:\n${wrote.join("\n")}`);
   assert.equal(delays.length, 1, `one failure queued ${delays.length} retries`);
 });
 
@@ -165,10 +160,10 @@ test("OBS: a status read refused on connect is said and asked again, never publi
   obsService.configure("127.0.0.1", fake.port, null);
   await until(() => obsService.getLatest().connected, "the connection");
   assert.ok(
-    lines.some((l) => l.includes("record anchor (connect) failed")),
-    `a refused record read on connect wrote nothing:\n${lines.join("\n")}`,
+    lines().some((l) => l.includes("record anchor (connect) failed")),
+    `a refused record read on connect wrote nothing:\n${lines().join("\n")}`,
   );
-  assert.ok(lines.some((l) => l.includes("streaming state (connect) failed")), "a refused stream read wrote nothing");
+  assert.ok(lines().some((l) => l.includes("streaming state (connect) failed")), "a refused stream read wrote nothing");
   await until(
     () => obsService.getLatest().recording && obsService.getLatest().streaming,
     () => `the refused reads were never asked again: ${JSON.stringify(obsService.getLatest())}`,
@@ -215,8 +210,8 @@ test("OBS: a link that stops answering is dropped and redialled", async (t) => {
 
   await until(() => fake.attempts.length > attempts, "a redial after OBS went silent", 9000);
   assert.ok(
-    lines.some((l) => l.includes("did not answer") && l.includes("reconnecting")),
-    `the drop wrote no line:\n${lines.join("\n")}`,
+    lines().some((l) => l.includes("did not answer") && l.includes("reconnecting")),
+    `the drop wrote no line:\n${lines().join("\n")}`,
   );
 });
 

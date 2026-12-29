@@ -4,20 +4,18 @@
 // real ConfirmHost; how it looks is verified in a browser, not in jsdom.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, beforeEach, test } from "node:test";
 
-import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, fireEvent, within } = await appProviders();
 const { DataArchivePanel } = await import("./data-archive-panel.js");
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 const PLAN = {
   newServices: [],
@@ -49,35 +47,39 @@ beforeEach(() => {
   net.requests.length = 0;
 });
 
+/** The panel of the latest mount: its notes and buttons are looked for inside it. The confirm and the
+ *  "Import done" toasts are drawn into the body, and what must not be said anywhere is looked for there. */
+let page: HTMLElement;
+const pageText = () => page.textContent ?? "";
+const bodyText = () => document.body.textContent ?? "";
+/** The open confirm's text and buttons: a toast can say or carry the same. */
+const confirmDialog = (): HTMLElement => {
+  const el = document.querySelector<HTMLElement>('[role="alertdialog"]');
+  assert.ok(el, "no confirm is open");
+  return el;
+};
+
 async function pickFile() {
-  render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(DataArchivePanel),
-      React.createElement(ConfirmHost),
-      React.createElement(Toaster),
-    ),
-  );
+  page = render(<DataArchivePanel />).container;
   const file = new File(["x"], "archive.zip", { type: "application/zip" });
   // jsdom's File has no arrayBuffer().
   Object.defineProperty(file, "arrayBuffer", { value: async () => new ArrayBuffer(1) });
-  fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [file] } });
+  fireEvent.change(page.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [file] } });
   await settle();
   await settle();
 }
 
 test("Replace mine asks first, names what is discarded, and imports only on yes", async () => {
   await pickFile();
-  fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
-  fireEvent.click(screen.getByRole("button", { name: "Replace 2" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Replace mine" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Replace 2" }));
   await settle();
-  const text = document.body.textContent ?? "";
+  const text = confirmDialog().textContent ?? "";
   assert.match(text, /discard/i, "no confirm said what is discarded");
   assert.match(text, /2026-01-04/, "the confirm did not name the services");
   assert.deepEqual(imports(), [], "imported before anyone said yes");
 
-  fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+  fireEvent.click(within(confirmDialog()).getByRole("button", { name: "Replace" }));
   await settle();
   await settle();
   assert.deepEqual(imports(), ["replace"]);
@@ -85,18 +87,18 @@ test("Replace mine asks first, names what is discarded, and imports only on yes"
 
 test("cancelling the Replace confirm imports nothing", async () => {
   await pickFile();
-  fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
-  fireEvent.click(screen.getByRole("button", { name: "Replace 2" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Replace mine" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Replace 2" }));
   await settle();
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(within(confirmDialog()).getByRole("button", { name: "Cancel" }));
   await settle();
   assert.deepEqual(imports(), []);
 });
 
 test("Merge loses nothing and imports without asking", async () => {
   await pickFile();
-  fireEvent.click(screen.getByRole("button", { name: "Merge" }));
-  fireEvent.click(screen.getByRole("button", { name: "Merge 2" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Merge" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Merge 2" }));
   await settle();
   await settle();
   assert.deepEqual(imports(), ["merge"]);
@@ -104,8 +106,8 @@ test("Merge loses nothing and imports without asking", async () => {
 
 async function mergeAll() {
   await pickFile();
-  fireEvent.click(screen.getByRole("button", { name: "Merge" }));
-  fireEvent.click(screen.getByRole("button", { name: "Merge 2" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Merge" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Merge 2" }));
   await settle();
   await settle();
 }
@@ -113,18 +115,18 @@ async function mergeAll() {
 test("the done message says how many services only have sound-level readings", async () => {
   splOnlyServices = ["a", "b"];
   await mergeAll();
-  assert.match(document.body.textContent ?? "", /2 services have only sound-level readings, so they won't appear in History\./);
+  assert.match(bodyText(), /2 services have only sound-level readings, so they won't appear in History\./);
 });
 
 test("one such service reads in the singular", async () => {
   splOnlyServices = ["a"];
   await mergeAll();
-  assert.match(document.body.textContent ?? "", /1 service has only sound-level readings, so it won't appear in History\./);
+  assert.match(bodyText(), /1 service has only sound-level readings, so it won't appear in History\./);
 });
 
 test("the done message says nothing about History when no service is sound-level-only", async () => {
   await mergeAll();
-  const text = document.body.textContent ?? "";
+  const text = bodyText();
   assert.match(text, /Import done/);
   assert.doesNotMatch(text, /sound-level|History/);
 });
@@ -133,7 +135,7 @@ test("the done message says nothing about History when no service is sound-level
 async function mergeWith(rawFilesFailed: { file: string; reason: string; stopped?: true; keptHere?: true }[]) {
   outcome = () => ({ added: [], merged: PLAN.differingServices, replaced: [], gapsRepaired: [], gapRepairFailed: null, splOnlyServices: [], rawFilesFailed });
   await mergeAll();
-  return document.body.textContent ?? "";
+  return bodyText();
 }
 
 // The server marks a file the import left out when it stopped (`stopped`), so
@@ -181,20 +183,20 @@ function stubWith(inspected: unknown, answer: unknown) {
 test("before the import, the services recording now are counted as left out, and not as added or replaced", async () => {
   stubWith(OPEN_PLAN, { added: [], merged: [], replaced: ["b"], gapsRepaired: [], gapRepairFailed: null, leftOut: [] });
   await pickFile();
-  let text = document.body.textContent ?? "";
+  let text = pageText();
   // Keep mine: only the new one would have been written.
   assert.match(text, /1 service would be left out: a baptism session for it is in progress; import again after the session is finished\./);
-  assert.doesNotMatch(text, /recording right now/);
-  assert.doesNotMatch(text, /would be added|No services in that file are new/);
+  assert.doesNotMatch(bodyText(), /recording right now/);
+  assert.doesNotMatch(bodyText(), /would be added|No services in that file are new/);
 
-  fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
-  text = document.body.textContent ?? "";
+  fireEvent.click(within(page).getByRole("button", { name: "Replace mine" }));
+  text = pageText();
   assert.match(text, /1 service would be left out: it is recording right now; import again after it ends\./);
-  fireEvent.click(screen.getByRole("button", { name: "Replace 1" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Replace 1" }));
   await settle();
-  text = document.body.textContent ?? "";
+  text = confirmDialog().textContent ?? "";
   assert.match(text, /recorded copy of 2026-01-11 \(items/, "the confirm did not name only the service it replaces");
-  assert.doesNotMatch(text, /recorded copy of 2026-01-04/);
+  assert.doesNotMatch(bodyText(), /recorded copy of 2026-01-04/);
 });
 
 test("after the import, a service left out because it is recording is named with when to import again", async () => {
@@ -207,7 +209,7 @@ test("after the import, a service left out because it is recording is named with
     leftOut: [{ serviceKey: "a", serviceDate: "2026-01-04", label: "Morning", reason: "recording" }],
   });
   await mergeAll();
-  const text = document.body.textContent ?? "";
+  const text = bodyText();
   assert.match(text, /Import done\. Left out 1 service: it is recording right now; import again after it ends\./);
   assert.doesNotMatch(text, /Nothing changed/);
 });
@@ -218,7 +220,7 @@ const { setDisplayHourCycle, setDisplayTimeZone } = await import("../../lib/cloc
 async function leftOutAfterImport(leftOut: unknown[]): Promise<string> {
   stubWith(PLAN, { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut });
   await mergeAll();
-  return document.body.textContent ?? "";
+  return bodyText();
 }
 
 const TAPER = {
@@ -281,12 +283,12 @@ test("the baptism sessions of a service that would be left out are not counted a
   );
   await pickFile();
   // Keep mine: the new service and the differing one with a session are left out.
-  let text = document.body.textContent ?? "";
+  let text = pageText();
   assert.match(text, /2 baptism sessions would be added\./);
   assert.match(text, /1 service would be left out: it is recording right now/);
-  fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Replace mine" }));
   // Replace mine: the differing one with no sessions too, which takes none off.
-  text = document.body.textContent ?? "";
+  text = pageText();
   assert.match(text, /2 baptism sessions would be added\./);
   assert.match(text, /2 services would be left out: they are recording right now/);
 });
@@ -302,14 +304,14 @@ test("a stopped replace that left services unwritten says to choose Replace mine
     stoppedServices: ["b"],
   });
   await pickFile();
-  fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
-  fireEvent.click(screen.getByRole("button", { name: "Replace 2" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Replace mine" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Replace 2" }));
   await settle();
-  fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+  fireEvent.click(within(confirmDialog()).getByRole("button", { name: "Replace" }));
   await settle();
   await settle();
   assert.match(
-    document.body.textContent ?? "",
+    bodyText(),
     /Import done: replaced 1, but 1 raw sample file was not imported, nor the records of 1 service: the disk was too slow to answer, so the import stopped\. Nothing recorded was lost; import the archive again and choose Replace mine again to bring them in\./,
   );
 });
@@ -326,14 +328,14 @@ test("a failed write under Replace mine says a file this machine had keeps its o
     rawFilesFailed: [{ file: "2026-01-04_a/spl.csv", reason: "no space left on the disk", keptHere: true }],
   });
   await pickFile();
-  fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
-  fireEvent.click(screen.getByRole("button", { name: "Replace 2" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Replace mine" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Replace 2" }));
   await settle();
-  fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+  fireEvent.click(within(confirmDialog()).getByRole("button", { name: "Replace" }));
   await settle();
   await settle();
   assert.match(
-    document.body.textContent ?? "",
+    bodyText(),
     /Check disk space, then import again — keep the file\. A file this machine already had keeps its own copy; importing again brings in only the files missing here\./,
   );
 });
@@ -361,7 +363,7 @@ test("a failed write under Merge says the file holds this machine's rows only, a
 test("Keep mine with only services that differ offers no import and sends nothing", async () => {
   await pickFile();
   assert.equal(screen.queryByRole("button", { name: /^(Add|Merge|Replace) \d/ }), null);
-  assert.ok(screen.getByRole("button", { name: "Close" }));
+  assert.ok(within(page).getByRole("button", { name: "Close" }));
   assert.deepEqual(imports(), []);
 });
 
@@ -369,9 +371,9 @@ test("Keep mine with only services that differ offers no import and sends nothin
 test("a file of only identical services offers no import", async () => {
   stubWith({ ...PLAN, differingServices: [], identicalServices: PLAN.differingServices }, {});
   await pickFile();
-  assert.match(document.body.textContent ?? "", /2 services already here and unchanged\./);
+  assert.match(pageText(), /2 services already here and unchanged\./);
   assert.equal(screen.queryByRole("button", { name: /^(Add|Merge|Replace) \d/ }), null);
-  assert.ok(screen.getByRole("button", { name: "Close" }));
+  assert.ok(within(page).getByRole("button", { name: "Close" }));
 });
 
 // After a failed raw write the service is here and identical, with a file
@@ -383,19 +385,19 @@ test("a file whose identical services are missing raw files offers the import th
     { added: [], merged: [], replaced: [], filled: ["a", "b"], gapsRepaired: [], gapRepairFailed: null, leftOut: [] },
   );
   await pickFile();
-  assert.match(document.body.textContent ?? "", /2 services here are missing raw files; importing brings them in\./);
-  fireEvent.click(screen.getByRole("button", { name: "Fill in 2" }));
+  assert.match(pageText(), /2 services here are missing raw files; importing brings them in\./);
+  fireEvent.click(within(page).getByRole("button", { name: "Fill in 2" }));
   await settle();
   await settle();
   assert.deepEqual(imports(), ["skip"]);
-  assert.match(document.body.textContent ?? "", /Import done: brought in the missing raw files of 2 services\./);
+  assert.match(bodyText(), /Import done: brought in the missing raw files of 2 services\./);
 });
 
 test("one identical service missing a raw file reads in the singular", async () => {
   stubWith({ ...PLAN, differingServices: [], identicalServices: PLAN.differingServices, identicalMissingFiles: 1 }, {});
   await pickFile();
-  assert.match(document.body.textContent ?? "", /1 service here is missing raw files; importing brings them in\./);
-  assert.ok(screen.getByRole("button", { name: "Fill in 1" }));
+  assert.match(pageText(), /1 service here is missing raw files; importing brings them in\./);
+  assert.ok(within(page).getByRole("button", { name: "Fill in 1" }));
 });
 
 // An archive whose only news is baptism sessions said they would be added and
@@ -406,12 +408,12 @@ test("a file whose only news is baptism sessions offers the import, and says wha
     { added: [], merged: [], replaced: [], baptismSessionsAdded: 3, gapsRepaired: [], gapRepairFailed: null, leftOut: [] },
   );
   await pickFile();
-  assert.match(document.body.textContent ?? "", /3 baptism sessions would be added\./);
-  fireEvent.click(screen.getByRole("button", { name: "Add 3 baptism sessions" }));
+  assert.match(pageText(), /3 baptism sessions would be added\./);
+  fireEvent.click(within(page).getByRole("button", { name: "Add 3 baptism sessions" }));
   await settle();
   await settle();
   assert.deepEqual(imports(), ["skip"]);
-  const text = document.body.textContent ?? "";
+  const text = bodyText();
   assert.match(text, /Import done: added 3 baptism sessions\./);
   assert.doesNotMatch(text, /Nothing changed/);
 });
@@ -419,7 +421,7 @@ test("a file whose only news is baptism sessions offers the import, and says wha
 test("baptism sessions beside a new service are named after it on the button", async () => {
   stubWith({ ...PLAN, newServices: [{ serviceKey: "n", serviceDate: "2026-02-01", label: null }], newBaptismSessions: 1 }, {});
   await pickFile();
-  assert.ok(screen.getByRole("button", { name: "Add 1, 1 baptism session" }));
+  assert.ok(within(page).getByRole("button", { name: "Add 1, 1 baptism session" }));
 });
 
 // A failed write of a file that was not here leaves it missing, and importing
@@ -440,13 +442,13 @@ test("a failed write of a file that was not here gets only the import-again advi
     rawFilesFailed: [{ file: "2026-01-04_a/spl.csv", reason: "no space left on the disk" }],
   });
   await pickFile();
-  fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
-  fireEvent.click(screen.getByRole("button", { name: "Replace 2" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Replace mine" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Replace 2" }));
   await settle();
-  fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+  fireEvent.click(within(confirmDialog()).getByRole("button", { name: "Replace" }));
   await settle();
   await settle();
-  const text = document.body.textContent ?? "";
+  const text = bodyText();
   assert.match(text, /Check disk space, then import again — keep the file\./);
   assert.doesNotMatch(text, /keeps its own copy|holds this machine's rows/);
 });
@@ -469,11 +471,11 @@ for (const keptHere of [true, false]) {
       },
     );
     await pickFile();
-    fireEvent.click(screen.getByRole("button", { name: "Add 1" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Add 1" }));
     await settle();
     await settle();
     assert.deepEqual(imports(), ["skip"]);
-    const text = document.body.textContent ?? "";
+    const text = bodyText();
     const sentence = /Check disk space, then import again — keep the file\. A file this machine already had keeps its own copy; importing again brings in only the files missing here\./;
     if (keptHere) assert.match(text, sentence);
     else assert.doesNotMatch(text, /keeps its own copy|holds this machine's rows/);
@@ -484,7 +486,7 @@ for (const keptHere of [true, false]) {
 async function mergeLeavingOut(body: { itemTimeEditsDropped?: { runs: string[] }[]; ownItemTimeEditsDropped?: { runs: string[] }[]; readersNotTold?: string[]; itemTimeEditsCheckFailed?: string | null }) {
   outcome = () => ({ added: [], merged: PLAN.differingServices, replaced: [], gapsRepaired: [], gapRepairFailed: null, splOnlyServices: [], rawFilesFailed: [], ...body });
   await mergeAll();
-  return document.body.textContent ?? "";
+  return bodyText();
 }
 
 test("the done message says a correction in the archive was not applied, and where its times are", async () => {

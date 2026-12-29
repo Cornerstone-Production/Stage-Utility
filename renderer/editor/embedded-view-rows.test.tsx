@@ -14,21 +14,19 @@
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, beforeEach, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, mountInAct, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, cleanup, fireEvent, act } = await appProviders();
 const { EmbeddedViewRows } = await import("./embedded-view-rows.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 const VIEWS = [
   { id: "stage-left", name: "Stage left", kind: "script", serviceCueLayoutId: "l-band" },
@@ -53,17 +51,13 @@ beforeEach(() => {
   net.requests.length = 0;
 });
 
+let page: ReturnType<typeof render>;
+/** What the rows themselves say: the body also holds the toasts, which do not stay. */
+const rowsText = () => page.container.textContent ?? "";
+
 /** Mounted inside act, so the layouts read it starts has its answer land inside act too. */
 async function mount(c: Config, onConfig: (c: Config) => void = () => {}): Promise<void> {
-  await act(async () => {
-    render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(EmbeddedViewRows, { c, onConfig: onConfig as never, hostViewId: "overview", views: VIEWS }),
-      ),
-    );
-  });
+  page = await mountInAct(render, <EmbeddedViewRows c={c} onConfig={onConfig as never} hostViewId="overview" views={VIEWS} />);
 }
 const picker = () => screen.getByRole("combobox", { name: "View" });
 const optionTexts = () => [...picker().querySelectorAll("option")].map((o) => o.textContent);
@@ -122,13 +116,13 @@ test("a read that never answers shows no failure text, only the answer once it l
 
 test("a ServiceCue view's layout is named under the picker, with Change to its edit page", async () => {
   await mount({ type: "view-embed", viewId: "stage-left" });
-  await eventually(() => assert.match(document.body.textContent ?? "", /Shows the Band layout/));
+  await eventually(() => assert.match(rowsText(), /Shows the Band layout/));
   assert.equal(screen.getByRole("link", { name: "Change" }).getAttribute("href"), "/screens/stage-left/edit");
   const { INLINE_LINK } = await import("../lib/link-classes.js");
   for (const cls of INLINE_LINK.split(" ")) assert.equal(screen.getByRole("link", { name: "Change" }).classList.contains(cls), true, cls);
   cleanup();
   await mount({ type: "view-embed", viewId: "everything" });
-  await eventually(() => assert.match(document.body.textContent ?? "", /Shows All columns/));
+  await eventually(() => assert.match(rowsText(), /Shows All columns/));
   assert.equal(screen.getByRole("link", { name: "Change" }).getAttribute("href"), "/screens/everything/edit");
   cleanup();
   await mount({ type: "view-embed", viewId: "mic-wall" });
@@ -139,7 +133,7 @@ test("a ServiceCue view's layout is named under the picker, with Change to its e
 test("layouts that cannot be read say so and reach the log, and Change is still there", async () => {
   layouts = "failed";
   await mount({ type: "view-embed", viewId: "stage-left" });
-  await eventually(() => assert.match(document.body.textContent ?? "", /Couldn't read this view's layout/));
+  await eventually(() => assert.match(rowsText(), /Couldn't read this view's layout/));
   assert.equal(!!screen.queryByRole("link", { name: "Change" }), true);
   await eventually(() => assert.ok(net.logs.some((l) => l.tag === "layout-editor" && /ServiceCue layouts/.test(l.message)), JSON.stringify(net.logs)));
 });

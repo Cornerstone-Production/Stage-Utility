@@ -10,7 +10,7 @@ import { describe, it, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { Output, View } from "../types/views.js";
 
@@ -93,10 +93,10 @@ describe("a display's text size", () => {
   it("writes and logs nothing when the size is already the one kept", async (t) => {
     await stageController.setOutputTextSize("wall", 150);
     const before = await fs.stat(path.join(TMP, "settings.json"));
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     await new Promise((r) => setTimeout(r, 20));
     await stageController.setOutputTextSize("wall", 150);
-    assert.deepEqual(lines, [], "a display opened with the same ?text= on every boot logged a line each time");
+    assert.deepEqual(said.text("log"), [], "a display opened with the same ?text= on every boot logged a line each time");
     const after = await fs.stat(path.join(TMP, "settings.json"));
     assert.equal(after.mtimeMs, before.mtimeMs, "the settings file was rewritten for a size it already held");
   });

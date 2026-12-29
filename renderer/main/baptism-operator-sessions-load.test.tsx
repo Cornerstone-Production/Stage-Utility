@@ -17,9 +17,10 @@
 // all, or hard-coding it, would leave the button disabled either way).
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, type TestContext, test } from "node:test";
+import { after, type TestContext, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown, mountInAct } from "../test-dom.js";
+import { eventually, installRenderDom, settle, mountInAct } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { baptismState } from "../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
@@ -28,15 +29,12 @@ import { routerAt } from "../test-fixtures/router.js";
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
-const { TooltipProvider, ConfirmHost } = await import("../components/ui/index.js");
+const { render, fireEvent, act } = await appProviders();
 const { RouterContextProvider } = await import("@tanstack/react-router");
 const { BaptismOperator } = await import("./baptism-operator.js");
 const { rebuildButtonsIn, tooltipTextOf } = await import("../settings/sections/baptisms/rebuild-button-test-helpers.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 const IDLE_NO_KEY: BaptismState = baptismState({ serviceKey: null });
 
@@ -58,7 +56,7 @@ async function mount(t: TestContext, sessionsOk: boolean) {
     },
     t,
   );
-  const view = render(React.createElement(TooltipProvider, null, React.createElement(BaptismOperator)));
+  const view = render(<BaptismOperator />);
   await settle();
   await settle();
   await settle();
@@ -104,7 +102,7 @@ test("a failed sessions load reaches the header as sessionsLoadFailed, with its 
 test("a rebuild reloads this page's own sessions, whether started here or pushed from elsewhere", async (t) => {
   const net = fakeNetwork({ ...ALSO_READ, "GET /api/baptism": IDLE_NO_KEY, "GET /api/baptism/sessions": [] }, t);
   const sessionCalls = () => net.sent("GET /api/baptism/sessions").length;
-  await mountInAct(render, React.createElement(TooltipProvider, null, React.createElement(BaptismOperator)));
+  await mountInAct(render, <BaptismOperator />);
   await settle();
   await eventually(() => assert.ok(sessionCalls() >= 1, "sanity: mounting fetches sessions at least once"));
   await settle();
@@ -155,10 +153,9 @@ test("confirming the header's own Rebuild reloads this page's own sessions", asy
   const sessionCalls = () => net.sent("GET /api/baptism/sessions").length;
   const router = routerAt("/baptism", "/history/manage");
   const view = render(
-    React.createElement(RouterContextProvider, {
-      router,
-      children: React.createElement(TooltipProvider, null, React.createElement(BaptismOperator), React.createElement(ConfirmHost)),
-    }),
+    <RouterContextProvider router={router}>
+      <BaptismOperator />
+    </RouterContextProvider>,
   );
   // The button has a target once the past session has loaded.
   const btn = await eventually(() => {
@@ -221,7 +218,7 @@ test("a Finish pushed from elsewhere (Companion, a second tab, the display) relo
     t,
   );
   const sessionCalls = () => net.sent("GET /api/baptism/sessions").length;
-  const view = render(React.createElement(TooltipProvider, null, React.createElement(BaptismOperator)));
+  const view = render(<BaptismOperator />);
   await settle();
   await eventually(() => assert.ok(sessionCalls() >= 1, "sanity: mounting fetches sessions at least once"));
   await eventually(() => assert.ok(!(view.container.textContent ?? "").includes("Loading…"), "the page never left Loading…"));

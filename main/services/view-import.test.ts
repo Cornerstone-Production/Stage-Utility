@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, describe, test, beforeEach } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
@@ -154,7 +154,7 @@ describe("importing a bundle", () => {
   // A subscribe interval is a timer's cadence. A file exported before it had a
   // range can hold anything, and refusing it refused the whole view.
   test("an OSC subscribe interval outside 1 to 60 s imports clamped, and one that is not a number imports unset", async (t) => {
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     await applyViewBundle(
       bundle({
         targets: {
@@ -172,7 +172,7 @@ describe("importing a bundle", () => {
     assert.equal(sub("Sound"), undefined);
     assert.equal(sub("Video"), 9);
     assert.deepEqual(
-      lines.filter((l) => l.includes("subscribe interval")),
+      said.text("log").filter((l) => l.includes("subscribe interval")),
       [
         '[view-import] OSC target "Lights": subscribe interval 3000 s is not a whole number of seconds from 1 to 60; imported as 60',
         '[view-import] OSC target "Sound": subscribe interval "often" is not a number; imported unset, so it runs at 9 s',
@@ -250,7 +250,7 @@ describe("importing a bundle", () => {
   });
 
   test("a target exported switched off by a release that still sent to it arrives on, and one exported since stays off", async (t) => {
-    const logged = captureConsole(t, "log");
+    const said = recordConsole(t);
     const target = { name: "Earlier", enabled: false, config: { host: "192.168.1.50", port: 8000 } };
     // One already here is kept as it is, so the line must not name it.
     await oscManager.importTargets([{ ...target, id: "osc-here", name: "Here", offMeansOff: true }]);
@@ -265,7 +265,7 @@ describe("importing a bundle", () => {
     assert.equal(enabled("osc-earlier"), true, "a target exported before off meant off arrived switched off, and goes silent");
     assert.equal(enabled("osc-since"), false, "a target switched off since the upgrade arrived on");
     assert.equal(enabled("osc-here"), false, "an import switched on a target that was already here");
-    const lines = logged.filter((l) => l.startsWith("[osc]"));
+    const lines = said.text("log").filter((l) => l.startsWith("[osc]"));
     assert.ok(lines.length === 1 && lines[0].includes("Earlier") && !/Since|Here/.test(lines[0]), `no [osc] line names only it: ${lines.join("|")}`);
   });
 
@@ -287,7 +287,7 @@ describe("importing a bundle", () => {
   test("an OSC and a RossTalk target past a route's bounds import fitted, not refused, each change said", async (t) => {
     // A file from a release before the bounds: fitted as a restore fits it, so the
     // view still lands. Refused, the whole import is lost for one long name.
-    const logged = captureConsole(t, "log");
+    const said = recordConsole(t);
     const longName = `Front\n${"x".repeat(300)}`;
     await applyViewBundle(bundle({
       targets: {
@@ -299,8 +299,8 @@ describe("importing a bundle", () => {
     assert.ok(osc && osc.name.length <= 80 && !osc.name.includes("\n"), `the OSC name was not fitted: ${JSON.stringify(osc?.name)?.slice(0, 40)}`);
     const rt = (await rosstalkTargets.load()).find((x) => x.id === "rt-long");
     assert.deepEqual(rt?.config, { port: 7788, family: "carbonite" }, "the RossTalk target kept a multi-line host");
-    const lines = logged.filter((l) => l.startsWith("[view-import]") && /OSC target osc-long's name|RossTalk target rt-long's host/.test(l));
-    assert.equal(lines.length, 2, `one line per change: ${JSON.stringify(logged)}`);
+    const lines = said.text("log").filter((l) => l.startsWith("[view-import]") && /OSC target osc-long's name|RossTalk target rt-long's host/.test(l));
+    assert.equal(lines.length, 2, `one line per change: ${JSON.stringify(said.text("log"))}`);
   });
 
   test("a target that is not here is added", async () => {
@@ -620,18 +620,17 @@ describe("the order an import writes in", () => {
   });
 
   test("a views save that fails after the boards were made says they are left unused", async (t) => {
-    const { captureConsole } = await import("./fixtures/capture-console.js");
     const realSave = viewsStore.save.bind(viewsStore);
     viewsStore.save = (async () => { throw new Error("disk full"); }) as typeof viewsStore.save;
-    const lines = captureConsole(t, "log", "error");
+    const said = recordConsole(t);
     try {
       await assert.rejects(applyViewBundle(twoScreens()), /disk full/);
     } finally {
       viewsStore.save = realSave;
     }
     assert.ok(
-      lines.some((l) => l.startsWith("[view-import] import refused after its boards were made") && l.includes("2 board(s)")),
-      JSON.stringify(lines),
+      said.text("log", "error").some((l) => l.startsWith("[view-import] import refused after its boards were made") && l.includes("2 board(s)")),
+      JSON.stringify(said.text("log", "error")),
     );
   });
 });
@@ -874,7 +873,7 @@ describe("patch variants", () => {
     }
   });
 
-  test("a save that fails late is reported, and claims nothing landed", async () => {
+  test("a save that fails late is reported, and claims nothing landed", async (t) => {
     // patchStore.save runs after the views, boards, notes, images and targets
     // are already committed. A throw there used to fail the whole import, and
     // reporting "added" for a variant that never reached disk is the other half
@@ -888,13 +887,11 @@ describe("patch variants", () => {
       change(await patchStore.load());
       throw new Error("disk full");
     };
-    const logged: string[] = [];
-    const realLog = console.log;
-    console.log = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
+    const said = recordConsole(t);
     try {
       const report = await applyViewBundle(withVariant());
-      console.log = realLog;
-      assert.ok(!logged.some((l) => /patch variant .*: added/.test(l)), `/log says a variant was added that was never saved:\n${logged.join("\n")}`);
+      // Not said at any level, not only at log.
+      assert.ok(!said.text().some((l) => /patch variant .*: added/.test(l)), `/log says a variant was added that was never saved:\n${said.text().join("\n")}`);
       assert.equal(report.views.length, 1, "the views were rolled back over a patch save");
       assert.ok(
         report.skipped.some((k) => k === "patch variants — could not be saved: disk full"),
@@ -905,12 +902,11 @@ describe("patch variants", () => {
         "the report claims a variant was added that was never saved",
       );
     } finally {
-      console.log = realLog;
       store.update = real;
     }
   });
 
-  test("a patch saved while the stage plot points could not follow it keeps its outcomes, and says so", async () => {
+  test("a patch saved while the stage plot points could not follow it keeps its outcomes, and says so", async (t) => {
     await blankPatch();
     const { PatchLinksNotUpdated } = await import("./patch-store.js");
     const store = patchStore as unknown as { update: unknown };
@@ -920,15 +916,13 @@ describe("patch variants", () => {
       change(await patchStore.load());
       throw new PatchLinksNotUpdated(new Error("stageplots.json is damaged"));
     };
-    const quiet = console.error;
-    console.error = () => undefined;
+    recordConsole(t);
     try {
       const report = await applyViewBundle(withVariant());
       assert.ok(report.skipped.some((k) => k.startsWith("patch variants — saved, but the stage plot connection points")), JSON.stringify(report.skipped));
       assert.ok(report.patchVariants.some((p) => p.outcome === "added"), "a saved variant was dropped from the report");
     } finally {
       store.update = real;
-      console.error = quiet;
     }
   });
 
@@ -997,7 +991,7 @@ describe("presets", () => {
   test("an entry here that is not a saved layout is kept in its place, said once, and does not fail the import", async (t) => {
     // A hand edit's null: the merge read `.id` off it and failed the presets.
     resetSkippedSlotLog();
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     await presetsStore.save([p("p0", "Mine"), null] as never);
     const report = await applyViewBundle(withPresets());
     assert.deepEqual(report.presets, { added: 1, kept: 0, replaced: 0 });
@@ -1005,7 +999,7 @@ describe("presets", () => {
     assert.deepEqual(stored.map((x) => (x === null ? null : x.id)), ["p0", null, "p1"]);
     // The list's read after the import does not say it again.
     readablePresets(stored);
-    assert.equal(lines.filter((l) => l.includes("presets.json entry")).length, 1, JSON.stringify(lines));
+    assert.equal(said.text("warn").filter((l) => l.includes("presets.json entry")).length, 1, JSON.stringify(said.text("warn")));
   });
 
   test("Replace overwrites it, and does not duplicate the id", async () => {
@@ -1088,9 +1082,8 @@ describe("a Run an action Button in an imported view", () => {
 
   test("becomes a cue Button bound to a rule of its own, under the ids the import gave, and says so", async (t) => {
     const { automationStore } = await import("./automation-store.js");
-    const { captureConsole } = await import("./fixtures/capture-console.js");
     await automationStore.saveRules([]);
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     const report = await applyViewBundle(withActionButton());
     const [stored] = await viewsStore.load();
     assert.equal(stored!.id, report.views[0]!.id);
@@ -1103,20 +1096,19 @@ describe("a Run an action Button in an imported view", () => {
     assert.equal(rules[0]!.trigger.params.name, "btn_record");
     assert.deepEqual(rules[0]!.action, { id: "obs.record", params: { mode: "toggle" } });
     assert.deepEqual(
-      lines.filter((l) => l.startsWith("[automation]")),
+      said.text("log").filter((l) => l.startsWith("[automation]")),
       ["[automation] converted 1 Run an action button to its own command on import (Booth 1)"],
     );
   });
 
   test("rules that cannot be saved import the Button as it was, and the report and the log say so", async (t) => {
     const { automationStore } = await import("./automation-store.js");
-    const { captureConsole } = await import("./fixtures/capture-console.js");
     await automationStore.saveRules([]);
     const real = automationStore.saveRules.bind(automationStore);
     automationStore.saveRules = async () => {
       throw new Error("read-only file system");
     };
-    const lines = captureConsole(t, "log", "error");
+    const said = recordConsole(t);
     let report;
     try {
       report = await applyViewBundle(withActionButton());
@@ -1125,18 +1117,17 @@ describe("a Run an action Button in an imported view", () => {
     }
     assert.equal((await viewsStore.load())[0]!.layout!.objects[0]!.config.type, "action-button");
     assert.ok(report.skipped.some((x) => x.includes("Run an action buttons were imported unconverted")), JSON.stringify(report.skipped));
-    assert.ok(lines.some((l) => l.includes("[automation]") && l.includes("read-only file system")), JSON.stringify(lines));
+    assert.ok(said.text("log", "error").some((l) => l.includes("[automation]") && l.includes("read-only file system")), JSON.stringify(said.text("log", "error")));
   });
 
   test("a views save that fails after the rules were written refuses the import with its reason and names the cues kept", async (t) => {
     const { automationStore } = await import("./automation-store.js");
-    const { captureConsole } = await import("./fixtures/capture-console.js");
     await automationStore.saveRules([]);
     const realSave = viewsStore.save.bind(viewsStore);
     viewsStore.save = (async () => {
       throw new Error("disk full");
     }) as typeof viewsStore.save;
-    const lines = captureConsole(t, "log", "error");
+    const said = recordConsole(t);
     try {
       await assert.rejects(applyViewBundle(withActionButton()), /disk full/);
     } finally {
@@ -1144,7 +1135,7 @@ describe("a Run an action Button in an imported view", () => {
     }
     assert.deepEqual((await automationStore.loadRules()).map((r) => r.trigger.params.name), ["btn_record"]);
     assert.deepEqual(
-      lines.filter((l) => l.startsWith("[automation]")),
+      said.text("log", "error").filter((l) => l.startsWith("[automation]")),
       ["[automation] import refused after its cues were written; kept btn_record with no Button, delete them from Automation"],
     );
   });
@@ -1325,7 +1316,7 @@ describe("a bundle a restore could not take back whole", () => {
   });
 
   test("an accepted file leaves views and notes a restore takes back unchanged", async (t) => {
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const objects = [{ id: "n1", x: 0, y: 0, w: 1, h: 1, z: 0, style: {}, config: { type: "notes" } }];
     await applyViewBundle(bundle({
       views: [view({ surface: "console", layout: { version: 1, canvas: { width: 10, height: 10 }, objects } })],
@@ -1337,7 +1328,8 @@ describe("a bundle a restore could not take back whole", () => {
       const restored = await restoreCheckFor(file)!(stored);
       assert.deepEqual(restored, { ok: true, value: stored }, `${file} would not restore as it was stored`);
     }
-    assert.deepEqual(lines.filter((l) => l.startsWith("[config-snapshot]")), []);
+    // Nothing on [config-snapshot] at any level, not only at warn.
+    assert.deepEqual(said.text().filter((l) => l.startsWith("[config-snapshot]")), []);
   });
 
   test("a write that fails after the views landed is reported, so a retry does not store them twice", async (t) => {
@@ -1345,7 +1337,7 @@ describe("a bundle a restore could not take back whole", () => {
     t.mock.method(notesStore, "set").mock.mockImplementationOnce(async () => {
       throw new Error("disk full");
     });
-    const lines = captureConsole(t, "error");
+    const said = recordConsole(t);
     const file = bundle({
       views: [view({ layout: { version: 1, canvas: { width: 10, height: 10 }, objects: [{ id: "n1", x: 0, y: 0, w: 1, h: 1, z: 0, style: {}, config: { type: "notes" } }] } })],
       sideData: { slots: {}, notes: { n1: { text: "lost" } } },
@@ -1359,7 +1351,7 @@ describe("a bundle a restore could not take back whole", () => {
     }
     assert.equal((await viewsStore.load()).length, 1, "the retry stored the views a second time");
     assert.match(report.skipped.join("\n"), /the notes in "Odd" — could not be saved: disk full/);
-    assert.deepEqual(lines.filter((l) => l.startsWith("[view-import]")), ["[view-import] the notes in \"Odd\" could not be saved: disk full"]);
+    assert.deepEqual(said.text("error").filter((l) => l.startsWith("[view-import]")), ["[view-import] the notes in \"Odd\" could not be saved: disk full"]);
   });
 
   test("a refused file imports once when it is fixed and sent again", async () => {

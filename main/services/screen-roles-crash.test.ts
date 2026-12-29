@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-screen-roles-crash-", { home: true });
@@ -70,8 +70,7 @@ describe("a start that dies after the screens were written", () => {
       if ("outputs" in partial) screensWritten = true;
       return result;
     };
-    captureConsole(t, "log");
-    captureConsole(t, "warn");
+    recordConsole(t);
     try {
       await stageController.init().catch(() => undefined);
       settingsStore.patch = real;

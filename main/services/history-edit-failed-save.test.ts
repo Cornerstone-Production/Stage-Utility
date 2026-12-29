@@ -17,7 +17,7 @@ import * as path from "node:path";
 import { describe, it, type TestContext } from "node:test";
 
 import type { ServiceAttendance, ServiceSplHistory, ServiceTimeline } from "../types/stage.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -158,9 +158,9 @@ describe("a history edit whose save fails", { skip }, () => {
   it("rebuildServiceRecords leaves the attendance as it was", async (t) => {
     const before = await seed(attendanceStore, attendance("fs-rebuild"));
     await refuseWrites(t, "attendance-history");
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
     await assert.rejects(rebuildServiceRecords("fs-rebuild"), { name: "RebuildFailedError" });
-    assert.match(warned.join("\n"), /could not write the attendance record: .*EACCES/);
+    assert.match(said.text("warn").join("\n"), /could not write the attendance record: .*EACCES/);
     assert.deepEqual(await attendanceStore.get("fs-rebuild"), before);
   });
 
