@@ -176,6 +176,10 @@ A read that fails does not move the plan:
   switching to **Manual** ends it. A service type picked by hand whose plans cannot
   be read, or **Next plan** finding none, does not: the retry then follows the
   nearest plan of every allowed type.
+- With no plan followed, a scan also takes a plan past its planned end that Planning
+  Center reports live, so a service that began during an outage and runs long is
+  followed once its type's plans read. When only other types read, the nearest of
+  their plans is followed, and the live one at the next refresh after its own reads.
   A rollover that cannot move anywhere is tried again after a minute, then after
   waits that double up to 15 minutes (`[stage-controller] auto rollover — still on
   plan …`), and on the next tick once Planning Center's live state answers again

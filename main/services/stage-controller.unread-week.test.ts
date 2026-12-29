@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, it, type TestContext } from "node:test
 import { recordConsole } from "./fixtures/console-record.js";
 import { fakeNetwork, reply, type FakeNetwork } from "./fixtures/fake-network.js";
 import { jsonApi, setPcoAccount } from "./fixtures/pco-request.js";
+import { makeLive } from "./fixtures/live-dto.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { StageState } from "../types/stage.js";
 
@@ -22,6 +23,10 @@ const { stageController } = await import("./stage-controller.js");
 const { pcoHttp } = await import("./pco-http.js");
 const { pcoServicesApi } = await import("./pco-services-api.js");
 const { settingsStore } = await import("./settings-store.js");
+const { pcoLive } = await import("./pco-live.js");
+const { livePoller } = await import("./live-poller.js");
+const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
+const { serviceWindow } = await import("./service-window.js");
 const { OutageLog } = await import("./repeat-log.js");
 
 const MIN = 60_000;
@@ -56,6 +61,7 @@ let upcoming: unknown[];
 /** A second service type, when a test has one: what it lists, and whether that answers. */
 let second: { upcoming: unknown[]; down: boolean } | null;
 let net: FakeNetwork;
+let windows: { mock: { restore(): void } };
 
 const UPCOMING = `GET ${API}/:type/plans?filter&order&per_page`;
 const asked = (): number => net.sent(UPCOMING).length;
@@ -84,7 +90,7 @@ beforeEach(async (context) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: NOW });
   t.mock.method(pcoHttp as unknown as { sleep(): Promise<void> }, "sleep", async () => {});
   // Reads the same lists for the reconnect windows, and is no part of choosing a plan.
-  t.mock.method(stageController, "refreshServiceWindows", async () => {});
+  windows = t.mock.method(stageController, "refreshServiceWindows", async () => {});
   listsDown = true;
   timesDown = false;
   upcoming = [NEXT, PICKED];
@@ -399,5 +405,85 @@ describe("while the scan is owed", () => {
     types.answer();
     await minutes(t, 2);
     assert.equal(planId(), PICKED.id);
+  });
+});
+
+// The real poller and recorder run: what matters is that the service is recorded.
+describe("plans that read again, hours later, with a new service live", () => {
+  /** The live plan, one a test: the recorder and the caches outlast one. */
+  let id = "9030";
+  /** Three hours of failing retries, over which type 2's evening service begins, due to end at `ends`. */
+  async function outage(t: TestContext, ends: string): Promise<void> {
+    windows.mock.restore();
+    id = String(Number(id) + 1);
+    ENDS.set(id, ends);
+    second = { upcoming: [plan(id, "Evening service", "2026-11-15T21:00:00Z")], down: true };
+    // Known before the outage: a window next week, so the poller may slow down.
+    serviceWindow.setWindows([{ open: NOW + 6 * 24 * HOUR, close: NOW + 7 * 24 * HOUR }]);
+    Object.assign(ctl, { windowsByPlan: new Map([["1:901", { open: NOW + 6 * 24 * HOUR, close: NOW + 7 * 24 * HOUR }]]), plansByType: new Map([["1", ["901"]]]) });
+    t.mock.method(pcoLive, "getLive", async (_type: string, asked: string) =>
+      asked === id
+        ? makeLive({ mode: "item", currentItemId: "i-1", currentItemTitle: "Song", liveStartAt: "2026-11-15T21:05:00Z", serviceTimeId: "t-1", serviceTimeStartsAt: "2026-11-15T21:00:00Z" })
+        : makeLive(),
+    );
+    t.after(() => {
+      livePoller.stop();
+      serviceWindow.setWindows([]);
+    });
+    // Its own tick rolls over from the finished plan.
+    livePoller.start();
+    await until(() => ctl.firstRefreshFailedAt !== null, "the rollover never ran");
+    await minutes(t, 180);
+    assert.equal(planId(), null);
+  }
+  const seconds = async (t: TestContext, n: number): Promise<void> => {
+    for (let i = 0; i < n; i++) {
+      t.mock.timers.tick(1_000);
+      await settle();
+      await turns();
+    }
+  };
+  /** Followed, shown live and recorded. */
+  async function assertRecorded(): Promise<void> {
+    assert.equal(planId(), id);
+    assert.equal(stageController.getLastLive()?.mode, "item", "the live state was not read");
+    // The recorder reads and writes real files, which no mocked clock moves.
+    await until(() => JSON.stringify(serviceTimelineRecorder).includes(`"planId":"${id}"`), "no recording was opened");
+  }
+
+  it("follows and records it, not the plan merely coming up", async (t) => {
+    await outage(t, "2026-11-15T23:30:00Z");
+    listsDown = second!.down = false;
+    await seconds(t, 65);
+    await assertRecorded();
+  });
+
+  it("does with only its own type readable", async (t) => {
+    await outage(t, "2026-11-15T23:30:00Z");
+    second!.down = false;
+    await seconds(t, 65);
+    await assertRecorded();
+  });
+
+  it("does when it has run past its planned end, and the next refresh leaves it", async (t) => {
+    await outage(t, "2026-11-15T21:30:00Z");
+    listsDown = second!.down = false;
+    await seconds(t, 65);
+    await assertRecorded();
+    await stageController.refresh(false);
+    assert.equal(planId(), id);
+  });
+
+  it("with only another type readable follows that one's, and moves to it at the next refresh after its own reads", async (t) => {
+    await outage(t, "2026-11-15T23:30:00Z");
+    listsDown = false;
+    await minutes(t, 1);
+    assert.equal(planId(), NEXT.id);
+    second!.down = false;
+    await stageController.refresh(false);
+    assert.equal(planId(), id);
+    // Next week's plan was read at the slow rate (live-poller.ts DORMANT_INTERVAL_MS).
+    await seconds(t, 5 * 60);
+    await assertRecorded();
   });
 });

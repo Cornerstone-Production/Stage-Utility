@@ -247,8 +247,10 @@ class LivePoller {
       case "item":
         return LIVE_INTERVAL_MS * this.rateFactor();
       // A calmer cadence for the preservice countdown (it ticks client-side
-      // anyway), stretched outside a service window.
+      // anyway), stretched outside a service window. Not with no plan followed: that
+      // tick asks nothing, and one found after an outage may be live already.
       case "idle":
+        if (!stageController.getState().planId) return IDLE_INTERVAL_MS * this.rateFactor();
         return serviceWindow.pollDelayMs(IDLE_INTERVAL_MS * this.rateFactor(), DORMANT_INTERVAL_MS);
       // A transient failure (e.g. 429 / network) keeps the last client state
       // and slows down; so does a tick that threw (null). "superseded" is never
