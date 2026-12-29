@@ -532,6 +532,10 @@ interface Case {
   /** The first run is killed part way through the swap, before the nth rename, the update
    *  script with it; the second run is the one returned. */
   killedAtRename?: number;
+  /** The first run is killed while git moves the checkout, before it writes the main key: files
+   *  mixed, HEAD still the old commit. The next run must fail and move nothing; then the
+   *  checkout is cleaned by hand, and the run after that is the one returned. */
+  killedMidMove?: boolean;
   /** The release's tree has no scripts/fetch-web-build.ts: an older one. */
   noFetcher?: boolean;
   /** The restart-pending marker's path is in a directory that does not exist, so no write to it can succeed. */
@@ -789,6 +793,24 @@ function runUpdate(
     assert.ok(fs.existsSync(path.join(repo, "build/.web-build")), "it left the folder it was working in");
     assert.ok(!fs.existsSync(calls), "nothing was installed or built yet");
     fs.rmSync(path.join(dir, "assets", ".die"));
+  }
+  if (c.killedMidMove) {
+    // git runs a smudge filter as it writes a file: this one kills git, and the update script
+    // that started it once its own parent is seen to be this process.
+    const attributes = path.join(repo, ".git/info/attributes");
+    fs.mkdirSync(path.dirname(attributes), { recursive: true });
+    fs.writeFileSync(attributes, "scripts/kiosk/release-signing.pub.pem filter=die\n");
+    git(repo, "config", "filter.die.smudge", `up=$(ps -o ppid= -p $PPID | tr -d ' '); [ "$(ps -o ppid= -p "$up" | tr -d ' ')" = ${process.pid} ] && kill -9 "$up" $PPID; cat`);
+    assert.equal(start().signal, "SIGKILL", "the first run is killed part way");
+    fs.rmSync(attributes);
+    // What the server refuses to update from (updater.ts, "uncommitted changes").
+    assert.notEqual(git(repo, "status", "--porcelain"), "", "the move had begun");
+    const stuck = runOnce(true);
+    assert.match(stuck.log, /git merge failed/);
+    assert.match(stuck.log, /signed by the installed release signing key \(main, /, "the release is checked with HEAD's keys, not the files on disk");
+    assert.equal(git(repo, "rev-parse", "HEAD").trim(), before);
+    fs.rmSync(path.join(repo, ".git/index.lock"));
+    git(repo, "checkout", "--", ".");
   }
   if (c.buildFails) fs.writeFileSync(path.join(dir, "npm-fails"), "run build\n");
   if (c.installFails) fs.writeFileSync(path.join(dir, "npm-fails"), `${CI_RUN}\n`);
@@ -1354,6 +1376,13 @@ for (const [script, available] of SCRIPT_LIST) {
         assert.deepEqual(downloads, ["release-commit.txt", "release-commit.txt.sig", ...asked]);
       });
     }
+
+    test("an update killed while the checkout moves to new keys leaves the old commit's in force, and works again once the checkout is cleaned", () => {
+      const r = runUpdate(script, { changes: ["package-lock.json"], killedMidMove: true, trusts: { installed: [KEY, OTHER_KEY], release: [OTHER_KEY, KEY] } });
+      assert.equal(r.head, r.second);
+      assert.deepEqual(r.calls, [CI_BUILD, "run build"]);
+      assert.match(r.log, /signed by the installed release signing key \(main, /);
+    });
 
     test("a second key that cannot be used stops nothing the main key signed, and is said on the line that says who signed the release, or why it was refused", () => {
       const notAKey = { ...OTHER_KEY, publicPem: OTHER_KEY.privatePem };
