@@ -15,7 +15,7 @@ import { MAX_LOGO_DATA_URL_CHARS } from "../types/limits.js";
 tempDataDir("stage-settings-restore-check-", { home: true });
 
 const { CHECKED_SETTINGS_KEYS, settingsRestoreCheck } = await import("./settings-restore-check.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
+const { recordConsole } = await import("./fixtures/console-record.js");
 
 type Case = { bad: unknown; says: string } | { in: unknown; out: unknown };
 
@@ -163,11 +163,12 @@ describe("settings.json restore check", () => {
   ];
   for (const { field, stored, bad, value } of BAD_ENTRY) {
     test(`${field}: one bad entry is dropped with one line, not a refusal`, async (t) => {
-      const warnings = captureConsole(t as TestContext, "warn");
+      const heard = recordConsole(t as TestContext);
       const result = await settingsRestoreCheck({ [field]: stored });
       assert.ok(result.ok, !result.ok ? result.reason : "");
       const kept = (result.value as Record<string, Record<string, unknown>>)[field];
       assert.equal(Object.keys(kept).length, 1, JSON.stringify(kept));
+      const warnings = heard.text("warn");
       const lines = warnings.filter((w) => w.startsWith("[config-snapshot]") && w.includes(bad));
       assert.equal(lines.length, 1, warnings.join("\n"));
       assert.ok(lines[0].includes(value), lines[0]);
@@ -175,12 +176,13 @@ describe("settings.json restore check", () => {
   }
 
   test("a baptism auto-start rule that is not whole is left out, so it runs at its default, and says so", async (t) => {
-    const warnings = captureConsole(t as TestContext, "warn");
+    const heard = recordConsole(t as TestContext);
     for (const rule of [{ enabled: true }, { testimonyKeyword: "x" }, { enabled: "yes", testimonyKeyword: "x" }, { enabled: true, testimonyKeyword: 5 }]) {
-      warnings.length = 0;
+      heard.lines.length = 0;
       const result = await settingsRestoreCheck({ baptismAutoStart: rule, planMode: "auto" });
       assert.ok(result.ok, !result.ok ? result.reason : "");
       assert.deepEqual(result.value, { planMode: "auto" }, JSON.stringify(rule));
+      const warnings = heard.text("warn");
       assert.equal(warnings.filter((w) => w.startsWith("[config-snapshot] restore: baptismAutoStart")).length, 1, warnings.join("\n"));
     }
   });
@@ -199,11 +201,12 @@ describe("settings.json restore check", () => {
   test("an address equal only to another screen's id is kept, and logged", async (t) => {
     // addOutput minted display-2 without looking at display-1's address, so a
     // v1.26.0 install can hold exactly this.
-    const warnings = captureConsole(t as TestContext, "warn");
+    const heard = recordConsole(t as TestContext);
     const screens = [{ id: "display-1", name: "A", slug: "display-2" }, { id: "display-2", name: "B" }];
     const result = await settingsRestoreCheck({ outputs: screens });
     assert.ok(result.ok, !result.ok ? result.reason : "");
     assert.deepEqual((result.value as { outputs: unknown[] }).outputs, screens);
+    const warnings = heard.text("warn");
     assert.ok(
       warnings.some((w) => w.includes("[config-snapshot]") && w.includes('/display-2 is also the id of screen "B"')),
       warnings.join("\n"),
@@ -211,25 +214,27 @@ describe("settings.json restore check", () => {
   });
 
   test("a public URL that is not a web address is restored as none, and logged", async (t) => {
-    const warnings = captureConsole(t as TestContext, "warn");
+    const heard = recordConsole(t as TestContext);
     for (const bad of ["http://stage box", "javascript:alert(1)//"]) {
       const result = await settingsRestoreCheck({ publicUrl: bad });
       assert.ok(result.ok, !result.ok ? result.reason : "");
       assert.equal((result.value as { publicUrl: unknown }).publicUrl, null, bad);
     }
+    const warnings = heard.text("warn");
     assert.equal(warnings.filter((w) => w.includes("[config-snapshot]") && w.includes("publicUrl")).length, 2, warnings.join("\n"));
   });
 
   test("a relative backup destination is restored as none, as a save refuses it, and logged", async (t) => {
-    const warnings = captureConsole(t as TestContext, "warn");
+    const heard = recordConsole(t as TestContext);
     const result = await settingsRestoreCheck({ backupSchedule: { enabled: true, destination: "backups" } });
     assert.ok(result.ok, !result.ok ? result.reason : "");
     assert.equal((result.value as { backupSchedule: { destination: string } }).backupSchedule.destination, "");
+    const warnings = heard.text("warn");
     assert.equal(warnings.filter((w) => w.includes("[config-snapshot]") && w.includes("backupSchedule.destination")).length, 1, warnings.join("\n"));
   });
 
   test("a public URL carrying a user name or password is restored as none, and the log never repeats them", async (t) => {
-    const warnings = captureConsole(t as TestContext, "warn");
+    const heard = recordConsole(t as TestContext);
     // Only the first parses. A space in the host, or a `/`, `?` or `#` inside
     // the password, makes the rest fail to parse, and that password must not
     // reach the log either.
@@ -246,9 +251,11 @@ describe("settings.json restore check", () => {
       assert.ok(result.ok, !result.ok ? result.reason : "");
       assert.equal((result.value as { publicUrl: unknown }).publicUrl, null, url);
     }
+    const warnings = heard.text("warn");
     const lines = warnings.filter((w) => w.includes("[config-snapshot]") && w.includes("publicUrl"));
     assert.equal(lines.length, bad.length, warnings.join("\n"));
-    for (const line of lines) assert.doesNotMatch(line, /hunter22|ter22|admin/, line);
+    // Every line at every level, not only the warnings about publicUrl: no part of the password is in any of them.
+    for (const line of heard.text()) assert.doesNotMatch(line, /hunter22|ter22|admin/, line);
   });
 
   // A timer setting in a backup is never a reason to refuse the restore: beta
@@ -274,11 +281,11 @@ describe("settings.json restore check", () => {
   ];
   for (const [what, setting, restored, line] of TIMER_RESTORES) {
     test(`${what} restores, with the rest of the backup`, async (t) => {
-      const warnings = captureConsole(t as TestContext, "warn");
+      const heard = recordConsole(t as TestContext);
       const result = await settingsRestoreCheck({ ...setting, showQr: true });
       assert.ok(result.ok, `the whole restore was refused: ${!result.ok ? result.reason : ""}`);
       assert.deepEqual(result.value, { ...restored, showQr: true });
-      assert.deepEqual(warnings, line === null ? [] : [`[config-snapshot] settings.json: ${line}`]);
+      assert.deepEqual(heard.text("warn"), line === null ? [] : [`[config-snapshot] settings.json: ${line}`]);
     });
   }
 

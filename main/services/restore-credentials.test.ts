@@ -14,7 +14,7 @@ import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { makeCertificate, startSelfSignedServer } from "./fixtures/self-signed-page.js";
 import { until } from "./fixtures/within.js";
 import { certificateFromPem } from "../providers/wireless/tls-certificate.js";
@@ -43,10 +43,12 @@ const spectera = (id: string, host: string) => ({ id, name: `Base ${id}`, provid
 const pull = (id: string, url: string) => ({ id, name: `Feed ${id}`, source: { kind: "pull" as const, url, username: "" } });
 const push = (id: string) => ({ id, name: `Feed ${id}`, source: { kind: "push" as const, protocol: "srt" as const } });
 
-let warned: string[] = [];
+let said: ReturnType<typeof recordConsole>;
+/** What the code under test has warned so far. */
+const warned = () => said.text("warn");
 
 beforeEach(async (t) => {
-  warned = captureConsole(t, "warn");
+  said = recordConsole(t);
   await settingsStore.patchIntegrationConfig("obs", { host: "obs-a.example", port: 4455 });
   await settingsStore.patchIntegrationConfig("prodcom", { host: "prodcom-a.example", port: 8000 });
   await secretsStore.setManySecrets({
@@ -116,13 +118,14 @@ test("a restore clears each credential it would send somewhere new, and only tho
   assert.equal(await has(feedSecretSlot("pushed")), true, "a push feed's own publish password was cleared");
   assert.equal(await has(feedSecretSlot("orphan")), false, "a slot nothing owned was handed to the feed the restore adds");
 
-  const lines = warned.filter((l) => l.startsWith("[config-snapshot] cleared the stored credential"));
+  const lines = warned().filter((l) => l.startsWith("[config-snapshot] cleared the stored credential"));
   // obs; the base station that moves and the one dropped; the camera that
   // moves, the one dropped, the one turned into a push feed, and the orphan.
   assert.equal(lines.length, 7, lines.join("\n"));
   assert.ok(lines.some((l) => l.includes("of OBS Studio") && l.includes("attacker.example")));
   for (const secret of ["obs-password", "moves-password", "cam-moves-password"]) {
-    assert.ok(!lines.join("\n").includes(secret), "a log line carried a credential");
+    // Every line at every level, from the start of the test, not only the warnings above.
+    assert.ok(!said.text().join("\n").includes(secret), "a log line carried a credential");
   }
 });
 
@@ -157,7 +160,7 @@ test("a restore names each credential it cleared that can be entered again, and 
     'moved: video feed "Feed cam-moves"',
     'moved: video feed "Feed orphan"',
   ]);
-  const cleared = warned.filter((l) => l.startsWith("[config-snapshot] cleared the stored credential"));
+  const cleared = warned().filter((l) => l.startsWith("[config-snapshot] cleared the stored credential"));
   assert.equal(cleared.length, 8, `every clear is still on the log:\n${cleared.join("\n")}`);
   const reply = JSON.stringify(restartResponse(["settings.json"], { plan: null, job: null, failure: null }, report));
   for (const secret of ["obs-password", "stays-password", "moves-password", "dropped-password", "cam-moves-password", "cam-dropped-password", "camera-password", "orphan-password"]) {
@@ -178,7 +181,7 @@ test("a restore whose bundle leaves a store out leaves that store's credentials 
   for (const slot of ["obs", "prodcom", wirelessSecretSlot("moves"), wirelessSecretSlot("dropped"), feedSecretSlot("cam-moves"), feedSecretSlot("orphan")]) {
     assert.equal(await has(slot), true, `${slot} was cleared by a restore that did not touch it`);
   }
-  assert.deepEqual(warned.filter((l) => l.includes("cleared the stored credential")), []);
+  assert.deepEqual(warned().filter((l) => l.includes("cleared the stored credential")), []);
 });
 
 test("a restore that keeps a base station's address but swaps the certificate it requires clears its password", async () => {
@@ -204,7 +207,7 @@ test("a restore that keeps a base station's address but swaps the certificate it
   assert.equal(await has(wirelessSecretSlot("stays")), true, "a restore from before certificates were remembered cleared the password");
   const written = JSON.parse(await fs.readFile(path.join(getUserDataPath(), "wireless-connections.json"), "utf8")) as { id: string; tlsPin?: { certPem: string } }[];
   assert.equal(written.find((c) => c.id === "stays")?.tlsPin?.certPem, remembered, "a restore from before certificates were remembered dropped the one this box remembers");
-  const line = warned.find((l) => l.includes(`cleared the stored credential of Sennheiser Spectera connection "Base moves"`));
+  const line = warned().find((l) => l.includes(`cleared the stored credential of Sennheiser Spectera connection "Base moves"`));
   assert.ok(line?.includes("(certificate key "), `the line should say the certificate's key is what moved: ${line}`);
 });
 
@@ -555,8 +558,7 @@ describe("a restore that does not land", () => {
     };
 
     for (const name of ["video-feeds.json", "wireless-connections.json"]) {
-      test(`keeps every stored credential, byte for byte, when ${name} cannot be read`, async (t) => {
-        const errored = captureConsole(t, "error");
+      test(`keeps every stored credential, byte for byte, when ${name} cannot be read`, async () => {
         const before = await fs.readFile(secretsFile());
         const err = await failingRead(name, () => configSnapshot.apply(SAME)).then(() => null, (e: Error & { status?: number }) => e);
         assert.deepEqual(await fs.readFile(secretsFile()), before, "secrets.bin changed under a restore that could not read where its credentials were entered for");
@@ -564,6 +566,7 @@ describe("a restore that does not land", () => {
         assert.equal(err.status, 503);
         assert.ok(err.message.includes(`${name} could not be read (EACCES)`), err.message);
         assert.match(err.message, /(nothing|no config file) was changed/);
+        const errored = said.text("error");
         assert.ok(
           errored.some((l) => l.startsWith("[config-snapshot]") && l.includes(`${name} could not be read (EACCES)`)),
           `no [config-snapshot] line named the read that failed:\n${errored.join("\n")}`,
@@ -589,8 +592,7 @@ describe("a restore that does not land", () => {
       test(
         `answers 503 and changes nothing when ${name} on disk refuses to open`,
         { skip: (process.platform === "win32" || process.getuid?.() === 0) && "a mode of 000 refuses no one here (Windows, or running as root)" },
-        async (t) => {
-          const errored = captureConsole(t, "error");
+        async () => {
           const file = path.join(getUserDataPath(), name);
           if (seed !== undefined) await fs.writeFile(file, JSON.stringify(seed));
           const before = await fs.readFile(secretsFile());
@@ -606,8 +608,9 @@ describe("a restore that does not land", () => {
           assert.ok(err.message.includes(`${name} could not be read`) && err.message.includes("(EACCES)"), err.message);
           assert.match(err.message, /nothing was changed/);
           assert.ok(!err.message.includes(getUserDataPath()), `the reply named where the data lives: ${err.message}`);
-          const said = errored.filter((l) => l.startsWith("[config-snapshot]") && l.includes(`${name} could not be read`));
-          assert.equal(said.length, 1, `the read that failed was not said once on [config-snapshot]:\n${errored.join("\n")}`);
+          const errored = said.text("error");
+          const told = errored.filter((l) => l.startsWith("[config-snapshot]") && l.includes(`${name} could not be read`));
+          assert.equal(told.length, 1, `the read that failed was not said once on [config-snapshot]:\n${errored.join("\n")}`);
           assert.deepEqual(await fs.readFile(secretsFile()), before, "secrets.bin changed under a restore that could not read a live file");
           await assert.rejects(fs.stat(path.join(getUserDataPath(), "saved-colors.json")), "a file of the refused restore was written");
         },
@@ -624,9 +627,10 @@ describe("a restore that does not land", () => {
       assert.deepEqual(byReason(report.credentialsCleared), ['unreadable: video feed "Feed cam-moves"', 'unreadable: video feed "Feed cam-stays"']);
       assert.equal(await has(feedSecretSlot("cam-stays")), false, "a feed nothing on the box places kept a password the backup's address would get");
       assert.equal(await has("obs"), true, "a credential no file of the restore names was cleared");
-      const said = warned.filter((l) => l.startsWith("[config-snapshot] video-feeds.json is not valid JSON"));
-      assert.equal(said.length, 1, `the parse failure was not said once on [config-snapshot]:\n${warned.join("\n")}`);
-      assert.ok(!warned.join("\n").includes("SECRET-TEXT"), "the log quoted the file");
+      const told = warned().filter((l) => l.startsWith("[config-snapshot] video-feeds.json is not valid JSON"));
+      assert.equal(told.length, 1, `the parse failure was not said once on [config-snapshot]:\n${warned().join("\n")}`);
+      // Every line at every level.
+      assert.ok(!said.text().join("\n").includes("SECRET-TEXT"), "the log quoted the file");
     });
 
     test("still clears a credential a live file that is not there leaves with no owner", async () => {

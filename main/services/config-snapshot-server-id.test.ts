@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { describe, it, afterEach, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-restore-id-", { home: true });
@@ -184,7 +184,9 @@ describe("screen bindings on a restore", () => {
   const theirPi = [{ id: "pi-theirs", token: "", outputId: "display-2", label: "Their Pi", macs: [] }];
   const ourScreens = [{ id: "display-2", name: "Lobby TV", viewId: null }];
   const theirScreens = [{ id: "display-2", name: "Left Mic Display", viewId: null }];
-  let logged: string[] = [];
+  let heard: ReturnType<typeof recordConsole>;
+  /** What the code under test has logged so far. */
+  const logged = () => heard.text("log");
 
   async function live(devices: unknown[]) {
     await fs.writeFile(SETTINGS, JSON.stringify({ appName: "Live", serverId: OWN, outputs: ourScreens }), "utf8");
@@ -193,7 +195,6 @@ describe("screen bindings on a restore", () => {
   const bindings = async () => (JSON.parse(await fs.readFile(DEVICES, "utf8")) as { id: string }[]).map((d) => d.id);
 
   afterEach(async () => {
-    logged = [];
     quiet();
     await fs.rm(SETTINGS, { force: true });
     await fs.rm(DEVICES, { force: true });
@@ -201,15 +202,15 @@ describe("screen bindings on a restore", () => {
 
   it("KEEPING THIS SERVER'S ID RELEASES ITS BINDINGS: the Lobby Pi does not end up on the config's display-2", async (t) => {
     await live(lobbyPi);
-    logged = captureConsole(t, "log");
+    heard = recordConsole(t);
     await configSnapshot.apply(
       snapshotOf({ "settings.json": { appName: "Restored", serverId: OTHER, outputs: theirScreens }, "kiosk-devices.json": theirPi }),
       KEEP,
     );
     assert.deepEqual(await bindings(), [], "the Lobby Pi is still bound to display-2, which is now the config's Left Mic Display");
     assert.ok(
-      logged.some((l) => l.includes("[config-snapshot] restore: released pi-lobby") && l.includes("display-2")),
-      `no [config-snapshot] line named the released device: ${JSON.stringify(logged)}`,
+      logged().some((l) => l.includes("[config-snapshot] restore: released pi-lobby") && l.includes("display-2")),
+      `no [config-snapshot] line named the released device: ${JSON.stringify(logged())}`,
     );
   });
 
@@ -236,14 +237,14 @@ describe("screen bindings on a restore", () => {
     // kiosk-devices.json. Its screens still replace this server's, and the Lobby
     // Pi would otherwise land on the config's display-2.
     await live(lobbyPi);
-    logged = captureConsole(t, "log");
+    heard = recordConsole(t);
     await configSnapshot.apply(
       snapshotOf({ "settings.json": { appName: "Restored", serverId: OTHER, outputs: theirScreens } }),
       REPLACE,
     );
     assert.equal(await writtenServerId(), OTHER);
     assert.deepEqual(await bindings(), [], "the Lobby Pi is still bound to display-2, which is now the config's Left Mic Display");
-    assert.ok(logged.some((l) => l.includes("[config-snapshot] restore: released pi-lobby")), JSON.stringify(logged));
+    assert.ok(logged().some((l) => l.includes("[config-snapshot] restore: released pi-lobby")), JSON.stringify(logged()));
   });
 
   it("this server's own config with no bindings in it leaves this server's alone", async () => {
@@ -303,10 +304,11 @@ describe("stage plot links on a restore", () => {
     overrides: [],
   };
   const restoredPublish = async () => (JSON.parse(await fs.readFile(STAGEPLOTS, "utf8")) as typeof published).venues[0]!.publish;
-  let logged: string[] = [];
+  let heard: ReturnType<typeof recordConsole>;
+  /** What the code under test has logged so far. */
+  const logged = () => heard.text("log");
 
   afterEach(async () => {
-    logged = [];
     quiet();
     await fs.rm(SETTINGS, { force: true });
     await fs.rm(STAGEPLOTS, { force: true });
@@ -314,11 +316,12 @@ describe("stage plot links on a restore", () => {
 
   it("KEEPING THIS SERVER'S ID brings the venues back unpublished, and says so", async (t) => {
     await fs.writeFile(SETTINGS, JSON.stringify({ appName: "Live", serverId: OWN }), "utf8");
-    logged = captureConsole(t, "log");
+    heard = recordConsole(t);
     await configSnapshot.apply(snapshotOf({ "settings.json": { appName: "Restored", serverId: OTHER }, "stageplots.json": published }), KEEP);
     assert.equal(await restoredPublish(), undefined, "a second server came back publishing the first one's link");
-    assert.ok(logged.some((l) => l.includes("[config-snapshot] restore: 1 stage plots venue comes back unpublished")), JSON.stringify(logged));
-    assert.equal(logged.some((l) => l.includes(SECRET)), false, "the restore logged a secret");
+    assert.ok(logged().some((l) => l.includes("[config-snapshot] restore: 1 stage plots venue comes back unpublished")), JSON.stringify(logged()));
+    // Every line at every level, not only log: the secret is in none.
+    assert.equal(heard.text().some((l) => l.includes(SECRET)), false, "the restore logged a secret");
   });
 
   it("TAKING THE CONFIG'S ID keeps the links: this box replaces the one that published them", async () => {

@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { writeFileSync } from "node:fs";
 import fsp from "node:fs/promises";
 import * as path from "node:path";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { failRenames, tearing } from "./fixtures/tear-writes.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -64,7 +64,7 @@ afterEach(async () => {
 
 describe("a backup", () => {
   it("is refused, naming the file, when a config store does not parse", async (t) => {
-    const lines = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     await fsp.writeFile(at("notes.json"), '{"secret-ish": PLAINTEXT', "utf8");
     await assert.rejects(
       () => configSnapshot.build(),
@@ -75,7 +75,8 @@ describe("a backup", () => {
       },
       "a backup that leaves out a store must not report success",
     );
-    assert.ok(!lines.some((l) => l.includes("PLAINTEXT")), "a log line quoted the file's text");
+    // Every line at every level: the file's text is in none of them.
+    assert.ok(!heard.text().some((l) => l.includes("PLAINTEXT")), "a log line quoted the file's text");
   });
 
   it("still carries a store that parses", async () => {
@@ -121,7 +122,7 @@ describe("a restore that fails part-way", () => {
   });
 
   it("puts back the exact bytes of every file it had already replaced, and removes one it created", async (t) => {
-    const lines = captureConsole(t, "warn", "error", "log");
+    const heard = recordConsole(t);
     // The second rename into place fails: the first file has really been replaced.
     await failRenames(
       (to) => path.basename(to) === "saved-colors.json",
@@ -140,6 +141,7 @@ describe("a restore that fails part-way", () => {
     assert.equal(await read("rosstalk-settings.json"), PRIOR, "the replaced file was not put back byte for byte");
     assert.equal(await exists("notes.json"), false, "a file the restore created was left behind");
     assert.equal(await exists("saved-colors.json"), false);
+    const lines = heard.text("warn", "error", "log");
     assert.ok(lines.some((l) => l.startsWith("[config-snapshot]") && l.includes("rolled back")), `no [config-snapshot] line said so: ${lines.join(" | ")}`);
   });
 
@@ -281,12 +283,12 @@ describe("a restore's id floors and ids", () => {
     ["a fraction", 2.5],
   ] as const) {
     it(`does not write a view floor of ${label}`, async (t) => {
-      const lines = captureConsole(t, "warn");
+      const heard = recordConsole(t);
       await configSnapshot.apply(snapshotOf({ "settings.json": { appName: "R", idFloors: { view: floor } } }));
       const view = (await writtenFloors()).view;
       // Dropped to what the bundle itself supports: the first view, 1.
       assert.equal(view, 1, `a floor of ${label} was restored as ${String(view)}: the second Add view would hang`);
-      assert.ok(lines.some((l) => l.includes("[config-snapshot]") && l.includes("view")), "the dropped floor was not said");
+      assert.ok(heard.text("warn").some((l) => l.includes("[config-snapshot]") && l.includes("view")), "the dropped floor was not said");
     });
   }
 
@@ -331,7 +333,7 @@ describe("a restore's id floors and ids", () => {
 
 describe("the saved snapshots list", () => {
   it("lists the readable ones and says which it skipped, never throwing", async (t) => {
-    const lines = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     const saved = await configSnapshot.save("Real");
     assert.ok(saved);
     await fsp.writeFile(path.join(TMP, "snapshots", "empty-1.json"), "{}", "utf8");
@@ -340,12 +342,12 @@ describe("the saved snapshots list", () => {
     const list = await configSnapshot.list();
     assert.deepEqual(list.map((m) => m.name), ["Real"]);
     for (const f of ["empty-1.json", "empty-2.json", "garbled.json"]) {
-      assert.ok(lines.some((l) => l.startsWith("[config-snapshot]") && l.includes(f)), `${f} was skipped without a line`);
+      assert.ok(heard.text("warn").some((l) => l.startsWith("[config-snapshot]") && l.includes(f)), `${f} was skipped without a line`);
     }
     // Said once per file, not on every page load.
-    const before = lines.length;
+    const before = heard.text("warn").length;
     await configSnapshot.list();
-    assert.equal(lines.length, before, "the same skipped file was said again on the next list");
+    assert.equal(heard.text("warn").length, before, "the same skipped file was said again on the next list");
     // Never deleted: they are the operator's to look at.
     assert.equal(await exists("snapshots/garbled.json"), true);
   });
@@ -355,9 +357,10 @@ describe("screen bindings in a restore", () => {
   const devices = [{ id: "dev-1", token: "", outputId: "display-2", label: "Lobby", macs: [] }];
 
   it("says so when a bundle's bindings are not restored because it carries no settings.json", async (t) => {
-    const lines = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     const applied = await configSnapshot.apply(snapshotOf({ "kiosk-devices.json": devices, "rosstalk-settings.json": { simulate: true } }));
     assert.ok(!applied.includes("kiosk-devices.json"));
+    const lines = heard.text("warn");
     assert.ok(
       lines.some((l) => l.startsWith("[config-snapshot]") && l.includes("kiosk-devices.json") && l.includes("settings.json")),
       `the dropped bindings were not said: ${lines.join(" | ")}`,
@@ -365,8 +368,9 @@ describe("screen bindings in a restore", () => {
   });
 
   it("says so when the config names no server id to bind them to", async (t) => {
-    const lines = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     await configSnapshot.apply(snapshotOf({ "settings.json": { appName: "R" }, "kiosk-devices.json": devices }));
+    const lines = heard.text("warn");
     assert.ok(
       lines.some((l) => l.startsWith("[config-snapshot]") && l.includes("kiosk-devices.json") && l.includes("not restored")),
       `the dropped bindings were not said: ${lines.join(" | ")}`,
@@ -374,7 +378,7 @@ describe("screen bindings in a restore", () => {
   });
 
   it("names released screens and the server id only once the restore has landed", async (t) => {
-    const lines = captureConsole(t, "warn", "error", "log");
+    const heard = recordConsole(t);
     await fsp.writeFile(at("settings.json"), JSON.stringify({ serverId: "11111111-1111-4111-8111-111111111111" }), "utf8");
     await fsp.writeFile(at("kiosk-devices.json"), JSON.stringify(devices), "utf8");
     const bundle = snapshotOf({ "settings.json": { appName: "R", serverId: "22222222-2222-4222-8222-222222222222" }, "saved-colors.json": ["#ff0000"] });
@@ -384,12 +388,13 @@ describe("screen bindings in a restore", () => {
         await assert.rejects(() => configSnapshot.apply(bundle), /rolled back/);
       },
     );
-    const said = (what: RegExp) => lines.some((l) => l.startsWith("[config-snapshot]") && what.test(l));
+    const lines = () => heard.text("warn", "error", "log");
+    const said = (what: RegExp) => lines().some((l) => l.startsWith("[config-snapshot]") && what.test(l));
     assert.ok(!said(/released dev-1/), "a rolled-back restore said it released a screen it left bound");
     assert.ok(!said(/kept this server's id/), "a rolled-back restore said what it did with the server id");
     // And a restore that lands still says both.
     await configSnapshot.apply(bundle);
-    assert.ok(said(/released dev-1/) && said(/kept this server's id/), `a landed restore did not say so: ${lines.join(" | ")}`);
+    assert.ok(said(/released dev-1/) && said(/kept this server's id/), `a landed restore did not say so: ${lines().join(" | ")}`);
   });
 });
 
@@ -514,7 +519,7 @@ describe("automatic backups after a restore that did not land", () => {
   }
 
   it("are not held once a rolled-back restore is over", async (t) => {
-    captureConsole(t, "warn", "error", "log");
+    recordConsole(t);
     await failRenames(
       (to) => path.basename(to) === "saved-colors.json",
       async () => {
@@ -525,7 +530,7 @@ describe("automatic backups after a restore that did not land", () => {
   });
 
   it("are not held once a restore is refused for a writer that could not be paused", async (t) => {
-    captureConsole(t, "warn", "error", "log");
+    recordConsole(t);
     t.mock.method(livePoller, "pause", async () => {
       throw new Error("it would not stop");
     });

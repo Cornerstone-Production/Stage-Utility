@@ -7,11 +7,13 @@ import fsp from "node:fs/promises";
 import * as path from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { failRenames } from "./fixtures/tear-writes.js";
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("config-snapshot-routes-failure-", { home: true });
+const said = recordConsole();
 
 const { RemoteServer } = await import("./remote-server.js");
 const { livePoller } = await import("./live-poller.js");
@@ -22,19 +24,13 @@ const { configSnapshot } = await import("./config-snapshot.js");
 pcoHttp.configure(null, null);
 
 let server: SocketServer;
-const realWarn = console.warn;
-const realError = console.error;
 
 before(async () => {
-  console.warn = () => {};
-  console.error = () => {};
   server = await serveOnSocket(new RemoteServer().handle);
 });
 
 after(async () => {
   await server.close();
-  console.warn = realWarn;
-  console.error = realError;
 });
 
 afterEach(async () => {
@@ -103,17 +99,16 @@ describe("a recall of a saved snapshot whose file cannot be read", () => {
       assert.ok(meta, "no snapshot saved");
       await fsp.writeFile(live, '{ "simulate":true }\n', "utf8");
       const file = path.join(TMP, "snapshots", `${meta.id}.json`);
-      const lines: string[] = [];
-      console.error = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+      said.lines.length = 0;
       await fsp.chmod(file, 0o000);
       try {
         const r = await server.send("POST", `/api/config/snapshots/${meta.id}/recall`, { headers: { "Content-Type": "application/json" }, body: "{}" });
         assert.equal(r.status, 503, r.body);
         assert.match(errorOf(r.body), new RegExp(`nothing was changed: snapshot ${meta.id}\\.json could not be read \\(EACCES\\)`));
         assert.equal(await fsp.readFile(live, "utf8"), '{ "simulate":true }\n', "the live file changed");
+        const lines = said.text("error");
         assert.equal(lines.filter((l) => l.startsWith("[config-snapshot]") && l.includes(`${meta.id}.json`)).length, 1, lines.join(" / "));
       } finally {
-        console.error = () => {};
         await fsp.chmod(file, 0o600);
         await configSnapshot.delete(meta.id);
       }
