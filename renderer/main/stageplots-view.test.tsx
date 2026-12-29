@@ -344,6 +344,25 @@ describe("/stageplots", () => {
     assert.deepEqual(venueNames(), ["Room One", "Room Two Renamed", "Hall Away"]);
   });
 
+  test("when the read after an outage fails, it is made again until the change is drawn", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await mount();
+    FakeEventSource.last!.open();
+    FakeEventSource.last!.drop();
+    DOC.venues[2].name = "Room Two Renamed";
+    DOC_FAILS = true;
+    await act(async () => FakeEventSource.last!.open());
+    await act(async () => t.mock.timers.tick(2000));
+    await settle();
+    assert.match(document.body.textContent!, /Couldn't refresh the stage plots; showing the last ones read\./);
+    DOC_FAILS = false;
+    await act(async () => t.mock.timers.tick(2000));
+    await settle();
+    FakeEventSource.last!.drop(); // stops the stream's silence clock, a mocked timer
+    assert.deepEqual(venueNames(), ["Room One", "Room Two Renamed", "Hall Away"]);
+    assert.doesNotMatch(document.body.textContent!, /Couldn't refresh/);
+  });
+
   test("a read that lands after a broadcast does not put the older document back", async () => {
     // The read is held until after a change has been broadcast; the read's
     // answer was built before that change, so the change must stand.
