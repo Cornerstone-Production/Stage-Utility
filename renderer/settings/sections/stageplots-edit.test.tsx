@@ -871,10 +871,38 @@ describe("/stageplots/edit", () => {
     });
     await settle();
     await settle();
-    // Not asserted: a saved rename re-renders the tab and its trigger is a new element, so there is no trigger left to hand focus back to.
+    assert.equal(document.activeElement?.getAttribute("aria-label"), "Plot actions", "focus is back on the tab's menu button, not on the page");
     assert.deepEqual(writes(), ["PATCH /api/stageplots/plots/p-1"]);
     assert.deepEqual(sent()[0].body, { name: "Renamed" });
     assert.equal(tabs()[0].textContent, "Renamed");
+  });
+
+  test("Escape in a rename from the menu puts focus back on the tab's menu button", async () => {
+    await mount();
+    await openMenu();
+    await click(screen.getByRole("menuitem", { name: "Rename" }));
+    const field = screen.getByLabelText("Plot name") as HTMLInputElement;
+    await act(async () => {
+      fireEvent.keyDown(field, { key: "Escape" });
+    });
+    await settle();
+    await settle();
+    assert.equal(document.activeElement?.getAttribute("aria-label"), "Plot actions", "focus is back on the tab's menu button, not on the page");
+    assert.deepEqual(writes(), []);
+  });
+
+  test("clicking elsewhere ends a rename from the menu without pulling focus back", async () => {
+    await mount();
+    await openMenu();
+    await click(screen.getByRole("menuitem", { name: "Rename" }));
+    const elsewhere = screen.getByLabelText("Venue name") as HTMLInputElement;
+    await act(async () => {
+      elsewhere.focus();
+    });
+    await settle();
+    await settle();
+    assert.ok(document.activeElement === elsewhere, "focus stays where the user clicked");
+    assert.equal(screen.queryByLabelText("Plot name"), null, "the rename ended");
   });
 
   test("the fade is sent once when the slider is let go and then left", async () => {
