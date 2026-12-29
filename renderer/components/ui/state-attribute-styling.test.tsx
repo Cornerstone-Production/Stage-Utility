@@ -84,16 +84,18 @@ function assertActiveLookApplies(el: Element, what: string): void {
 }
 
 describe("a checked control inside a Tooltip still paints as checked", () => {
-  test("Checkbox", () => {
-    const { container } = render(
-      <Tooltip label="Counted in the service timers">
-        <Checkbox checked onCheckedChange={() => {}} />
-      </Tooltip>,
-    );
-    const box = container.querySelector('[role="checkbox"]');
-    assert.ok(box, "no checkbox rendered");
-    assertActiveLookApplies(box, "Checkbox in a Tooltip");
-  });
+  for (const [name, checked] of [["Checkbox", true], ["Checkbox, partly ticked", "indeterminate"]] as const) {
+    test(name, () => {
+      const { container } = render(
+        <Tooltip label="Counted in the service timers">
+          <Checkbox checked={checked} onCheckedChange={() => {}} />
+        </Tooltip>,
+      );
+      const box = container.querySelector('[role="checkbox"]');
+      assert.ok(box, "no checkbox rendered");
+      assertActiveLookApplies(box, `${name} in a Tooltip`);
+    });
+  }
 
   test("Radio", () => {
     // The tooltip goes on the ITEM, which is how you label one radio among

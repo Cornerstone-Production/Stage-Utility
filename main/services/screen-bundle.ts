@@ -78,6 +78,13 @@ export function bundleScreenProblem(raw: unknown, i: number, viewIds: ReadonlySe
   return null;
 }
 
+/** The views a file is about, by its own ids: the rest came along because one of these embeds
+ *  them. A file of one view, or from before `roots`, has only its first; one of screens with
+ *  no `roots` is about them all. */
+export function bundleRoots(bundle: ViewBundle): string[] {
+  return bundle.roots?.length ? bundle.roots : bundle.views.slice(0, bundle.screens ? undefined : 1).map((v) => v.id);
+}
+
 /** Only the entries of `record` whose key is kept. */
 function pickKeys<T>(record: Record<string, T> | undefined, keep: ReadonlySet<string>): Record<string, T> {
   return Object.fromEntries(Object.entries(record ?? {}).filter(([key]) => keep.has(key)));
