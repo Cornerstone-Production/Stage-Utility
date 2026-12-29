@@ -43,7 +43,7 @@ function input(answered: Source | null): Input {
     youtubeStatus: status("youtubeStatus"),
     scoresStatus: status("scoresStatus"),
     messagesStatus: status("messagesStatus"),
-    baptismStatus: status("baptismStatus"),
+    baptismStatus: { ...status("baptismStatus"), error: null, retry: () => {} },
     cuesStatus: status("cuesStatus"),
     // `failed` is lit alongside `known`, so a failure flag read off another
     // hook shows up in the one-source-at-a-time tests below.
