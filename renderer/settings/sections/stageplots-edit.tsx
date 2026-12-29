@@ -523,7 +523,9 @@ function EditorBody({
   // move the canvas under the pointer and the item would jump across the plot,
   // so a gesture that began on a clean draft brings it up when it ends.
   const showBanner = dirty && !(draft.gesture && sameItems(draft.gesture.items, draft.savedItems));
-  const keeper = useDraftKeeper({ plotId: plot?.id ?? null, items: draft.items, dirty, baseVersion: base, onKept: drafts.kept, onDropped: drafts.dropped, onWriting: drafts.writing });
+  // Its own Save takes the draft off the server, and one the saved plot already matches needs none.
+  const held = !plot || saving || keptDrafts.has(plot.id) || sameItems(draft.items, plot.items);
+  const keeper = useDraftKeeper({ plotId: plot?.id ?? null, items: draft.items, dirty, baseVersion: base, held, onKept: drafts.kept, onDropped: drafts.dropped, onWriting: drafts.writing });
   /** The kept draft this plot opened with, while nothing has changed since: the banner says when it is from. */
   const [restored, setRestored] = useState<{ plotId: string; savedAt: string } | null>(null);
   /** The plot the draft was loaded for: the render that picks another still holds the one before, and the first render none. */
@@ -725,12 +727,17 @@ function EditorBody({
           <UnsavedBanner
             className="mb-3"
             saving={saving}
-            marker={<BannerDot tone={keeper.status.kind === "failed" ? "danger" : "warn"} />}
+            marker={<BannerDot tone={keeper.status.kind === "failed" || keeper.status.kind === "lost" ? "danger" : "warn"} />}
             message={
               keeper.status.kind === "failed" ? (
                 <>
                   Unsaved changes to <b className="font-medium text-fg">{where}</b>. <b className="font-medium text-danger-11">The draft could not be kept</b> (
                   {keeper.status.reason}); leaving now loses it. Trying again.
+                </>
+              ) : keeper.status.kind === "lost" ? (
+                <>
+                  Unsaved changes to <b className="font-medium text-fg">{where}</b>. <b className="font-medium text-danger-11">The draft is no longer kept</b> (the plot
+                  was saved, or the draft discarded, elsewhere); leaving now loses it.
                 </>
               ) : (
                 <>

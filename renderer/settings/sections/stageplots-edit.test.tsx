@@ -1931,6 +1931,9 @@ describe("the kept draft", () => {
       assert.equal(closing(), true, "it let the tab close before the change was kept");
       await until(isKept, "the draft to be kept");
       assert.equal(closing(), false, "it asked although the change is kept");
+      DRAFTS = [];
+      await act(async () => announceDrafts());
+      assert.equal(closing(), true, "it let the tab close with the draft gone from the server");
     } finally {
       cleanup();
       history.destroy();
@@ -2065,6 +2068,102 @@ describe("the kept draft", () => {
     assert.deepEqual(ids(), []);
     assert.doesNotMatch(document.body.textContent!, /This plot was saved elsewhere/);
     assert.equal((screen.getByTestId("undo") as HTMLButtonElement).disabled, true, "Undo brings back items drawn on the older version");
+  });
+
+  /** Another desk saved, or discarded, the draft this page has open. */
+  async function draftGoes(): Promise<void> {
+    DRAFTS = [];
+    await act(async () => announceDrafts());
+    await settle();
+  }
+  const LOST = /The draft is no longer kept \(the plot was saved, or the draft discarded, elsewhere\); leaving now loses it\./;
+
+  test("a kept draft another desk's save took off the server is not called kept, and is not stored again by itself or as the page closes", async () => {
+    await mount();
+    await addFromPalette("box");
+    await until(isKept, "the draft to be kept");
+    DOC.plots[0] = { ...DOC.plots[0], items: [item({ id: "theirs" })], version: 1 };
+    await act(async () => broadcast());
+    await draftGoes();
+    assert.equal(isKept(), false, "the banner still says Draft kept");
+    assert.match(document.body.textContent!, LOST);
+    window.dispatchEvent(new Event("pagehide"));
+    await wait(1200);
+    assert.deepEqual(draftWrites(), ["PUT /api/stageplots/plots/p-1/draft"]);
+    // That desk goes on, and keeps a draft of its own: still not this one.
+    DRAFTS = [kept({ savedAt: "2026-11-14T15:00:00.000Z" })];
+    await act(async () => announceDrafts());
+    await settle();
+    assert.match(document.body.textContent!, LOST);
+    await click(screen.getByRole("button", { name: "Discard" }));
+    await settle();
+    assert.equal(DRAFTS.length, 1, "discarding here deleted the other desk's draft");
+  });
+
+  test("switching plot with a draft that went asks first, and Cancel keeps the changes", async () => {
+    await mount();
+    const mine = await addFromPalette("box");
+    await until(isKept, "the draft to be kept");
+    await draftGoes();
+    await click(tabs()[1]);
+    const asked = screen.getByRole("alertdialog");
+    assert.match(asked.textContent!, /Discard unsaved changes\?/);
+    await click(within(asked).getByRole("button", { name: "Cancel" }));
+    assert.ok(drawn(mine));
+    assert.deepEqual(DRAFTS, []);
+  });
+
+  test("a kept draft is still called kept after looking at another plot and coming back, and Discard deletes it", async () => {
+    await mount();
+    await addFromPalette("box");
+    await until(isKept, "the draft to be kept");
+    for (const tab of [1, 0, 1, 0]) {
+      await click(tabs()[tab]);
+      await settle();
+      assert.equal(screen.queryByRole("alertdialog"), null, "leaving asked about a draft the server has");
+      assert.doesNotMatch(document.body.textContent!, LOST);
+    }
+    await click(screen.getByRole("button", { name: "Discard draft" }));
+    await settle();
+    assert.deepEqual(DRAFTS, [], "the discarded draft stayed on the server");
+  });
+
+  test("this page's own Save, its draft gone before the answer, never says the draft went elsewhere", async () => {
+    await mount();
+    await addFromPalette("box");
+    await until(isKept, "the draft to be kept");
+    let release!: () => void;
+    ITEMS_HOLD = new Promise((r) => (release = r));
+    await click(screen.getByRole("button", { name: "Save" }));
+    // The server saves a linked point under its patch name of now, so the saved items need not be the page's own.
+    DOC.plots[0] = { ...DOC.plots[0], items: DOC.plots[0].items.map((it) => ({ ...it, label: "As saved" })) };
+    await act(async () => broadcast());
+    await act(async () => announceDrafts());
+    assert.deepEqual(DRAFTS, []);
+    assert.doesNotMatch(document.body.textContent!, LOST);
+    ITEMS_HOLD = null;
+    await act(async () => release());
+    await settle();
+    assert.equal(banner(), null);
+  });
+
+  test("the next change after a draft went is kept, and the banner says so", async () => {
+    await mount();
+    await addFromPalette("box");
+    await until(isKept, "the draft to be kept");
+    await draftGoes();
+    await addFromPalette("circle");
+    await until(isKept, "the next change to be kept");
+    assert.equal(DRAFTS[0].items.length, 2);
+  });
+
+  test("an open draft another desk saved as it is has nothing to lose, so nothing warns", async () => {
+    DRAFTS = [kept()];
+    await mount();
+    DOC.plots[0] = { ...DOC.plots[0], items: DRAFTS[0].items, version: 1 };
+    await act(async () => broadcast());
+    await draftGoes();
+    assert.doesNotMatch(document.body.textContent!, LOST);
   });
 
   test("a draft the server cannot take turns the banner red, is tried again, and is kept once it can", async () => {
