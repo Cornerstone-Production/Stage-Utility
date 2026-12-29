@@ -1010,7 +1010,7 @@ the ServiceCue layouts or roles, `{epoch, seq}`: a page reads both lists again o
 
 **Pushed only when something happens:**
 
-`prodcom:transcript` · `prodcom:channels` · `slots:devices` · `integrations:state-changed` ·
+`pvp:time` (`{layers: [{uuid, remainingSec}]}`, each playing clip's time left, once a second while a clip plays; sent only while a client names it in its channel list, and not on a read that sent `pvp:status`) · `prodcom:transcript` · `prodcom:channels` · `slots:devices` · `integrations:state-changed` ·
 `wireless:connections-changed` · `osc:targets-changed` ·
 `rosstalk:targets-changed` · `scores:favourites-changed` ·
 `rosstalk:simulated` · `automation:rules` · `cues` · `cues:all` ·

@@ -938,7 +938,9 @@ work is efficient from the start rather than optimised later.
   connection (`/api/events`, read with `onNotification(channel)`). A feature adds
   a named channel to it; it never opens its own `EventSource` or socket.
 - **Broadcast on change, not on a timer.** Anything the browser can derive
-  (countdowns, clocks) is sent when it changes, plus a slow keepalive. A
+  (countdowns, clocks) is sent when it changes, plus a slow keepalive. A time a
+  device keeps, which can stop or jump, is not derivable: `pvp:time` sends it, to
+  the pages that name it. A
   change-driven channel needs a matching hydration read, or a freshly loaded page
   shows "offline" until the next change.
 - **Idle when unwatched.** A producer of display-only data checks
