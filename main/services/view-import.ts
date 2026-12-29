@@ -8,11 +8,19 @@
 import { randomUUID } from "node:crypto";
 import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
-import { firstFree } from "./first-free.js";
+import { freeName } from "./first-free.js";
 
-import { remapBundle } from "./view-remap.js";
+import { remapBundle, rewriteFeedIds } from "./view-remap.js";
+import { planBundleFeeds, type BundleFeedPlan } from "./video/bundle-feeds.js";
+import { MAX_FEEDS } from "./video/feed-input.js";
+import { loadFeedsFile } from "./video/feed-store.js";
+import { assertVideoBundle, VIDEO_FEEDS_BUNDLE_KIND } from "./video/feed-transfer.js";
+import { videoService } from "./video/video-service.js";
 import { collectRefsFrom } from "./view-refs.js";
 import { runActionButtonMigration } from "./action-button-migration.js";
+import { bundleScreenProblem, carriedFields, MAX_BUNDLE_SCREENS, pruneBundle, slugOf } from "./screen-bundle.js";
+import { messagingStore } from "./messaging-store.js";
+import { plural } from "./plural.js";
 import { checkViewFields, viewsStore } from "./views-store.js";
 import { stageController } from "./stage-controller.js";
 import { settingsStore } from "./settings-store.js";
@@ -38,9 +46,11 @@ import { hasLegacyGridFields, migrateBoards, withFreshIds } from "./slot-boards.
 import { walkLayoutObjects } from "./layout-walk.js";
 import { MAX_VIEW_NAME } from "../types/views.js";
 import type { PatchFile, Slot } from "../types/stage.js";
-import type { ViewBundle, ImportReport } from "../types/view-bundle.js";
-import type { View } from "../types/views.js";
+import { clampTextSize } from "../types/text-size.js";
+import type { BundleInclude, BundleScreen, ImportReport, UnresolvableRef, ViewBundle } from "../types/view-bundle.js";
+import type { Output, View } from "../types/views.js";
 import { readNotes } from "../types/notes.js";
+import { DEFAULT_VIDEO_PORTS } from "../types/video.js";
 
 /**
  * Everything checked BEFORE anything is written.
@@ -53,13 +63,15 @@ import { readNotes } from "../types/notes.js";
 function assertBundle(b: unknown): asserts b is ViewBundle {
   if (!isRecord(b)) throw new Error("import — not a JSON object");
   const o = b;
-  if (o.kind !== "stage-utility-view") {
+  if (o.kind !== "stage-utility-view" && o.kind !== "stage-utility-screens") {
     // Named, because picking the config snapshot by mistake is the likely error
     // and "invalid file" would teach nobody anything.
     throw new Error(`import — this is a "${String(o.kind)}" file, not a view export`);
   }
   if (o.version !== 1) throw new Error(`import — unsupported version ${String(o.version)}`);
-  if (!Array.isArray(o.views) || o.views.length === 0) throw new Error("import — no views in the file");
+  const withScreens = o.kind === "stage-utility-screens";
+  // A file of screens that show nothing has no views to carry.
+  if (!Array.isArray(o.views) || (o.views.length === 0 && !withScreens)) throw new Error("import — no views in the file");
 
   const seenIds = new Set<string>();
   for (const raw of o.views as unknown[]) {
@@ -80,6 +92,11 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
       throw new Error(`import — view "${cutText(v.name as string, 80)}": its ${field} ${problem} (it is ${cutText(JSON.stringify(value) ?? String(value), 80)})`);
     });
   }
+
+  if (withScreens) assertScreens(o.screens, seenIds);
+  else if (o.screens !== undefined) throw new Error('import — a "stage-utility-view" file holds no screens, and this one lists some');
+
+  if (o.feeds !== undefined) assertFeeds(o.feeds);
 
   const sd = o.sideData as Record<string, unknown> | undefined;
   if (sd != null && typeof sd !== "object") throw new Error("import — sideData is not an object");
@@ -188,6 +205,139 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
   }
 }
 
+/** A file's screens, each held to what a config restore takes and showing a view in `viewIds`. */
+function assertScreens(list: unknown, viewIds: ReadonlySet<string>): void {
+  if (!Array.isArray(list) || list.length === 0) throw new Error("import — no screens in the file");
+  if (list.length > MAX_BUNDLE_SCREENS) throw new Error(`import — the file holds ${list.length} screens; one import takes at most ${MAX_BUNDLE_SCREENS}`);
+  const seen = new Set<string>();
+  for (const [i, raw] of list.entries()) {
+    const problem = bundleScreenProblem(raw, i, viewIds);
+    if (problem) throw new Error(`import — ${problem}`);
+    const { id } = raw as BundleScreen;
+    if (seen.has(id)) throw new Error(`import — the file has two screens with id ${cutText(id, 80)}`);
+    seen.add(id);
+  }
+}
+
+/**
+ * A file's video feeds, held to the rules of the feeds' own import. A password refuses the
+ * file: an export never writes one, so it came from somewhere that would expect it kept. A
+ * feed whose own content this server cannot take is not refused here: planBundleFeeds says
+ * why, and that one feed is left out, as the feeds' own import does.
+ */
+function assertFeeds(list: unknown): void {
+  try {
+    assertVideoBundle({ kind: VIDEO_FEEDS_BUNDLE_KIND, version: 1, feeds: list }, DEFAULT_VIDEO_PORTS);
+  } catch (err) {
+    throw new Error(`import — the video feeds: ${errorMessage(err)}`, { cause: err });
+  }
+  for (const feed of list as Record<string, unknown>[]) {
+    const id = String(feed.id);
+    if (typeof feed.name !== "string" || !isRecord(feed.source)) throw new Error(`import — video feed ${id} has no name or source`);
+    if (Object.hasOwn(feed, "password") || Object.hasOwn(feed.source, "password")) {
+      throw new Error(`import — video feed ${id} has a password in it, which this file may not carry; take it out, and type it in on Video feeds after the import`);
+    }
+    if (feed.needsPassword !== undefined && feed.needsPassword !== true) throw new Error(`import — video feed ${id}'s needsPassword must be true, or left out`);
+  }
+}
+
+/** Refuse, before anything is written, an import whose new feeds would pass the most a server keeps. */
+function assertRoomForFeeds(plan: readonly BundleFeedPlan[], here: number): void {
+  const adding = plan.filter((p) => p.outcome === "add").length;
+  if (adding > 0 && here + adding > MAX_FEEDS) {
+    throw new Error(`import — this server keeps at most ${MAX_FEEDS} video feeds and has ${here}; the file would add ${adding}. Turn the video feeds switch off to import without them`);
+  }
+}
+
+/** Add the file's feeds that `plan` says are new, all of them or none, and none is a throw. */
+async function addFeeds(bundle: ViewBundle, plan: readonly BundleFeedPlan[]): Promise<{ feeds: ImportReport["feeds"]; skipped: string[] }> {
+  const byId = new Map((bundle.feeds ?? []).map((f) => [f.id, f]));
+  const adding = plan.flatMap((p) => {
+    const feed = byId.get(p.from);
+    return p.outcome === "add" && p.to !== null && feed ? [{ ...feed, id: p.to, name: p.as ?? feed.name, fileName: feed.name }] : [];
+  });
+  const result = await videoService.importFeeds({
+    bundle: {
+      kind: VIDEO_FEEDS_BUNDLE_KIND,
+      version: 1,
+      source: bundle.source,
+      feeds: adding.map(({ needsPassword: _needs, fileName: _name, ...feed }) => feed),
+    },
+    // "" is the review of a feed that was not here: one added under the same id since is left as it is.
+    expect: Object.fromEntries(adding.map((f) => [f.id, ""])),
+  });
+  if (!result.ok) throw new Error(result.error);
+  const landed = new Set(result.report.addedIds);
+  const added = adding.filter((f) => landed.has(f.id));
+  return {
+    feeds: {
+      added: added.map(({ id, name, fileName }) => ({ id, name, ...(name === fileName ? {} : { renamedFrom: cutText(fileName, 200) }) })),
+      used: [],
+      needPassword: added.filter((f) => f.needsPassword).map(({ id, name }) => ({ id, name })),
+      newPushPasswords: result.report.newPushPasswords,
+    },
+    skipped: result.report.skipped.map((k) => `video feed "${k.name}" — ${k.reason}`),
+  };
+}
+
+/** The file cut down to what the review chose (pruneBundle). An id the file does not hold
+ *  is a caller asking for something it would not get, so it refuses. */
+function chosenFrom(bundle: ViewBundle, include: BundleInclude): ViewBundle {
+  for (const [what, wanted, held] of [["screen", include.screens, bundle.screens ?? []], ["view", include.views, bundle.views]] as const) {
+    const ids = new Set(held.map((x) => x.id));
+    const unknown = wanted.find((id) => !ids.has(id));
+    if (unknown !== undefined) throw new Error(`import — include names a ${what} that is not in the file: ${cutText(unknown, 80)}`);
+  }
+  const kept = pruneBundle(bundle, include);
+  if (kept.views.length + (kept.screens?.length ?? 0) === 0) throw new Error("import — nothing in the file was chosen");
+  return kept;
+}
+
+/**
+ * Make the file's screens under the ids already given to them, each showing the view its
+ * own became. One write: all of them or none, and none is a throw.
+ */
+async function landScreens(
+  screens: readonly BundleScreen[],
+  outputIdMap: ReadonlyMap<string, string>,
+  viewIdMap: ReadonlyMap<string, string>,
+): Promise<Pick<ImportReport, "screens" | "linksLeftOff" | "groupsMissing">> {
+  await messagingStore.init();
+  const groups = messagingStore.get().groups;
+  const known = new Set(groups.map((g) => g.name));
+  const names = new Set(stageController.getOutputs().map((o) => o.name));
+  const groupsMissing: ImportReport["groupsMissing"] = [];
+  const fileNames = new Map<string, string>();
+  const list = screens.map((screen): Output => {
+    const { id: fileId, name: fileName, slug, viewId, textSize, groups: inGroups = [], ...options } = carriedFields(screen);
+    const id = outputIdMap.get(fileId)!;
+    const name = freeName(isOneLine(fileName, MAX_VIEW_NAME) ? fileName : fitOneLine(fileName, MAX_VIEW_NAME - 16) || id, names, MAX_VIEW_NAME);
+    names.add(name);
+    fileNames.set(id, fileName);
+    for (const group of inGroups) if (!known.has(group)) groupsMissing.push({ screen: name, group });
+    const joined = groups.filter((g) => inGroups.includes(g.name)).map((g) => g.id);
+    return {
+      ...options,
+      id,
+      name,
+      viewId: viewId === null ? null : viewIdMap.get(viewId)!,
+      ...(slugOf(slug) ? { slug: slugOf(slug) } : {}),
+      ...(textSize === undefined ? {} : { textSize: clampTextSize(textSize) }),
+      ...(joined.length > 0 ? { groups: joined } : {}),
+    };
+  });
+  const { added, slugsLeftOff } = await stageController.addImportedOutputs(list);
+  const nameOf = new Map(added.map((o) => [o.id, o.name]));
+  return {
+    screens: added.map(({ id, name, slug }) => {
+      const from = fileNames.get(id)!;
+      return { id, name, ...(slug ? { slug } : {}), ...(from === name ? {} : { renamedFrom: cutText(from, 200) }) };
+    }),
+    linksLeftOff: slugsLeftOff.map(({ id, slug }) => ({ id, name: nameOf.get(id)!, slug })),
+    groupsMissing,
+  };
+}
+
 /**
  * An OSC target's subscribe interval held to OSC_SUBSCRIBE_SEC rather than
  * refused: a file exported before the range existed can hold any number, and
@@ -244,12 +394,6 @@ function assertTargetList(list: unknown, field: string, label: string, configRul
   });
 }
 
-/** `Left Display` -> `Left Display (imported)` when taken. */
-function freeName(name: string, taken: Set<string>): string {
-  if (!taken.has(name)) return name;
-  return firstFree(`${name} (imported)`, (s) => taken.has(s), (_, n) => `${name} (imported ${n})`);
-}
-
 export interface ImportOptions {
   /** Which service type on THIS machine the plan's boards and patch assignment
    *  land under. Ignored when the file is not a plan export — a view export
@@ -259,6 +403,10 @@ export interface ImportOptions {
    *  variant and its assignment, and a preset of the same id. Nothing else in a
    *  bundle can clash. Defaults to keeping what is here. */
   onClash?: "keep" | "replace";
+  /** Which of the file's screens and views to bring in. Absent brings everything. */
+  include?: BundleInclude;
+  /** Add the file's video feeds that are not here. Off, the widgets play what is here. */
+  feeds?: boolean;
 }
 
 /** Whether any view in a bundle is still in the shape from before boards: a
@@ -328,7 +476,8 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // A file exported before slot boards is moved onto them the way a boot moves
   // slots.json: one board per key, named after its view or widget, every slots
   // view and widget pointed at one. After this every file is read the same way.
-  const bundle: ViewBundle = boardsBundle({ ...raw, views: adoptLegacyViewFields(raw.views) });
+  const whole: ViewBundle = boardsBundle({ ...raw, views: adoptLegacyViewFields(raw.views) });
+  const bundle = opts.include ? chosenFrom(whole, opts.include) : whole;
 
   // Retyping. Only a plan export names a service type, so only a plan export can
   // be landed under a different one; for a view export the choice has no
@@ -350,6 +499,16 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
 
   const existing = await viewsStore.load();
 
+  // Which feed each Video widget ends on is settled before the views are written with it.
+  const feedsHere = (await loadFeedsFile()).feeds;
+  const feedPlan = planBundleFeeds(bundle.feeds ?? [], feedsHere, opts.feeds ?? false);
+  assertRoomForFeeds(feedPlan, feedsHere.length);
+
+  // The screens' ids first: a view that embeds one of them is written pointing at it.
+  const incomingScreens = bundle.screens ?? [];
+  const screenIds = incomingScreens.length > 0 ? await stageController.allocateOutputIds(incomingScreens.length) : [];
+  const outputIdMap = new Map(incomingScreens.map((s, i) => [s.id, screenIds[i]!]));
+
   // The same permanence rule createView follows, and the third place this
   // allocation lived. Scanning the live ids alone only avoided COLLISIONS: it
   // happily handed an imported view the id of one the operator had deleted,
@@ -358,14 +517,15 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // The whole remap runs inside the settings write queue so the floor is read,
   // advanced once per imported view and written as a single step. remapBundle is
   // synchronous CPU work, which is what makes that safe to do in there.
-  const { views, viewIdMap, objectIdMap } = await settingsStore.allocateIds("view", (next) => {
+  const { views: remapped, viewIdMap, objectIdMap } = await settingsStore.allocateIds("view", (next) => {
     const usedIds = new Set(existing.map((v) => v.id));
     return remapBundle(bundle.views as View[], () => {
       const id = next([...usedIds]);
       usedIds.add(id);
       return id;
-    });
+    }, outputIdMap);
   });
+  const views = rewriteFeedIds(remapped, new Map(feedPlan.flatMap((p) => (p.to === null ? [] : [[p.from, p.to]]))));
 
   // Boards get ids of their own here, like views and objects: a board id from
   // the source means nothing on this machine, and may name somebody's board.
@@ -389,10 +549,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   const named = views.map((v) => {
     // Fitted to what a rename takes, as a board's name is: the file may come from
     // a build that held names to nothing. A cut is reported as a rename.
-    // " (imported 2)" can push a name past the cap: room is made for it.
-    const fit = (): string => fitOneLine(v.name, MAX_VIEW_NAME - 16) || v.id;
-    let name = freeName(isOneLine(v.name, MAX_VIEW_NAME) ? v.name : fit(), takenNames);
-    if (name.length > MAX_VIEW_NAME) name = freeName(fit(), takenNames);
+    const name = freeName(isOneLine(v.name, MAX_VIEW_NAME) ? v.name : fitOneLine(v.name, MAX_VIEW_NAME - 16) || v.id, takenNames, MAX_VIEW_NAME);
     takenNames.add(name);
     reportViews.push(name === v.name ? { id: v.id, name } : { id: v.id, name, renamedFrom: cutText(v.name, 200) });
     let next: View = { ...v, name };
@@ -453,9 +610,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     // a build that held names and widths to nothing.
     const carriedName = meta?.name ?? "Imported board";
     const fittedName = fitOneLine(carriedName, MAX_BOARD_NAME) || "Imported board";
-    let name = freeName(fittedName, boardNames);
-    // " (imported 2)" can push a name past the cap: make room for it.
-    if (name.length > MAX_BOARD_NAME) name = freeName(fitOneLine(fittedName, MAX_BOARD_NAME - 16), boardNames);
+    const name = freeName(fittedName, boardNames, MAX_BOARD_NAME);
     boardNames.add(name);
     if (fittedName !== carriedName) skipped.push(`a board's name was cut to "${fittedName}": a board name is one line of at most ${MAX_BOARD_NAME} characters`);
     const columnWidthIn = fitColumnWidth(meta?.columnWidthIn ?? null);
@@ -518,10 +673,36 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     } catch (err) {
       const msg = errorMessage(err);
       skipped.push(`${what} — could not be saved: ${replyText(msg)}`);
-      console.error(`[view-import] ${scrubCause(`${what} could not be saved: ${msg}`)}`);
+      console.error(`[view-import] ${scrubCause(`could not save (${msg}): ${what}`)}`);
       return null;
     }
   };
+
+  const used = new Set(feedPlan.filter((p) => p.outcome === "same" || p.outcome === "here").map((p) => p.to));
+  let feeds: ImportReport["feeds"] = { added: [], used: [], needPassword: [], newPushPasswords: [] };
+  const feedsLeftOut: string[] = [];
+  const feedNames = new Map((bundle.feeds ?? []).map((f) => [f.id, cutText(f.name, 80)]));
+  if (feedPlan.some((p) => p.outcome === "add")) {
+    const names = feedPlan.flatMap((p) => (p.outcome === "add" ? [`"${p.as ?? feedNames.get(p.from)}"`] : []));
+    const landed = await afterViews(`${names.length === 1 ? "the video feed" : "the video feeds"} ${names.join(", ")}`, () => addFeeds(bundle, feedPlan));
+    if (landed) {
+      feeds = landed.feeds;
+      feedsLeftOut.push(...landed.skipped);
+    }
+  }
+  feeds.used = feedsHere.filter((f) => used.has(f.id)).map(({ id, name }) => ({ id, name }));
+  if (opts.feeds) {
+    for (const p of feedPlan) if (p.problem) feedsLeftOut.push(`video feed "${feedNames.get(p.from)}" — left out: ${p.problem}`);
+  }
+  for (const line of feedsLeftOut) console.warn(`[view-import] ${scrubCause(line)}`);
+  skipped.push(...feedsLeftOut);
+
+  const screens = incomingScreens.length > 0
+    ? await afterViews(
+      `${incomingScreens.length === 1 ? "the screen" : "the screens"} ${incomingScreens.map((s) => `"${cutText(s.name, 80)}"`).join(", ")}`,
+      () => landScreens(incomingScreens, outputIdMap, viewIdMap),
+    )
+    : null;
 
   // Every board this import made, rows or none: a screen the file carried with
   // an empty board is still a board the operator now has.
@@ -844,12 +1025,27 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // No filter over the mapped ids: assertBundle has already refused a file whose
   // roots name a view it does not contain, so every id here maps to one that
   // landed. Filtering instead is what silently emptied this list.
-  const rootIds = (bundle.roots?.length ? bundle.roots : [bundle.views[0]!.id])
+  const rootIds = (bundle.roots?.length ? bundle.roots : bundle.views.slice(0, bundle.screens ? undefined : 1).map((v) => v.id))
     .map((id) => viewIdMap.get(id) ?? id);
-  const rebind = collectRefsFrom(named, rootIds).unresolvable;
+  // A widget whose screen or feed is here now plays, so it is not work.
+  const here = new Map<UnresolvableRef["kind"], Set<string>>([
+    ["output", new Set(stageController.getOutputs().map((o) => o.id))],
+    ["video-feed", new Set((await loadFeedsFile()).feeds.map((f) => f.id))],
+  ]);
+  const rebind = collectRefsFrom(named, rootIds).unresolvable.filter((u) => !here.get(u.kind)?.has(u.value));
+
+  const added = [plural(screens?.screens.length ?? 0, "screen"), plural(reportViews.length, "view"), plural(feeds.added.length, "feed")].join(", ");
+  const leftOff = screens?.linksLeftOff.length ? `; left off ${screens.linksLeftOff.map((l) => `/${l.slug}`).join(", ")}` : "";
+  // Scrubbed as one string: the server's name and the links come out of the file. At the longer
+  // cut, so a file with many links left off still says how much was skipped.
+  console.log(`[view-import] ${scrubCause(`${bundle.source?.server ?? "a file"} (${bundle.kind}): ${added} added${leftOff}; skipped ${skipped.length}`)}`);
 
   return {
     views: reportViews,
+    screens: screens?.screens ?? [],
+    linksLeftOff: screens?.linksLeftOff ?? [],
+    groupsMissing: screens?.groupsMissing ?? [],
+    feeds,
     targetsAdded,
     targetsKept,
     images,

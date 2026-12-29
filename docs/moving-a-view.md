@@ -32,6 +32,63 @@ the page, which is dropped 10 minutes after you leave it.
 Imported views are **added**, never merged into existing ones. A view whose name
 is taken arrives as `<name> (imported)`; the one you already had is untouched.
 
+## Moving screens
+
+A file can also hold any mix of screens and views: each screen with the view it shows,
+each view with what it embeds, and everything carried once however many screens use it.
+It is made and picked apart through the [API](#api) (`GET /api/outputs/export`, and
+`include` on the import), not from the Screens page.
+
+| A screen carries | |
+|---|---|
+| Name, friendly link and view | The name arrives as `<name> (imported)` when it is taken |
+| Lock, top bar, HLS, video quality, rotation, text size | As they were set |
+| Message groups | By name. A group with exactly that name here is joined; one that is not here is named in the report, never made |
+
+A blackout does not travel, since it is what the screen is doing now, and neither does the
+video mode, which belongs to a DeckLink port of the source machine.
+
+Every import makes new screens with new ids and leaves the ones here alone. A friendly
+link in use here, wanted by two screens in the file, or equal to one of the app's own
+pages is left off its screen, and the report names it. When the screens cannot be saved,
+the views stay and the report's `skipped` names the screens.
+
+### The video feeds they use
+
+The file also carries the feeds its Video widgets play: each one's id, name, network
+address and user name, never a password. A pull feed with a password stored is marked as needing it.
+
+A login recognised inside an address is taken out, and the feed marked the same way:
+
+- a user name and password before the host
+- a `name=value` in the path, query, fragment or an SRT stream id whose name says
+  credential: `password`, `pwd`, `pw`, `passphrase`, `token`, `jwt`, `secret`, `signature`,
+  a name ending in the word `key`, `auth` or `pass`, and the like
+- the user and password of a `publish:` or `read:` SRT stream id
+
+A secret under another name, or written straight into a path, looks like any other part of
+an address and stays. Read the addresses in the file before giving it to someone you would
+not give the feed to.
+
+An export with a pull feed in it is refused while the server cannot read its saved
+passwords, because the file could not say which feeds need one.
+
+`feeds` on the import is the switch. Nothing here is ever changed by it, a feed included:
+
+| The file's feed | `feeds: true` | `feeds: false`, or left out |
+|---|---|---|
+| Is here at the same address, whatever its id | The widgets play that one | The same |
+| Has the id of a different feed here | It is added under the next free id, as `<name> (imported)` when the name is taken too, and the widgets follow it | The widgets play the one here |
+| Is not here | It is added | The widgets need a feed |
+
+A push feed has no address, so one with the same id and protocol counts as the same feed.
+A feed this server cannot take (a user name and password before the host or an SRT
+passphrase in an address, a kind of source it does not offer) is left out and named, and the rest land. A file with a password in it is refused,
+and so is one whose new feeds would take this server past 200.
+
+The report's `feeds` lists what was added, which feeds here are now played, which need a
+password typed in on Video feeds, and which push feeds got a new password for their device.
+
 ## Moving a plan
 
 A **plan export** is one service type's whole setup rather than one layout: every
@@ -113,26 +170,25 @@ wireless rack, so bringing the source building's connection definitions would
 point the new rig at receivers that are not in the room. That is worse than an
 unbound object, because it looks configured.
 
-The target of an **Embedded screen** object does not travel either, for the
-same kind of reason: it watches an output id, and an output is a screen
-configured on this install. The file carries no outputs at all. A screen tile
-keeps the id it had, so on the destination it shows whichever screen there has
-that id, if one does — which need not be the same screen — and nothing
-otherwise.
+The target of an **Embedded screen** object travels only when that screen is in the same
+file: the tile then points at the copy made here. Otherwise it keeps the id it had, so on
+the destination it shows whichever screen there has that id, if one does (which need not
+be the same screen), and nothing otherwise. Two files are not matched to each other.
 
-A **Video** widget's feed is set up the same way: on the Video feeds page, per
-install, and the file carries no feeds either. The widget keeps its feed id. A
-feed's id comes from the name it was first given, so a feed on the destination
-created under the same name plays in its place; with no such feed the widget
-shows its offline state until one is chosen. To bring the feeds along, export
-them from the Video feeds page and import them on the other server: they keep
-their ids, so the widgets find them. See
+A **Video** widget's feed travels only in a file made by `GET /api/outputs/export` (see
+[The video feeds they use](#the-video-feeds-they-use)). The layout editor's **Export** and a
+plan export carry none, and the widget keeps its feed id. A feed's id comes from the name it
+was first given, so a feed on the destination created under the same name plays in its
+place; with no such feed the widget shows its offline state until one is chosen. To bring
+the feeds along, export them from the Video feeds page and import them on the other server:
+they keep their ids, so the widgets find them. See
 [Moving feeds between servers](integrations/video-feeds.md#moving-feeds-between-servers).
 
 Objects bound to absent gear, a missing screen or a missing feed **keep their
 bindings** and render as unconfigured (a Video widget as offline). Nothing is
 silently cleared. The import report lists them by name, grouped by what they
-need, and each entry opens the editor for the view holding it.
+need, and each entry opens the editor for the view holding it. An Embedded screen whose
+screen is here, or a Video widget whose feed is, is not listed.
 
 ### What resolves anyway
 
@@ -151,7 +207,9 @@ rather than named.
 
 ## The file
 
-Plain JSON, `kind: "stage-utility-view"`. Importing a config snapshot by mistake
+Plain JSON, `kind: "stage-utility-view"`, or `"stage-utility-screens"` when it holds a
+screen, which a release that cannot import screens refuses by name. A file of views alone
+stays the first kind, with its `roots` listed, so those releases still read it. Importing a config snapshot by mistake
 is refused by name rather than with a generic error, and the reverse is true
 too.
 
@@ -161,24 +219,30 @@ carry an id, a name and a config, and the config is held to the rules the target
 own edit form applies (a port is a whole number from 1 to 65535, a RossTalk family
 is `carbonite` or `ultrix`). Each view is held to the check a config restore
 applies to a stored view (its kind, layout, slot board, ServiceCue layout, NDI
-source, flags, calendar lists, surface and layout revision), so the file is refused naming the
+source, flags, calendar lists, surface and layout revision), and each screen to the check a restore
+applies to a stored screen (at most 500 of them, each showing a view in the file or none), so the file is refused naming the
 view and the field rather than storing a view a later restore would have to clean
 or leave out.
 
-Once the views have landed, a later write that fails (the notes, the ServiceCue
+Once the views have landed, a later write that fails (the video feeds, the screens, the notes, the ServiceCue
 layouts, the OSC or RossTalk targets, the patch variants, the presets) does not
 fail the import: it is named in the report's `skipped` and on a `[view-import]`
 line, and what did land stays. Importing the file again would add its views a
 second time.
 
-It contains no credentials. Passwords live in the encrypted secrets store, which
-nothing in an export reads.
+Every import writes one `[view-import]` line with what was added, which friendly links were
+left off and how many things were skipped; a refused one writes `refused:` and the reason.
+
+It contains no credentials. Passwords live in the encrypted secrets store, which an
+export asks only whether a video feed has one. A file with video feeds does hold their
+network addresses and user names.
 
 ## API
 
 | | | |
 |---|---|---|
 | GET | `/api/views/:id/export` | The view and its dependencies as one file |
+| GET | `/api/outputs/export` | Any mix of screens and views as one file (`?screens=a,b&views=c,d`) |
 | GET | `/api/plans/export` | One service type's setup as one file (`?serviceTypeId=&slots=type\|all&patch=1\|0&presets=1\|0`) |
 | GET | `/api/plans/export/preview` | What that file would contain, for the dialog's counts (`?serviceTypeId=&slots=type\|all`) |
-| POST | `/api/views/import` | Merge a bundle in; returns what landed and what needs rebinding. `{bundle, serviceTypeId?, onClash?}` to land a plan under a chosen type |
+| POST | `/api/views/import` | Merge a bundle in; returns what landed and what needs rebinding. `{bundle, serviceTypeId?, onClash?}` to land a plan under a chosen type, `include: {screens, views}` to bring in part of a file, `feeds: true` to add its video feeds |

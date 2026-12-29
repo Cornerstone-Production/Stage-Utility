@@ -5580,13 +5580,7 @@ export class StageController {
         const allocated = await settingsStore.allocateIds(
           "output",
           (next): { output: Output; outputs: Output[] } => {
-            // Not another screen's address either: `/<id>` and `/<address>` are
-            // one namespace, so an id equal to one would answer for two screens.
-            // A taken number is skipped, and the floor moves past it.
-            const ids = this.state.outputs.map((o) => o.id);
-            const addresses = new Set(this.state.outputs.flatMap((o) => (o.slug ? [o.slug.toLowerCase()] : [])));
-            let id = next(ids);
-            while (addresses.has(id)) id = next(ids);
+            const id = this.nextOutputId(next);
             const num = parseInt(id.replace("display-", ""), 10);
             // Thrown before `this.state` is touched, so nothing has been assigned
             // or written when it fires.
@@ -5634,6 +5628,58 @@ export class StageController {
     this.recomputeResolved();
     this.broadcast();
     return { state: this.state, output };
+  }
+
+  /**
+   * The next free screen id, for allocateIds' callback. Not another screen's address
+   * either: `/<id>` and `/<address>` are one namespace, so an id equal to one would answer
+   * for two screens. A taken number is skipped, and the floor moves past it.
+   */
+  private nextOutputId(next: (existingIds: readonly string[]) => string): string {
+    const ids = this.state.outputs.map((o) => o.id);
+    const addresses = new Set(this.state.outputs.flatMap((o) => (o.slug ? [o.slug.toLowerCase()] : [])));
+    let id = next(ids);
+    while (addresses.has(id)) id = next(ids);
+    return id;
+  }
+
+  /** `count` screen ids for an import to give its screens, never to be handed out again.
+   *  Before the screens exist, because the views that embed them are written first. */
+  allocateOutputIds(count: number): Promise<string[]> {
+    return settingsStore.allocateIds("output", (next) => Array.from({ length: count }, () => this.nextOutputId(next)));
+  }
+
+  /**
+   * Add the screens an import built, under ids allocateOutputIds gave, in one write: all
+   * of them or none. A friendly link in use here, wanted twice, or one of the app's own is
+   * left off its screen and answered, judged in the same synchronous turn as the
+   * assignment: the review the operator read was of screens that may have changed since.
+   */
+  async addImportedOutputs(list: Output[]): Promise<{ added: Output[]; slugsLeftOff: { id: string; slug: string }[] }> {
+    const slugsLeftOff: { id: string; slug: string }[] = [];
+    const added = await this.outputWrites.enqueue(async () => {
+      const inUse = this.takenSlugs();
+      const clash = list.find((o) => inUse.includes(o.id));
+      if (clash) throw new Error(`"/${clash.id}" was given to another screen while this was importing`);
+      const taken = [...inUse, ...list.map((o) => o.id)];
+      const views = new Set(this.state.views.map((v) => v.id));
+      const outputs = list.map(({ slug, ...screen }): Output => {
+        // A view deleted since it was added a moment ago is not one to point at.
+        const o = screen.viewId !== null && views.has(screen.viewId) ? screen : { ...screen, viewId: null };
+        if (!slug) return o;
+        if (!validateSlug(slug, taken).ok) {
+          slugsLeftOff.push({ id: o.id, slug });
+          return o;
+        }
+        taken.push(slug);
+        return { ...o, slug };
+      });
+      await this.commitOutputs([...this.state.outputs, ...outputs]);
+      return outputs;
+    });
+    this.recomputeResolved();
+    this.broadcast();
+    return { added, slugsLeftOff };
   }
 
   /** The output with this id, or a throw naming the operation (`outputs:setView`) that asked. */
