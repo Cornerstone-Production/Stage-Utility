@@ -14,6 +14,7 @@ import { cn } from "../../lib/cn";
 import { useResyncOn } from "../../lib/use-resync-on";
 import { Button } from "./button";
 import { Checkbox } from "./checkbox";
+import { useReturnFocus } from "./return-focus";
 
 export interface ConfirmOptions {
   title: string;
@@ -105,6 +106,7 @@ export function ConfirmHost() {
   // Per dialog, not per host: every dialog starts unticked.
   const [checked, setChecked] = React.useState(false);
   useResyncOn([state?.id], () => setChecked(false));
+  const focus = useReturnFocus();
   React.useEffect(() => {
     _listeners.push(setState);
     return () => {
@@ -116,7 +118,8 @@ export function ConfirmHost() {
     <AlertDialogPrimitive.Root open={state !== null} onOpenChange={(o) => { if (!o) settle(false); }}>
       <AlertDialogPrimitive.Portal>
         <AlertDialogPrimitive.Overlay className={CONFIRM_OVERLAY} />
-        <AlertDialogPrimitive.Content className={CONFIRM_CONTENT}>
+        <AlertDialogPrimitive.Content className={CONFIRM_CONTENT} onCloseAutoFocus={focus.onCloseAutoFocus}>
+          {focus.marker}
           <AlertDialogPrimitive.Title className="text-subheadline font-semibold text-fg mb-1">
             {state?.title}
           </AlertDialogPrimitive.Title>
