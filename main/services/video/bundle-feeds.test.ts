@@ -7,6 +7,7 @@ import type { VideoFeed, VideoSource } from "../../types/video.js";
 
 const pull = (id: string, name: string, url: string): VideoFeed => ({ id, name, source: { kind: "pull", url, username: "" } });
 const push = (id: string, protocol: "srt" | "rtmp"): VideoFeed => ({ id, name: id, source: { kind: "push", protocol } });
+const resi = (ref: string): VideoFeed => ({ id: "resi", name: "Resi", source: { kind: "embed", player: "resi", ref } });
 const A = "rtsp://192.0.2.21/a";
 const B = "rtsp://192.0.2.22/b";
 const LONG = `${"c".repeat(39)}1`;
@@ -86,6 +87,18 @@ describe("what an import does with each of a file's feeds", () => {
       on: [{ from: "cam", to: "cam", outcome: "same" }],
       off: [{ from: "cam", to: "cam", outcome: "same" }],
     },
+    {
+      what: "the Resi player it was exported from, whose address has a token the file left out",
+      file: [resi("https://control.resi.io/webplayer/video.html?id=abc")], here: [resi("https://control.resi.io/webplayer/video.html?id=abc&token=sesame-1")],
+      on: [{ from: "resi", to: "resi", outcome: "same" }],
+      off: [{ from: "resi", to: "resi", outcome: "same" }],
+    },
+    {
+      what: "two different feeds of one name",
+      file: [pull("one", "Cam", A), pull("two", "Cam", B)], here: [],
+      on: [{ from: "one", to: "one", outcome: "add" }, { from: "two", to: "two", outcome: "add", as: "Cam (imported)" }],
+      off: [{ from: "one", to: null, outcome: "needs" }, { from: "two", to: null, outcome: "needs" }],
+    },
   ];
   for (const { what, file, here, on, off } of cases) {
     test(what, () => {
@@ -127,17 +140,61 @@ describe("a feed as a file of views holds it", () => {
 
   const logins: [string, string, string][] = [
     ["a user and password", "rtsp://viewer:sesame-1@192.0.2.21/a", "rtsp://192.0.2.21/a"],
+    ["a user and password with a backslash in it", "rtsp://viewer:ses\\ame-1@192.0.2.21/a", "rtsp://192.0.2.21/a"],
     ["a password parameter", "http://192.0.2.21/a?channel=1&password=sesame-1", "http://192.0.2.21/a?channel=1"],
     ["an SRT passphrase", "srt://192.0.2.21:9000?passphrase=sesame-1&latency=80", "srt://192.0.2.21:9000?latency=80"],
-    ["an SRT streamid's password", "srt://192.0.2.21:9000?streamid=read:cam:viewer:sesame-1", "srt://192.0.2.21:9000?streamid=read%3Acam"],
+    ["an SRT streamid's password", "srt://192.0.2.21:9000?streamid=read:cam:viewer:sesame-1", "srt://192.0.2.21:9000?streamid=read:cam"],
+    ["an SRT streamid's password, percent-encoded", "srt://192.0.2.21:9000?latency=80&streamid=publish%3Acam%3Aviewer%3Asesame-1", "srt://192.0.2.21:9000?latency=80&streamid=publish%3Acam"],
+    ["a login in a camera's path", "rtsp://192.0.2.21:554/user=admin&password=sesame-1&channel=1&stream=0.sdp", "rtsp://192.0.2.21:554/user=admin&channel=1&stream=0.sdp"],
+    ["a login in a path joined by underscores", "rtsp://192.0.2.21/user=admin_password=sesame_1_channel=1", "rtsp://192.0.2.21/user=admin_channel=1"],
+    ["a password after a semicolon", "rtsp://192.0.2.21/a;password=sesame-1", "rtsp://192.0.2.21/a"],
+    ["a path login with its marks percent-encoded", "http://192.0.2.21/user%3Dadmin%26password%3Dsesame-1", "http://192.0.2.21/user%3Dadmin"],
+    ["a token in the fragment", "http://192.0.2.21/a#token=sesame-1", "http://192.0.2.21/a"],
+    ["a jwt", "http://192.0.2.21/a?jwt=sesame-1", "http://192.0.2.21/a"],
+    ["a camera's loginpas", "http://192.0.2.21/a?loginuse=admin&loginpas=sesame-1", "http://192.0.2.21/a?loginuse=admin"],
+    ["a pw", "http://192.0.2.21/a?pw=sesame-1&channel=1", "http://192.0.2.21/a?channel=1"],
+    ["a signed link's hdnts", "http://192.0.2.21/a?hdnts=exp=1~acl=/*~hmac=sesame-1", "http://192.0.2.21/a"],
+    ["an hmac under a name that says nothing", "http://192.0.2.21/a?t=exp=1~hmac=sesame-1", "http://192.0.2.21/a?t=exp=1"],
+    ["a password that holds the marks between pairs", "http://192.0.2.21/a?password=x;y=sesame-1,z&channel=1", "http://192.0.2.21/a?channel=1"],
+    ["a keyed SRT streamid's password", "srt://192.0.2.21:9000?streamid=#!::r=cam1,password=sesame-1", "srt://192.0.2.21:9000?streamid=#!::r=cam1"],
+    ["a keyed SRT streamid's password, percent-encoded", "srt://192.0.2.21:9000?streamid=%23!::r=cam1,password=sesame-1,m=request&latency=80", "srt://192.0.2.21:9000?streamid=%23!::r=cam1,m=request&latency=80"],
+    ["a Resi player's login", "https://me:sesame-1@192.0.2.21/webplayer/video.html?id=abc&token=sesame-1&type=live", "https://192.0.2.21/webplayer/video.html?id=abc&type=live"],
   ];
   for (const [what, address, without] of logins) {
-    test(`${what} is taken out of the main, 720p, audio and external addresses alike`, () => {
-      const other = without.replace(/\/a|:9000/, (m) => (m === "/a" ? "/b" : ":9001"));
-      const small = address.replace(/\/a|:9000/, (m) => (m === "/a" ? "/b" : ":9001"));
+    test(`${what} is taken out of the main, 720p, audio, external and Resi addresses alike`, () => {
+      const [other, small] = [without, address].map((a) => a.replace("192.0.2.21", "192.0.2.22"));
       const out = toBundleFeed({ id: "cam", name: "Cam", audioSourceUrl: address, source: { kind: "pull", url: address, username: "", substreamUrl: small } }, false);
       assert.deepEqual(out, { id: "cam", name: "Cam", audioSourceUrl: without, source: { kind: "pull", url: without, username: "", substreamUrl: other }, needsPassword: true });
       assert.deepEqual(toBundleFeed({ id: "x", name: "X", source: { kind: "external", url: address } }, false).source, { kind: "external", url: without });
+      const resi = toBundleFeed({ id: "x", name: "X", source: { kind: "embed", player: "resi", ref: address } }, false);
+      assert.deepEqual(resi, { id: "x", name: "X", source: { kind: "embed", player: "resi", ref: without }, needsPassword: true });
+    });
+  }
+
+  for (const address of [
+    "srt://192.0.2.21:9000?streamid=%23!::r=cam1,m=request&latency=80",
+    "srt://192.0.2.21:9000?streamid=#!::r=cam1,m=request",
+    "srt://192.0.2.21:9000?streamid=uplive.sls.com/live/a:b:c",
+    "srt://192.0.2.21:9000?streamid=read:cam:viewer",
+    "srt://192.0.2.21:9000?streamid=live:a:b:c",
+    "rtsp://192.0.2.21:554/user=admin_channel=1_stream=0.sdp?real_stream",
+    "rtsp://192.0.2.21/Streaming/Channels/101?transportmode=unicast&profile=Profile_1",
+    "rtsp://[2001:db8::1]:554/a",
+    "HTTP://Video.Example",
+    "http://192.0.2.21/@live//a%20b?q=a+b&c=a@b#t=10",
+    "http://192.0.2.21/a?&channel=1&&",
+    "http://192.0.2.21/a?auth_mode=basic&key_frame=1&pwm=3#",
+    "https://control.resi.io/webplayer/video.html?id=AbC_x==&type=library&autoplay=true",
+  ]) {
+    test(`${address} has no login, and comes back byte for byte`, () => {
+      const sources: VideoSource[] = [
+        { kind: "pull", url: address, username: "", substreamUrl: `${A}?small` }, { kind: "pull", url: A, username: "", substreamUrl: address },
+        { kind: "external", url: address }, { kind: "embed", player: "resi", ref: address },
+      ];
+      for (const source of sources) {
+        const feed: BundleFeed = { id: "cam", name: "Cam", audioSourceUrl: address, source };
+        assert.deepEqual(toBundleFeed(feed, false), feed);
+      }
     });
   }
 

@@ -681,7 +681,7 @@ on this server, each tagged:
   the file · importing replaces this server's": the password is never shown,
   and never compared with the one stored here.
 - **Can't import**: this build cannot take the feed (a source kind it does not
-  offer, an address with a login inside it, an SRT address on the same camera
+  offer, an address with a user name and password before the host, an SRT address on the same camera
   whose kept password is not a valid passphrase); the reason is shown and the
   feed is skipped.
 

@@ -21,8 +21,9 @@ export function feedAddress(source: VideoSource): string | null {
 
 /**
  * `feed` as a file may hold it. Every address in it (the 720p and audio ones too) goes
- * without its login: the app has never saved one there, but a hand-edited file can hold
- * it, and a parameter such as `?password=` is one no save refuses. A feed that lost
+ * without the login addressWithoutLogin finds: a save refuses a user name and password
+ * before the host, and takes one written as `?password=` or `/user=a&password=b`. So does
+ * a Resi player's address, whose `id`, which says which stream it is, stays. A feed that lost
  * something needs it typed in again, as one with a stored password does.
  */
 export function toBundleFeed(feed: BundleFeed, hasPassword: boolean): BundleFeed {
@@ -34,6 +35,7 @@ export function toBundleFeed(feed: BundleFeed, hasPassword: boolean): BundleFeed
   };
   let source = feed.source;
   if (source.kind === "external") source = { ...source, url: clean(source.url) };
+  else if (source.kind === "embed" && source.player === "resi") source = { ...source, ref: clean(source.ref) };
   else if (source.kind === "pull") {
     const { substreamUrl, ...main } = source;
     const url = clean(main.url);
@@ -70,8 +72,7 @@ function sameFeedIn(list: readonly VideoFeed[], feed: BundleFeed): VideoFeed | u
     return feed.source?.kind === "push" && twin?.source.kind === "push" && twin.source.protocol === feed.source.protocol ? twin : undefined;
   }
   // The file's address has no login in it, so the feed it came from is compared without its own.
-  const here = twin && feedAddress(twin.source);
-  if (here && (here === at || addressWithoutLogin(here) === at)) return twin;
+  if (twin && [twin, toBundleFeed(twin, false)].some((f) => feedAddress(f.source) === at)) return twin;
   return list.find((f) => feedAddress(f.source) === at);
 }
 

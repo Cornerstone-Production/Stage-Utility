@@ -56,8 +56,22 @@ the views stay and the report's `skipped` names the screens.
 ### The video feeds they use
 
 The file also carries the feeds its Video widgets play: each one's id, name, network
-address and user name, never a password. A login found inside an address is taken out. A
-pull feed with a password stored, or one that lost a login, is marked as needing it.
+address and user name, never a password. A pull feed with a password stored is marked as needing it.
+
+A login recognised inside an address is taken out, and the feed marked the same way:
+
+- a user name and password before the host
+- a `name=value` in the path, query, fragment or an SRT stream id whose name says
+  credential: `password`, `pwd`, `pw`, `passphrase`, `token`, `jwt`, `secret`, `signature`,
+  a name ending in the word `key`, `auth` or `pass`, and the like
+- the user and password of a `publish:` or `read:` SRT stream id
+
+A secret under another name, or written straight into a path, looks like any other part of
+an address and stays. Read the addresses in the file before giving it to someone you would
+not give the feed to.
+
+An export with a pull feed in it is refused while the server cannot read its saved
+passwords, because the file could not say which feeds need one.
 
 `feeds` on the import is the switch. Nothing here is ever changed by it, a feed included:
 
@@ -68,8 +82,8 @@ pull feed with a password stored, or one that lost a login, is marked as needing
 | Is not here | It is added | The widgets need a feed |
 
 A push feed has no address, so one with the same id and protocol counts as the same feed.
-A feed this server cannot take (a login inside an address, a kind of source it does not
-offer) is left out and named, and the rest land. A file with a password in it is refused,
+A feed this server cannot take (a user name and password before the host or an SRT
+passphrase in an address, a kind of source it does not offer) is left out and named, and the rest land. A file with a password in it is refused,
 and so is one whose new feeds would take this server past 200.
 
 The report's `feeds` lists what was added, which feeds here are now played, which need a
