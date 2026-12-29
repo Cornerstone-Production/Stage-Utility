@@ -125,9 +125,12 @@ describe("an outage of every plan list", () => {
     assert.equal(said().filter((l) => /503 from \S+\/902\/live/.test(l)).length, 2, said().join("\n"));
   });
 
-  it("with everything down, the retries of a failed start say nothing new", async (t) => {
+  for (const saved of [false, true]) it(`with everything down, the retries of a failed start ${saved ? "that shows the names saved before it " : ""}say nothing new`, async (t) => {
     t.mock.method(pcoHttp as unknown as { pcoFetch(url: string): Promise<Response> }, "pcoFetch", async () => new Response("busy", { status: 503 }));
+    Object.assign(ctl, { teamMembers: saved ? [{ id: "1", name: "A. Person", notes: null }] : [], teamMembersKey: saved ? "101:900" : null, rosterIsSaved: saved });
     await stageController.firstRefresh();
+    const roster = saved ? "[stage-controller] fetchTeamMembers failed — keeping known member(s):" : "[stage-controller] fetchTeamMembers error:";
+    assert.equal(heard.text("error").filter((l) => l.startsWith(roster)).length, 1);
     heard.lines.length = 0;
     for (let i = 0; i < 10; i++) {
       t.mock.timers.setTime(Date.now() + MINUTE);

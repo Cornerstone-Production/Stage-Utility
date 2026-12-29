@@ -7479,10 +7479,8 @@ export class StageController {
     // not kept for a plan that is not there: see the end.
     const gone = err instanceof PcoNotFoundError;
     if (this.teamMembersKey === key && this.teamMembers.length > 0 && !(gone && this.rosterIsSaved)) {
-      console.error(
-        "[stage-controller] fetchTeamMembers failed — keeping known member(s):",
-        scrub(this.teamMembers.length),
-        scrubError(err),
+      this.reads.outages.fail("roster", `kept ${key} ${errorMessage(err)}`, Date.now(), (note) =>
+        console.error("[stage-controller] fetchTeamMembers failed — keeping known member(s):", scrub(this.teamMembers.length), scrubError(err), scrub(note)),
       );
       return;
     }
