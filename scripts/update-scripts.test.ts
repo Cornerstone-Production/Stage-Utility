@@ -26,7 +26,7 @@ import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, describe, test } from "node:test";
+import { after, afterEach, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 
@@ -405,15 +405,28 @@ function gonePid(): number {
   return pid;
 }
 
+/** What each runAsync call in the running test ended with, for a test that fails: a script
+ *  that crashed says why on stderr, and prints nothing for the test to compare. */
+const ran: string[] = [];
+afterEach((t) => {
+  if (t && "passed" in t && !t.passed && ran.length > 0) console.error(`what ${JSON.stringify(t.name)} ran:\n${ran.join("\n")}`);
+  ran.length = 0;
+});
+
 /** Run a command to completion without blocking this process, so several can
  *  wait out a timeout at once. Resolves with its trimmed stdout. */
 function runAsync(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const p = spawn(command, args, { env });
     let out = "";
+    let err = "";
     p.stdout.on("data", (d) => (out += String(d)));
-    p.stderr.resume();
-    p.on("close", () => resolve(out.trim()));
+    p.stderr.on("data", (d) => (err += String(d)));
+    p.on("error", reject);
+    p.on("close", (status, signal) => {
+      ran.push(`${command}: exit status ${status}, signal ${signal}, stdout ${JSON.stringify(out.trim())}, stderr:\n${err.trim() || "(empty)"}`);
+      resolve(out.trim());
+    });
   });
 }
 
