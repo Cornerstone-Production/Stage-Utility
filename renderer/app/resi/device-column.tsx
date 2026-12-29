@@ -65,7 +65,7 @@ function Meters({ device, playing, preview }: { device: ResiDevice; playing: boo
                   ref={(el) => {
                     bars.current[i] = el;
                   }}
-                  className="h-full bg-[linear-gradient(to_top,var(--color-live-9)_0_70%,var(--color-warn-9)_70%_90%,var(--color-danger-9)_90%)] transition-[clip-path] duration-[140ms] ease-linear motion-reduce:transition-none"
+                  className="h-full bg-[linear-gradient(to_top,var(--color-live-9)_0_70%,var(--color-warn-9)_70%_90%,var(--color-danger-9)_90%)] transition-[clip-path] duration-(--motion-quick) ease-linear motion-reduce:transition-none"
                   style={{ clipPath: "inset(100% 0 0 0)" }}
                 />
               )}
