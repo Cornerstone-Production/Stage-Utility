@@ -42,7 +42,7 @@ import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, mock } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { captureConsoleDuring } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-baptism-raw-", { home: true });
@@ -673,29 +673,26 @@ describe("the no-service warning logs once per session, not once per press", () 
     baptismTimerService.setMode("grouped");
   });
 
-  it("warns once across several actions with no service open", async () => {
+  it("warns once across several actions with no service open", async (t) => {
+    const said = recordConsole(t);
     rec().current = null; // no open service for the whole session
     const rawWarnings = (lines: string[]) => lines.filter((l) => l.startsWith("[baptism] raw:"));
-    const warnings = rawWarnings(
-      captureConsoleDuring(["warn"], () => {
-        baptismTimerService.start();
-        tick(2);
-        baptismTimerService.next();
-        baptismTimerService.pause();
-        baptismTimerService.resume();
-      }),
-    );
+    said.lines.length = 0;
+    baptismTimerService.start();
+    tick(2);
+    baptismTimerService.next();
+    baptismTimerService.pause();
+    baptismTimerService.resume();
+    const warnings = rawWarnings(said.text("warn"));
     assert.equal(warnings.length, 1, "one warning for the whole session, not one per press");
 
     // A NEW session gets its own warning — the latch is per-session, not global.
     baptismTimerService.reset();
     baptismTimerService.setMode("grouped");
-    const warnings2 = rawWarnings(
-      captureConsoleDuring(["warn"], () => {
-        baptismTimerService.start();
-        baptismTimerService.pause();
-      }),
-    );
+    said.lines.length = 0;
+    baptismTimerService.start();
+    baptismTimerService.pause();
+    const warnings2 = rawWarnings(said.text("warn"));
     assert.equal(warnings2.length, 1, "a fresh session re-arms its own one-time warning");
   });
 });

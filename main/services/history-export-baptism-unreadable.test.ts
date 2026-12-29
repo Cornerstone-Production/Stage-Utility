@@ -12,7 +12,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 const TMP = tempDataDir("stage-export-baptism-", { home: true });
 await fs.mkdir(path.join(TMP, "baptism.json"));
@@ -21,7 +21,7 @@ const { buildHistoryWorkbook } = await import("./history-export.js");
 
 describe("with baptism.json there and unreadable", () => {
   it("an export fails rather than shipping an empty Baptisms sheet", async (t) => {
-    captureConsole(t, "error");
+    recordConsole(t);
     await assert.rejects(buildHistoryWorkbook({ include: ["baptisms"] }), {
       name: "StoreReadError",
       code: "EISDIR",
@@ -30,7 +30,7 @@ describe("with baptism.json there and unreadable", () => {
   });
 
   it("an export that did not ask for baptisms still fails, like the other stores", async (t) => {
-    captureConsole(t, "error");
+    recordConsole(t);
     await assert.rejects(buildHistoryWorkbook({ include: ["services"] }), { name: "StoreReadError", code: "EISDIR" });
   });
 });

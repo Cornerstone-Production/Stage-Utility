@@ -24,6 +24,7 @@ import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, mock, type TestContext } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-history-window-drop-", { home: true });
@@ -38,7 +39,6 @@ const { attendanceRecorder } = await import("./attendance-recorder.js");
 const { feedLiveTick, loadLiveConsumers, makeLive } = await import("./fixtures/live-dto.js");
 await loadLiveConsumers();
 const { addBroadcastListener } = await import("./broadcaster.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { serviceWindowOf } = await import("../../renderer/settings/sections/history-chart/service-window.js");
 const { sensourceService } = await import("./sensource-service.js");
 
@@ -152,7 +152,7 @@ describe("History's service window across a dropped live mode", () => {
 
   beforeEach((t) => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    captureConsole(t as TestContext, "log", "warn", "error");
+    recordConsole(t);
     planId = `plan-${++n}`;
     (stageController as unknown as { getState(): unknown }).getState = () => ({
       serviceTypeId: "75953",

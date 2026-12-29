@@ -25,7 +25,7 @@ import { test, type TestContext } from "node:test";
 import fsp from "node:fs/promises";
 import * as path from "node:path";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { feedLiveTick, loadLiveConsumers, makeLive } from "./fixtures/live-dto.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -227,7 +227,7 @@ const PATHS: { name: string; action: string; call(s: Scene): Promise<Answer> }[]
 
 test("open, with no tick in 11 minutes: every edit path is refused, says why, logs once, and changes nothing", async (t) => {
   useClock(t);
-  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const said = recordConsole(t);
   const s = await scene(t);
   advance(t, 11 * MIN);
   const before = await snapshot(s);
@@ -238,14 +238,14 @@ test("open, with no tick in 11 minutes: every edit path is refused, says why, lo
   }
 
   assert.equal(await snapshot(s), before, "a refused edit changed a record or a raw file");
-  const refusals = lines.filter((l) => l.startsWith(`[history] ${s.live}: refused to be `));
+  const refusals = said.text("log", "warn", "error", "info").filter((l) => l.startsWith(`[history] ${s.live}: refused to be `));
   assert.equal(refusals.length, PATHS.length, refusals.join("\n"));
   assert.ok(refusals.every((l) => l.endsWith("its record is still open and no live item has come from Planning Center in 10 minutes (pco-unreachable)")), refusals[0]);
 });
 
 test("ticking now: every edit path keeps its own refusal, unchanged", async (t) => {
   useClock(t);
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const s = await scene(t);
   advance(t, 9 * MIN);
   const before = await snapshot(s);
@@ -280,13 +280,13 @@ const SAID: { feed: Feed; text: string }[] = [
 for (const { feed, text } of SAID) {
   test(`open with no tick, ${feed}: every edit path says so, verbatim, and the log names the state`, async (t) => {
     useClock(t);
-    const lines = captureConsole(t, "log", "warn", "error", "info");
+    const said = recordConsole(t);
     const s = await scene(t, feed);
     advance(t, 11 * MIN);
     for (const p of PATHS) {
       assert.deepEqual(await p.call(s), { status: 409, error: text, code: "recording-open" }, `${feed}: ${p.name}`);
     }
-    const refusals = lines.filter((l) => l.startsWith(`[history] ${s.live}: refused to be `));
+    const refusals = said.text("log", "warn", "error", "info").filter((l) => l.startsWith(`[history] ${s.live}: refused to be `));
     assert.equal(refusals.length, PATHS.length);
     assert.ok(refusals.every((l) => l.endsWith(`(${feed})`)), refusals[0]);
   });
@@ -295,7 +295,7 @@ for (const { feed, text } of SAID) {
 for (const p of PATHS) {
   test(`${p.name}: goes through once a tick closes the record`, async (t) => {
     useClock(t);
-    captureConsole(t, "log", "warn", "error", "info");
+    recordConsole(t);
     const s = await scene(t);
     advance(t, 11 * MIN);
     assert.equal((await p.call(s)).error, STILL_RECORDING["pco-unreachable"]);
@@ -306,7 +306,7 @@ for (const p of PATHS) {
 
   test(`${p.name}: goes through after a restart`, async (t) => {
     useClock(t);
-    captureConsole(t, "log", "warn", "error", "info");
+    recordConsole(t);
     const s = await scene(t);
     advance(t, 11 * MIN);
     assert.equal((await p.call(s)).error, STILL_RECORDING["pco-unreachable"]);
@@ -320,7 +320,7 @@ for (const p of PATHS) {
 
 test("a live service merged away during a Planning Center outage is refused, so it is not split when Planning Center returns", async (t) => {
   useClock(t);
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const s = await scene(t);
   advance(t, 11 * MIN);
 
@@ -346,7 +346,7 @@ test("a live service merged away during a Planning Center outage is refused, so 
 for (const p of PATHS.filter((x) => x.name !== "baptism-only rebuild")) {
   test(`${p.name}: a record that opens during the edit's own awaits is refused at the point of no return`, async (t) => {
     useClock(t);
-    captureConsole(t, "log", "warn", "error", "info");
+    recordConsole(t);
     // The test's ten silent minutes pass inside the merge's checks: without this the
     // merge's start deadline (8 s of the mocked clock) answers before the refusal does.
     const limits = { ...holdLimits };
@@ -379,7 +379,7 @@ for (const p of PATHS.filter((x) => x.name !== "baptism-only rebuild")) {
 // service is split again. The refusal is not built to prevent it.
 test("after a restart, a merge of a service still running in Planning Center is allowed, and it then records as a new recording under its own key", async (t) => {
   useClock(t);
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const s = await scene(t);
   advance(t, 11 * MIN);
   assert.equal((await send(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: s.live, targetKey: s.other } })).error, STILL_RECORDING["pco-unreachable"]);
@@ -412,7 +412,7 @@ const COUNTS = { attendance: 300, occupancy: 250 };
 
 /** A service that has ended and is two samples into its (60 minute) taper. Call useClock first. */
 async function taperScene(t: TestContext) {
-  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const said = recordConsole(t);
   t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: COUNTS }));
   const s = await scene(t);
   await tick(`pOpen${n}`); // a sample, so the record covered a service
@@ -425,7 +425,7 @@ async function taperScene(t: TestContext) {
   }
   assert.equal(recordingOpen(s.live), "taper");
   await saveTaper();
-  return { s, lines, endedAt };
+  return { s, said, endedAt };
 }
 
 /** The recorder's copy saved, as its debounced save does a few seconds after a sample. */
@@ -458,7 +458,7 @@ const EDITS = PATHS.filter((p) => ["window", "recalc", "rebuild from raw", "item
 for (const edit of EDITS) {
   test(`${edit.name} in the attendance taper: sampling carries on into the edited record to the taper's end`, async (t) => {
     useClock(t);
-    const { s, lines, endedAt } = await taperScene(t);
+    const { s, said, endedAt } = await taperScene(t);
     const before = postSamples(await attendanceStore.get(s.live));
     assert.equal(before, 2);
 
@@ -470,7 +470,7 @@ for (const edit of EDITS) {
     assert.equal((await attendanceStore.get(s.live))?.endedAt, new Date(endedAt).toISOString(), "the end moved");
     assert.equal(attendanceRecorder.getCurrent()?.serviceKey, s.live, "the recorder did not hold the edited record");
 
-    const ours = lines.filter((l) => l.startsWith("[attendance-recorder]"));
+    const ours = said.text("log", "warn", "error", "info").filter((l) => l.startsWith("[attendance-recorder]"));
     assert.deepEqual(ours, [`[attendance-recorder] ${s.live}: the taper carries on after a History edit, with 58 min left`]);
   });
 }
@@ -511,12 +511,12 @@ test("an edit that moves the end earlier shortens the taper to the new end plus 
 
 test("a refused edit in the taper leaves the taper going", async (t) => {
   useClock(t);
-  const { s, lines, endedAt } = await taperScene(t);
+  const { s, said, endedAt } = await taperScene(t);
   const a = await send(historyRoutes, "/api/history/item-counted", { method: "POST", body: { serviceKey: s.live, itemId: "no-such-item", counted: false } });
   assert.equal(a.status, 404, `${a.status} ${a.error}`);
   await taperTicks(t, endedAt, [10, 60, 61]);
   assert.equal(postSamples(await attendanceNow(s.live)), 2 + 2, "the refused edit ended the taper");
-  assert.deepEqual(lines.filter((l) => l.startsWith("[attendance-recorder]")), [`[attendance-recorder] ${s.live}: the taper carries on after a History edit, with 58 min left`]);
+  assert.deepEqual(said.text("log", "warn", "error", "info").filter((l) => l.startsWith("[attendance-recorder]")), [`[attendance-recorder] ${s.live}: the taper carries on after a History edit, with 58 min left`]);
 });
 
 test("the next service's ramp after an adopted taper takes the recorder, and the edited record is left as it was", async (t) => {
@@ -558,19 +558,19 @@ test("two edits in a row in the taper both stick, and the taper samples between 
 
 test("a delete in the taper is not picked back up: nothing samples, and nothing is written", async (t) => {
   useClock(t);
-  const { s, lines, endedAt } = await taperScene(t);
+  const { s, said, endedAt } = await taperScene(t);
   const a = await send(historyRoutes, `/api/attendance/history/${encodeURIComponent(s.live)}`, { method: "DELETE" });
   assert.equal(a.status, 200, `${a.status} ${a.error}`);
   await taperTicks(t, endedAt, [10, 20]);
   assert.equal(attendanceRecorder.getCurrent(), null);
   assert.equal(await attendanceStore.get(s.live), null, "the taper wrote the deleted service back");
-  assert.deepEqual(lines.filter((l) => l.startsWith("[attendance-recorder]")), [`[attendance-recorder] ${s.live}: a History delete ended the taper with 58 min left`]);
+  assert.deepEqual(said.text("log", "warn", "error", "info").filter((l) => l.startsWith("[attendance-recorder]")), [`[attendance-recorder] ${s.live}: a History delete ended the taper with 58 min left`]);
 });
 
 for (const side of ["source", "target"] as const) {
   test(`a merge in the taper, with the service as the ${side}, is not picked back up`, async (t) => {
     useClock(t);
-    const { s, lines, endedAt } = await taperScene(t);
+    const { s, said, endedAt } = await taperScene(t);
     const body = side === "source" ? { sourceKey: s.live, targetKey: s.other } : { sourceKey: s.other, targetKey: s.live };
     const a = await send(historyRoutes, "/api/history/merge", { method: "POST", body });
     assert.equal(a.status, 200, `${a.status} ${a.error}`);
@@ -579,13 +579,13 @@ for (const side of ["source", "target"] as const) {
     assert.equal(attendanceRecorder.getCurrent(), null, "the recorder took a merged record back");
     assert.equal(canonicalJson(await attendanceStore.get(side === "source" ? s.other : s.live)), canonicalJson(merged), "the taper sampled into the merged record");
     if (side === "source") assert.equal(await attendanceStore.get(s.live), null, "the merged-away service came back");
-    assert.deepEqual(lines.filter((l) => l.startsWith("[attendance-recorder]")), [`[attendance-recorder] ${s.live}: a History merge ended the taper with 58 min left`]);
+    assert.deepEqual(said.text("log", "warn", "error", "info").filter((l) => l.startsWith("[attendance-recorder]")), [`[attendance-recorder] ${s.live}: a History merge ended the taper with 58 min left`]);
   });
 }
 
 test("an edit after the taper has ended does not start sampling again", async (t) => {
   useClock(t);
-  const { s, lines, endedAt } = await taperScene(t);
+  const { s, said, endedAt } = await taperScene(t);
   clock = endedAt + 2 * 60 * MIN;
   t.mock.timers.setTime(clock);
   assert.notEqual(recordingOpen(s.live), "taper");
@@ -593,12 +593,12 @@ test("an edit after the taper has ended does not start sampling again", async (t
   assert.equal(a.status, 200, `${a.status} ${a.error}`);
   await stoppedTick();
   assert.equal(attendanceRecorder.getCurrent(), null);
-  assert.deepEqual(lines.filter((l) => l.startsWith("[attendance-recorder]")), []);
+  assert.deepEqual(said.text("log", "warn", "error", "info").filter((l) => l.startsWith("[attendance-recorder]")), []);
 });
 
 test("an edit that finds the taper over by the time it has saved says so, and takes nothing back", async (t) => {
   useClock(t);
-  const { s, lines, endedAt } = await taperScene(t);
+  const { s, said, endedAt } = await taperScene(t);
   // The edit's own write takes the clock past the taper's end.
   const upsert = attendanceStore.upsert.bind(attendanceStore);
   t.mock.method(attendanceStore, "upsert", async (r: Parameters<typeof upsert>[0]) => {
@@ -609,12 +609,12 @@ test("an edit that finds the taper over by the time it has saved says so, and ta
   const a = await send(historyRoutes, "/api/history/recalc", { method: "POST", body: { serviceKey: s.live } });
   assert.equal(a.status, 200, `${a.status} ${a.error}`);
   assert.equal(attendanceRecorder.getCurrent(), null);
-  assert.deepEqual(lines.filter((l) => l.startsWith("[attendance-recorder]")), [`[attendance-recorder] ${s.live}: the taper was not picked back up after a History edit: it is over`]);
+  assert.deepEqual(said.text("log", "warn", "error", "info").filter((l) => l.startsWith("[attendance-recorder]")), [`[attendance-recorder] ${s.live}: the taper was not picked back up after a History edit: it is over`]);
 });
 
 test("a record the recorder already holds is not replaced by an edited one", async (t) => {
   useClock(t);
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const s = await scene(t); // open in every recorder
   const held = attendanceRecorder.getCurrent();
   const stored = (await attendanceStore.get(s.live))!;
@@ -641,7 +641,7 @@ function readBackFails(t: TestContext, how: "throws" | "gone"): void {
 
 test("an edit whose re-read of the record fails answers as saved, with a note, and logs the cause", async (t) => {
   useClock(t);
-  const { s, lines } = await taperScene(t);
+  const { s, said } = await taperScene(t);
   readBackFails(t, "throws");
   const startedAt = new Date(Date.now() - 120 * MIN).toISOString();
   const res = await callRoute(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, startedAt } });
@@ -653,7 +653,7 @@ test("an edit whose re-read of the record fails answers as saved, with a note, a
   assert.equal((await attendanceStore.get(s.live))?.startedAt, startedAt, "the edit was not saved");
   assert.equal(attendanceRecorder.getCurrent(), null);
   assert.deepEqual(
-    lines.filter((l) => l.startsWith("[attendance-recorder]")),
+    said.text("log", "warn", "error", "info").filter((l) => l.startsWith("[attendance-recorder]")),
     [`[attendance-recorder] ${s.live}: could not read the record back after a History edit, so its taper is not sampled any more: the disk went away`],
   );
 });
@@ -679,21 +679,21 @@ test("an edit that picks the taper back up adds no note to its reply", async (t)
 
 test("an edit whose record is gone when the taper is picked back up says so, and the edit stands", async (t) => {
   useClock(t);
-  const { s, lines } = await taperScene(t);
+  const { s, said } = await taperScene(t);
   readBackFails(t, "gone");
   const res = await callRoute(historyRoutes, "/api/history/recalc", { method: "POST", body: { serviceKey: s.live } });
   assert.equal(res.status, 200);
   assert.match((res.json as { taperNotResumed?: string }).taperNotResumed ?? "", /no attendance record was found/);
   assert.equal(attendanceRecorder.getCurrent(), null);
   assert.deepEqual(
-    lines.filter((l) => l.startsWith("[attendance-recorder]")),
+    said.text("log", "warn", "error", "info").filter((l) => l.startsWith("[attendance-recorder]")),
     [`[attendance-recorder] ${s.live}: no attendance record to pick the taper back up after a History edit, so it is not sampled any more`],
   );
 });
 
 test("the same service live again after a picked-up taper: the key stays forgotten until it reopens, and a failed close is held and retried", async (t) => {
   useClock(t);
-  const { s, lines } = await taperScene(t);
+  const { s, said } = await taperScene(t);
   const held = attendanceRecorder as unknown as { forgotten: Set<string>; adopted: unknown };
   const a = await send(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, startedAt: new Date(Date.now() - 120 * MIN).toISOString() } });
   assert.equal(a.status, 200, `${a.status} ${a.error}`);
@@ -713,14 +713,14 @@ test("the same service live again after a picked-up taper: the key stays forgott
     throw new Error("disk full");
   });
   await stoppedTick(); // closes; the closing save fails
-  const dropped = lines.filter((l) => l.includes("could not save") && l.includes("changed in History meanwhile"));
+  const dropped = said.text("log", "warn", "error", "info").filter((l) => l.includes("could not save") && l.includes("changed in History meanwhile"));
   assert.deepEqual(dropped, [], "the closing save was dropped as an edit's");
   assert.equal(attendanceRecorder.isHolding(s.live), true, "the closed record is not held for a retry");
 });
 
 test("an edit of a service whose taper is over, or never ran, logs nothing about a taper", async (t) => {
   useClock(t);
-  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const said = recordConsole(t);
   t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: COUNTS }));
   const s = await scene(t);
   await tick(`pOpen${n}`);
@@ -729,5 +729,5 @@ test("an edit of a service whose taper is over, or never ran, logs nothing about
   assert.notEqual(recordingOpen(s.live), "taper");
   const a = await send(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, endedAt: new Date(Date.now() - 90 * MIN).toISOString() } });
   assert.equal(a.status, 200, `${a.status} ${a.error}`);
-  assert.deepEqual(lines.filter((l) => l.includes("[attendance-recorder]")), []);
+  assert.deepEqual(said.text("log", "warn", "error", "info").filter((l) => l.includes("[attendance-recorder]")), []);
 });

@@ -9,7 +9,7 @@
 
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, it } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { timelineRecord } from "../fixtures/history-records.js";
@@ -167,7 +167,7 @@ describe("POST /api/baptism/rebuild", () => {
     baptismStore.mergeRebuilt = async () => {
       throw new Error("EACCES: permission denied, open '/var/data/.baptism.json.21844.2.tmp'");
     };
-    const warnings = captureConsole(t, "warn");
+    const said = recordConsole(t);
     let thrown: unknown;
     try {
       await callRoute(historyRoutes, "/api/baptism/rebuild", { method: "POST", body: { serviceKey: KEY } });
@@ -193,6 +193,7 @@ describe("POST /api/baptism/rebuild", () => {
     // the log, or an operator debugging this at 9am on a Sunday has nothing
     // to read. A test that only checks the response's own wording cannot
     // fail if this line were removed entirely.
+    const warnings = said.text("warn");
     const line = warnings.find((w) => w.includes("[baptism]") && w.includes(KEY));
     assert.ok(line, `expected a [baptism] line naming ${KEY}'s failure; got: ${JSON.stringify(warnings)}`);
     assert.match(line!, /failed/);
@@ -204,7 +205,7 @@ describe("POST /api/baptism/rebuild", () => {
   // correction newer than its rows writes nothing, but it DID find a session
   // that corresponds to one now in the store — the response says `sessions:
   // 1`, and the log line must not say "0 sessions" right beside it.
-  it("a newer-only rebuild logs the same session count the response reports", async () => {
+  it("a newer-only rebuild logs the same session count the response reports", async (t) => {
     const dir = serviceDirPath(KEY, DATE);
     await fs.mkdir(dir, { recursive: true });
     const rowStart = "2026-09-20T09:40:00.000Z";
@@ -234,17 +235,9 @@ describe("POST /api/baptism/rebuild", () => {
       serviceKey: KEY,
     } as never);
 
-    const logs: string[] = [];
-    const realLog = console.log;
-    console.log = (...args: unknown[]) => {
-      logs.push(args.map(String).join(" "));
-    };
-    let out: Awaited<ReturnType<typeof callRoute>>;
-    try {
-      out = await callRoute(historyRoutes, "/api/baptism/rebuild", { method: "POST", body: { serviceKey: KEY } });
-    } finally {
-      console.log = realLog;
-    }
+    const said = recordConsole(t);
+    const out = await callRoute(historyRoutes, "/api/baptism/rebuild", { method: "POST", body: { serviceKey: KEY } });
+    const logs = said.text("log");
 
     assert.equal(out.status, 200, `expected 200, got ${out.status}: ${out.body}`);
     const json = out.json as { sessions: number; newer: number };
@@ -267,7 +260,7 @@ describe("POST /api/baptism/rebuild", () => {
   // rebuild. Two sessions in one baptism.csv — one with no stored
   // counterpart (added), one the store already has a newer correction for
   // (left alone) — forces both terms to matter in the SAME response.
-  it("an add alongside a newer-in-store session logs the combined count the response reports, not just the added one", async () => {
+  it("an add alongside a newer-in-store session logs the combined count the response reports, not just the added one", async (t) => {
     const dir = serviceDirPath(KEY, DATE);
     await fs.mkdir(dir, { recursive: true });
     const addStart = "2026-09-20T09:50:00.000Z";
@@ -303,17 +296,9 @@ describe("POST /api/baptism/rebuild", () => {
       serviceKey: KEY,
     } as never);
 
-    const logs: string[] = [];
-    const realLog = console.log;
-    console.log = (...args: unknown[]) => {
-      logs.push(args.map(String).join(" "));
-    };
-    let out: Awaited<ReturnType<typeof callRoute>>;
-    try {
-      out = await callRoute(historyRoutes, "/api/baptism/rebuild", { method: "POST", body: { serviceKey: KEY } });
-    } finally {
-      console.log = realLog;
-    }
+    const said = recordConsole(t);
+    const out = await callRoute(historyRoutes, "/api/baptism/rebuild", { method: "POST", body: { serviceKey: KEY } });
+    const logs = said.text("log");
 
     assert.equal(out.status, 200, `expected 200, got ${out.status}: ${out.body}`);
     const json = out.json as { sessions: number; added: number; newer: number };
