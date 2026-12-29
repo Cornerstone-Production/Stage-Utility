@@ -384,6 +384,12 @@ something that is not JSON: <start of the page>`, then `[pco] Planning Center re
 again` once answers have held for two minutes. The screen says `Planning Center did
 not answer within 15 s`.
 
+A read Planning Center answers with `403` (something this account may not see) or `404`
+is said once per address, `[pco] 403 from <url>: <what it said>; the connected Planning
+Center account may not read it`, again about every quarter hour while it lasts, and
+`[pco] <url> reads again` when it is over. When it is a service type's plans, the
+`[plans] could not read the upcoming plans of …` line beside it names the type.
+
 A POST (Live next and previous, opening an attachment) is an operator's action: it
 is never retried, and each failure is its own line, `[pco] POST <url> timed out
 after 15 s` (or `failed: <reason>`). A Live step that timed out may still have been

@@ -2911,6 +2911,7 @@ export class StageController {
     // failed did.
     const answered: Candidate[] = [];
     const failures = new Map<string, string>();
+    const unread: string[] = [];
 
     for (const type of candidates) {
       try {
@@ -2956,12 +2957,13 @@ export class StageController {
       } catch (err) {
         failed++;
         failures.set(type.id, errorMessage(err));
+        unread.push(`${scrub(type.name)} (${type.id})`);
       }
     }
     if (failed > 0) {
       const why = [...new Set(failures.values())].join("; ");
       this.reads.outages.fail("scan", why, Date.now(), (note) =>
-        console.error(`[plans] could not read the upcoming plans of ${scrub(failed)} of ${scrub(candidates.length)} service types (${scrub([...failures.keys()].join(", "))}): ${scrubCause(why)}${scrub(note)}`),
+        console.error(`[plans] could not read the upcoming plans of ${scrub(failed)} of ${scrub(candidates.length)} service types: ${scrub(unread.join(", "), Infinity)}: ${scrubCause(why)}${scrub(note)}`),
       );
     } else this.reads.outages.ok("scan", Date.now(), (note) => console.log(`[plans] auto mode reads every service type's plans again${scrub(note)}`));
 

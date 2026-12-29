@@ -26,6 +26,8 @@ const PLAN = { id: "900", type: "Plan", attributes: { title: "A plan", dates: "T
 
 /** The service types whose plan list answers 503. */
 let down: string[] = [];
+/** The service types whose plan list this account may not read; every other is then empty. */
+let forbidden: string[] = [];
 /** Each test on a day of its own: the outage logs last as long as the process. */
 let day = Date.parse("2029-12-01T12:00:00Z");
 
@@ -40,7 +42,8 @@ beforeEach((context) => {
     if (pathname.endsWith("/service_types")) return Response.json(jsonApi(TYPES.map((id) => ({ id, type: "ServiceType", attributes: { name: `Type ${id}` } }))));
     const [, type] = /\/service_types\/(\d+)\/plans$/.exec(pathname) ?? [];
     if (type && down.includes(type)) return Response.json({ errors: [{ title: "No healthy upstream" }] }, { status: 503 });
-    return Response.json(jsonApi(type ? [PLAN] : []));
+    if (type && forbidden.includes(type)) return Response.json({ errors: [{ title: "Forbidden" }] }, { status: 403 });
+    return Response.json(jsonApi(type && forbidden.length === 0 ? [PLAN] : []));
   });
 });
 
@@ -61,12 +64,12 @@ describe("an outage of every plan list", () => {
     down = TYPES;
     const said = await scans(t, 10);
     assert.deepEqual(
-      said.map((l) => l.replace(/https:\S+?(\/service_types\/\d+\/plans)[^\s:]*/, "$1").replace(/\(101, .*120\)/, "(ids)")),
+      said.map((l) => l.replace(/https:\S+?(\/service_types\/\d+\/plans)[^\s:]*/, "$1").replace(/Type 101 \(101\), .*Type 120 \(120\)/, "(each by name)")),
       [
         "[stage-controller] selectGlobalNextPlan — scanning allowed service types",
         `[stage-controller] selectGlobalNextPlan — 20 candidate types: ${TYPES.join(", ")}`,
         "[pco] 503 from /service_types/101/plans: {\"errors\":[{\"title\":\"No healthy upstream\"}]}; said once until it reads again",
-        "[plans] could not read the upcoming plans of 20 of 20 service types (ids): PCO API error 503: No healthy upstream",
+        "[plans] could not read the upcoming plans of 20 of 20 service types: (each by name): PCO API error 503: No healthy upstream",
         "[stage-controller] reconnect windows recomputed with 20 plan read(s) failing; 0 window(s) kept from the last good read, so the schedule counts as unknown until they can be read",
       ],
     );
@@ -84,7 +87,7 @@ describe("an outage of every plan list", () => {
     const said = await scans(t, 10);
     assert.equal(said.filter((l) => l.startsWith("[pco] 503 from ")).length, 1, said.join("\n"));
     assert.deepEqual(said.filter((l) => /again after/.test(l)), []);
-    assert.equal(said.filter((l) => l.includes("of 1 of 20 service types (105)")).length, 1, said.join("\n"));
+    assert.equal(said.filter((l) => l.includes("of 1 of 20 service types: Type 105 (105): ")).length, 1, said.join("\n"));
 
     // The one that failed answers: over.
     down = [];
@@ -146,4 +149,25 @@ describe("an outage of every plan list", () => {
     await assert.rejects(pcoServicesApi.listUpcomingPlans("105"));
     assert.equal(heard.text("warn").filter((l) => /^\[pco\] 429 from .*: slow down/.test(l)).length, 1);
   });
+});
+
+// With no plan to follow there is a scan every minute for as long as the type is refused.
+it("a service type this account may not read is said once per read, and once when it reads", async (t) => {
+  down = [];
+  forbidden = ["103"];
+  try {
+    const all = await scans(t, 10);
+    assert.equal(all.filter((l) => /^\[plans\] .* 1 of 20 service types: Type 103 \(103\): .*403: Forbidden/.test(l)).length, 1, all.join("\n"));
+    const said = all.filter((l) => /^\[pco\] 403 from .*; the connected Planning Center account may not read it$/.test(l));
+    const urls = new Set(said.map((l) => l.split(": ")[0]));
+    assert.ok(urls.size > 0, "the refusal was never said");
+    assert.equal(said.length, urls.size, said.join("\n"));
+    const later = (await scans(t, 10)).filter((l) => /^\[pco\] 403 from /.test(l));
+    assert.equal(later.length, urls.size, `one reminder each in the quarter hour:\n${later.join("\n")}`);
+    assert.ok(later.every((l) => /still failing after/.test(l)), later.join("\n"));
+    forbidden = [];
+    assert.equal((await scans(t, 2)).filter((l) => /\/103\/plans\S* reads again/.test(l)).length, urls.size);
+  } finally {
+    forbidden = [];
+  }
 });

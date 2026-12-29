@@ -97,32 +97,34 @@ function unanswered(err: unknown): string {
 /** Worth asking again in a moment: rate-limited, or Planning Center's own failure. */
 const busy = (response: Response): boolean => response.status === 429 || response.status >= 500;
 
-/** URLs whose 404 run is open, oldest first, so the log's memory of them stays bounded. */
-const MAX_NOT_FOUND_URLS = 256;
-const notFound = new OutageLog();
-const notFoundUrls = new Set<string>();
+/** URLs whose run of 404s or 403s is open, oldest first, so the log's memory of them stays bounded. */
+const MAX_REFUSED_URLS = 256;
+const refused = new OutageLog();
+const refusedUrls = new Set<string>();
 
-/** A polled read answered 404: one line per URL per outage (the status is the kind, so a body that
- *  varies per request is not news), and a reminder every quarter hour it keeps failing. */
-function logNotFound(url: PcoUrl, line: string): void {
+/** A polled read answered 404 or 403: one line per URL per outage (the status is the kind, so a body
+ *  that varies per request is not news), and a reminder every quarter hour it keeps failing. */
+function logRefused(url: PcoUrl, status: 403 | 404, line: string): void {
   const key = String(url);
-  if (!notFoundUrls.has(key) && notFoundUrls.size >= MAX_NOT_FOUND_URLS) {
-    const oldest = notFoundUrls.values().next().value!;
-    notFoundUrls.delete(oldest);
-    notFound.forget(oldest);
+  if (!refusedUrls.has(key) && refusedUrls.size >= MAX_REFUSED_URLS) {
+    const oldest = refusedUrls.values().next().value!;
+    refusedUrls.delete(oldest);
+    refused.forget(oldest);
   }
-  notFoundUrls.add(key);
-  const d = notFound.fail(key, "404", Date.now());
-  if (d.log) console.log(`[pco] ${scrub(line)}${scrub(d.note)}`);
+  refusedUrls.add(key);
+  const d = refused.fail(key, String(status), Date.now());
+  if (!d.log) return;
+  if (status === 404) console.log(`[pco] ${scrub(line, Infinity)}${scrub(d.note)}`);
+  else console.warn(`[pco] ${scrub(line, Infinity)}; the connected Planning Center account may not read it${scrub(d.note)}`);
 }
 
-/** A URL that answered 404 and now reads: say so once, and end its outage. */
-function readAfterNotFound(url: PcoUrl): void {
+/** A URL that answered 404 or 403 and now reads: say so once, and end its outage. */
+function readAfterRefused(url: PcoUrl): void {
   const key = String(url);
-  if (!notFoundUrls.has(key)) return;
-  const d = notFound.ok(key, Date.now());
+  if (!refusedUrls.has(key)) return;
+  const d = refused.ok(key, Date.now());
   if (!d.log) return;
-  notFoundUrls.delete(key);
+  refusedUrls.delete(key);
   console.log(`[pco] ${scrub(url)} reads again${scrub(d.note)}`);
 }
 
@@ -170,13 +172,14 @@ const loggedBody = (response: Response, body: string): string => (body || respon
  *  rather than as a warning. */
 function refusal(url: PcoUrl, response: Response, body: string, polled = false): string {
   const logged = loggedBody(response, body);
-  if (response.status === 404) {
-    // A followed plan deleted in Planning Center answers 404 on every live poll, so a polled read is
-    // logged once per outage (logNotFound); an operator's action is logged every time.
-    const line = `${scrub(response.status)} from ${scrub(url)}: ${scrub(logged)}`;
-    if (polled) logNotFound(url, line);
-    else console.log(`[pco] ${scrub(line)}`);
-  } else if (!polled || !busy(response)) console.warn(`[pco] ${scrub(response.status)} from ${scrub(url)}: ${scrub(logged)}`);
+  // Each part is cut to its own length here, so the whole is not cut again below.
+  const line = `${response.status} from ${scrub(url)}: ${scrub(logged)}`;
+  // A followed plan deleted in Planning Center answers 404 on every live poll, and a service type this
+  // account may not read answers 403 to every scan, so a polled read is logged once per outage; an
+  // operator's action is logged every time.
+  if (polled && (response.status === 404 || response.status === 403)) logRefused(url, response.status, line);
+  else if (response.status === 404) console.log(`[pco] ${scrub(line, Infinity)}`);
+  else if (!polled || !busy(response)) console.warn(`[pco] ${scrub(line, Infinity)}`);
   return refusalReason(response.statusText, body);
 }
 
@@ -967,7 +970,7 @@ export class PcoHttp {
       // Not retried: a gateway's or a captive portal's page does not turn into Planning Center
       // within the few seconds of backoff, and retrying would hold the slot for nothing.
       const json = pcoJson<PcoResponse<T>>(url, body, (line) => this.noteUnreachableLine("not JSON", line));
-      readAfterNotFound(url);
+      readAfterRefused(url);
       readAfterOverload(url);
       const recovered = this.unreachable.ok("pco", Date.now());
       if (recovered.log) console.log(`[pco] Planning Center reads again${scrub(recovered.note)}`);
