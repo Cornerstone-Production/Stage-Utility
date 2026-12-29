@@ -3,11 +3,11 @@
 // layout object lies about whether the service is being recorded.
 
 import assert from "node:assert/strict";
-import { test, describe } from "node:test";
+import { test, describe, beforeEach } from "node:test";
 
 import type { ObsStatusDTO } from "../types/stage.js";
 import { logOutputChange, reduceObsEvent } from "./obs-service.js";
-import { captureConsoleDuring } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 const OFFLINE: ObsStatusDTO = {
   connected: false,
@@ -134,8 +134,21 @@ describe("reduceObsEvent", () => {
 describe("logOutputChange", () => {
   // The Sunday-morning question "did the recording actually run" had no line
   // to answer it: the state reached displays and never the log.
+  let said: ReturnType<typeof recordConsole>;
+  beforeEach((t) => {
+    said = recordConsole(t);
+  });
+  /** What `fn` logged, and nothing said before it. */
   function captured(fn: () => void): string[] {
-    return captureConsoleDuring(["log"], fn);
+    said.lines.length = 0;
+    fn();
+    return said.text("log");
+  }
+  /** "Nothing logged" reads every level, not only log: a line at any level fails it. */
+  function silent(fn: () => void): string[] {
+    said.lines.length = 0;
+    fn();
+    return said.text();
   }
   const idle = { ...OFFLINE, connected: true };
 
@@ -147,12 +160,12 @@ describe("logOutputChange", () => {
 
   test("STARTING then STARTED is one transition, not two", () => {
     const rec = { ...idle, recording: true };
-    assert.deepEqual(captured(() => logOutputChange(rec, { ...rec })), []);
+    assert.deepEqual(silent(() => logOutputChange(rec, { ...rec })), []);
   });
 
   test("streaming and the virtual camera have their own lines, and nothing else logs", () => {
     assert.deepEqual(captured(() => logOutputChange(idle, { ...idle, streaming: true })), ["[obs] streaming started"]);
     assert.deepEqual(captured(() => logOutputChange(idle, { ...idle, virtualCam: true })), ["[obs] virtual camera started"]);
-    assert.deepEqual(captured(() => logOutputChange(idle, { ...idle, recordPaused: true })), []);
+    assert.deepEqual(silent(() => logOutputChange(idle, { ...idle, recordPaused: true })), []);
   });
 });

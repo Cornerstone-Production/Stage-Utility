@@ -359,6 +359,9 @@ one checkout's files keeps the expiry pass tsx makes on each miss cheap. A test'
 temporary files still go to the system temporary directory. Delete the folder to start
 cold.
 
+A test file whose process passes 3 GB is stopped, and the run fails naming it
+(`scripts/test-memory.ts`). `STAGE_UTILITY_TEST_MEMORY_MB` sets another limit.
+
 CI runs them side by side rather than one after another: lint, type-check, build
 and the audit in one job, the test suite split across four more with
 `npm test -- --test-shard=N/4`, and the public ServiceCue Worker package
@@ -879,6 +882,11 @@ A page that opens many live reads and is about none answers them with `idleReads
 each read it makes; `layoutEditorReads()` is the layout editor's set and
 `settingsHookReads()` the one `useStageSettings` makes.
 
+With a DOM, a failing `assert.equal`, `deepEqual` or the like on a page element says which
+element, `<p data-also-on>…`, so hand it the element itself: there is no need for `!!` or
+`=== null`. Node alone would print the whole page, which takes gigabytes
+(`renderer/test-fixtures/element-asserts.ts`).
+
 `appProviders` is called once at the top of the file, after `installDom`. It returns
 Testing Library, with a `render` that draws a page inside the app's own providers, and
 `client()`, the running test's query client, to seed, read or invalidate. Each test gets
@@ -921,6 +929,9 @@ Read it at the assertion:
 - `matching("[updater]")` is the lines holding a tag or matching a pattern, at any level.
 - `lines` is all of it, each with its `level`, its `text` and the raw `args`. Empty it with
   `lines.length = 0` to read only what the next call writes.
+- `everything()` is every line and the stack of every Error in one, causes and nested errors
+  included. A check that a secret was not logged reads this: an Error is printed with its stack,
+  and `text()` leaves it out, so a secret only a stack holds passes a check made on `text()`.
 
 A React act warning still fails the file while the console is recorded.
 

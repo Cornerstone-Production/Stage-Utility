@@ -10,13 +10,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { ProdComService } from "./prodcom-service.js";
-import { captureConsoleDuring } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 const T0 = Date.parse("2026-09-15T12:00:00Z");
 
 class TestProdCom extends ProdComService {
   public delays: number[] = [];
-  public lines: string[] = [];
   public clock = T0;
 
   /** Nothing is dialled — this suite is about what gets SCHEDULED, not what
@@ -58,11 +57,6 @@ function started(): TestProdCom {
   svc.start();
   svc.delays = [];
   return svc;
-}
-
-/** Run `body` with console.warn/log collected onto the service. */
-function capturing(svc: TestProdCom, body: () => void): void {
-  svc.lines.push(...captureConsoleDuring(["warn", "log"], body));
 }
 
 describe("reconnect back-off", () => {
@@ -130,18 +124,18 @@ describe("reconnect back-off", () => {
 });
 
 describe("WebSocket fallback logging", () => {
-  it("says it once per outage, not once per retry", () => {
+  it("says it once per outage, not once per retry", (t) => {
     // GUARD. The fallback line was unconditional, so a box with the API off
     // wrote it every few seconds for the length of the outage.
     const svc = started();
-    capturing(svc, () => {
-      svc.fallBack("closed before open (code 1006)");
-      svc.clock += 5_000;
-      svc.fallBack("closed before open (code 1006)");
-    });
+    const said = recordConsole(t);
+    svc.fallBack("closed before open (code 1006)");
+    svc.clock += 5_000;
+    svc.fallBack("closed before open (code 1006)");
+    const lines = said.text("warn", "log");
     svc.stop();
 
-    const falling = svc.lines.filter((l) => l.includes("falling back to the transcript SSE stream"));
+    const falling = lines.filter((l) => l.includes("falling back to the transcript SSE stream"));
     assert.equal(
       falling.length,
       1,
@@ -149,36 +143,36 @@ describe("WebSocket fallback logging", () => {
     );
   });
 
-  it("announces the recovery once, and a genuinely new outage again", () => {
+  it("announces the recovery once, and a genuinely new outage again", (t) => {
     const svc = started();
-    capturing(svc, () => {
-      svc.fallBack("code 1006");
-      // A recovery that has HELD past the settle window ends the run.
-      svc.clock += 5 * 60_000;
-      svc.wsHealthy();
-      svc.wsHealthy(); // every frame calls it; only the first may speak
-      svc.clock += 60_000;
-      svc.fallBack("code 1006");
-    });
+    const said = recordConsole(t);
+    svc.fallBack("code 1006");
+    // A recovery that has HELD past the settle window ends the run.
+    svc.clock += 5 * 60_000;
+    svc.wsHealthy();
+    svc.wsHealthy(); // every frame calls it; only the first may speak
+    svc.clock += 60_000;
+    svc.fallBack("code 1006");
+    const lines = said.text("warn", "log");
     svc.stop();
 
-    const back = svc.lines.filter((l) => l.includes("websocket is back"));
-    assert.equal(back.length, 1, `the recovery printed ${back.length} times:\n  ${svc.lines.join("\n  ")}`);
+    const back = lines.filter((l) => l.includes("websocket is back"));
+    assert.equal(back.length, 1, `the recovery printed ${back.length} times:\n  ${lines.join("\n  ")}`);
 
-    const falling = svc.lines.filter((l) => l.includes("falling back to the transcript SSE stream"));
+    const falling = lines.filter((l) => l.includes("falling back to the transcript SSE stream"));
     assert.equal(falling.length, 2, "a second, separate outage was swallowed by the first one's run");
   });
 
-  it("a different failure kind inside one outage is still news", () => {
+  it("a different failure kind inside one outage is still news", (t) => {
     const svc = started();
-    capturing(svc, () => {
-      svc.fallBack("closed before open (code 1006)");
-      svc.clock += 5_000;
-      svc.fallBack("HTTP 401");
-    });
+    const said = recordConsole(t);
+    svc.fallBack("closed before open (code 1006)");
+    svc.clock += 5_000;
+    svc.fallBack("HTTP 401");
+    const lines = said.text("warn", "log");
     svc.stop();
 
-    const falling = svc.lines.filter((l) => l.includes("falling back to the transcript SSE stream"));
+    const falling = lines.filter((l) => l.includes("falling back to the transcript SSE stream"));
     assert.equal(falling.length, 2, "a key rejection hidden behind an earlier upgrade failure is a different problem");
   });
 });

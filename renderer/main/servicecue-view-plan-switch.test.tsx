@@ -10,17 +10,14 @@
 //
 // Driven through the real component with a stubbed fetch and a fake SSE
 // stream, since the app's active plan/service-type arrives over
-// `stage:state-changed`, not a read this page issues itself. NOTHING BELOW
-// PASSES A DOM NODE AS AN ASSERT OPERAND — node:assert inspects `actual` to
-// build its failure message, and inspecting a live jsdom element does not
-// finish in any useful time. Every query is coerced to a boolean or a string
-// first.
+// `stage:state-changed`, not a read this page issues itself.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
@@ -28,19 +25,14 @@ const teardown = installRenderDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, act } = await appProviders();
 const { ServiceCue } = await import("./servicecue-view.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 // The stream replays its last frame to a late subscriber, so without this the
 // SECOND test's fresh mount immediately replays the FIRST test's last pushed
 // state before its own hydrate has a say.
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(resetClientCaches);
 
 const RUNDOWN_P1 = {
   serviceTypeId: "st1",
@@ -81,7 +73,7 @@ function stubFetch(t: TestContext) {
 }
 
 async function mount(): Promise<void> {
-  render(React.createElement(TooltipProvider, null, React.createElement(ServiceCue, { serviceCueLayoutId: null })));
+  render(<ServiceCue serviceCueLayoutId={null} />);
   await settle();
   await settle();
   await settle();

@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 import readXlsxFile from "read-excel-file/node";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
@@ -67,11 +67,12 @@ describe("a baptism session with an unreadable start and no linked service", () 
   });
 
   test("a ranged export says how many undated sessions it left out, on About and in the log", async (t) => {
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const sheets = await readXlsxFile(await buildHistoryWorkbook({ include: ["baptisms"], from: "2000-01-01", to: "2999-12-31" }));
     const about = sheets.find((s) => s.sheet === "About")!;
     const left = about.data.find((r) => r[0] === "Undated baptisms left out");
     assert.equal(left?.[1], "2");
+    const lines = said.text("warn");
     assert.ok(lines.some((l) => /^\[history-export\] 2 baptism session\(s\) with no readable start/.test(l)), lines.join("|"));
   });
 

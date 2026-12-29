@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test, type TestContext } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { ModernSmaartAdapter } from "./smaart-protocol.js";
 
 type Listener = (ev: { data?: unknown }) => void;
@@ -62,11 +63,7 @@ afterEach(() => {
 function useFakeSocket(t: TestContext): void {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
-  const { warn } = console;
-  console.warn = () => {};
-  t.after(() => {
-    console.warn = warn;
-  });
+  recordConsole(t);
 }
 
 async function settle(): Promise<void> {

@@ -31,7 +31,9 @@ import {
 import type { VariableResult } from "./companion-api.js";
 import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import type { Rule } from "../types/automation.js";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
+
+const heard = recordConsole();
 
 function cue(name: string, params: Record<string, string | number> = {}): Rule {
   return {
@@ -91,14 +93,12 @@ async function tickSettle(): Promise<void> {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
-/** Capture console for one call, so the dedupe can be asserted on real lines. */
+/** Run one call and add what it said at warn and log to `logged`, so the dedupe can be
+ *  asserted on real lines. What is said outside a call is not added. */
 async function withLog<T>(fn: () => Promise<T>): Promise<T> {
-  let result!: T;
-  logged.push(
-    ...(await captureConsoleDuringAsync(["warn", "log"], async () => {
-      result = await fn();
-    })),
-  );
+  heard.lines.length = 0;
+  const result = await fn();
+  logged.push(...heard.text("warn", "log"));
   return result;
 }
 
@@ -719,7 +719,7 @@ describe("the settle window", () => {
       await tickSettle();
       assert.deepEqual(reads, ["lag_state"]);
       assert.equal(timers.length, 1, "the re-read gave up while the value was still stale");
-      assert.deepEqual(logged, []);
+      assert.deepEqual(heard.text("warn", "log"), [], "said it had settled while the value was still stale");
 
       values.lag_state = { value: "on" };
       await tickSettle();

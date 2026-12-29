@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stageplots-store-");
@@ -80,7 +80,8 @@ describe("stageplots store restore check", () => {
     Object.assign(doc.backgrounds[0].converted, { width: 1e12, height: 1e12, bytes: 1e12 });
     Object.assign(doc.backgrounds[0], { pdfPage: 1e9, pdfPages: 1e9 });
     doc.backgrounds[0].original.bytes = 1e12;
-    const logged = captureConsole(t, "warn");
+    const said = recordConsole(t);
+    const logged = () => said.text("warn");
     const check = restoreCheckFor("stageplots.json");
     assert.ok(check);
     const r = await check(doc);
@@ -91,7 +92,7 @@ describe("stageplots store restore check", () => {
       [CONVERTED_LONG_EDGE, CONVERTED_LONG_EDGE, STAGEPLOT_LIMITS.imageBytes, STAGEPLOT_LIMITS.pdfBytes, STAGEPLOT_LIMITS.pdfPages, STAGEPLOT_LIMITS.pdfPages],
     );
     assert.deepEqual(
-      logged.filter((l) => l.startsWith("[stageplots] ")),
+      logged().filter((l) => l.startsWith("[stageplots] ")),
       [
         "[stageplots] background b-1 converted.width was 1000000000000, converted.height was 1000000000000, original.bytes was 1000000000000, " +
           "converted.bytes was 1000000000000, pdfPage was 1000000000, pdfPages was 1000000000: a size no upload can make, fitted to the nearest one that can be",
@@ -119,14 +120,15 @@ describe("stageplots store restore check", () => {
     doc.backgrounds[0].converted.bytes = -5;
     doc.backgrounds[0].original.bytes = 2.5;
     Object.assign(doc.backgrounds[0], { pdfPage: 0, pdfPages: -3 });
-    const logged = captureConsole(t, "warn");
+    const said = recordConsole(t);
+    const logged = () => said.text("warn");
     const check = restoreCheckFor("stageplots.json");
     assert.ok(check);
     const r = await check(doc);
     assert.ok(r.ok, "the restore was refused");
     const b = (r.value as typeof doc).backgrounds[0];
     assert.deepEqual([b.converted.bytes, b.original.bytes, b.pdfPage, b.pdfPages], [0, 0, null, null]);
-    assert.equal(logged.filter((l) => l.startsWith("[stageplots] ")).length, 1, logged.join("\n"));
+    assert.equal(logged().filter((l) => l.startsWith("[stageplots] ")).length, 1, logged().join("\n"));
   });
 
   test("a document that skipped the fitting is still refused for a size no upload makes", () => {
@@ -145,17 +147,19 @@ describe("stageplots store restore check", () => {
   });
 
   test("a restored background with a side below 1 is reset to a 16:9 box, not refused", async (t) => {
+    const said = recordConsole(t);
     for (const bad of [0, -5, 1.5]) {
       const doc = goodDoc();
       Object.assign(doc.backgrounds[0].converted, { width: 2400, height: bad });
-      const logged = captureConsole(t, "warn");
+      said.lines.length = 0;
+      const logged = () => said.text("warn");
       const check = restoreCheckFor("stageplots.json");
       assert.ok(check);
       const r = await check(doc);
       assert.ok(r.ok, `height ${bad} was refused`);
       const c = (r.value as typeof doc).backgrounds[0].converted;
       assert.deepEqual([c.width, c.height], [2400, 1350], `height ${bad}`);
-      assert.equal(logged.filter((l) => l.startsWith("[stageplots] ")).length, 1, `height ${bad}`);
+      assert.equal(logged().filter((l) => l.startsWith("[stageplots] ")).length, 1, `height ${bad}`);
     }
   });
 
@@ -324,16 +328,18 @@ describe("stageplots overrides in the restore check", () => {
   });
 
   test("a stored overrides that is not a list reads as none, and says so on [stageplots]", (t) => {
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
+    const warned = () => said.text("warn");
     const { overrides: _, ...old } = withOverrides([]);
     assert.deepEqual(normalizeStagePlots(old as unknown as Parameters<typeof normalizeStagePlots>[0]).overrides, []);
-    assert.equal(warned.length, 0, "a document from before overrides is not a problem to report");
+    assert.equal(warned().length, 0, "a document from before overrides is not a problem to report");
     assert.deepEqual(normalizeStagePlots({ ...old, overrides: { "101": "p-2" } } as unknown as Parameters<typeof normalizeStagePlots>[0]).overrides, []);
-    assert.equal(warned.filter((w) => w.startsWith("[stageplots]") && /overrides/.test(w)).length, 1, warned.join(" | "));
+    assert.equal(warned().filter((w) => w.startsWith("[stageplots]") && /overrides/.test(w)).length, 1, warned().join(" | "));
   });
 
   test("a venue whose address the app has since taken loads at its id, saves and restores, and says so once", (t) => {
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
+    const warned = () => said.text("warn");
     const doc = { ...goodDoc(), overrides: [], pendingRemovals: [] };
     doc.venues[0] = { ...doc.venues[0], slug: "manage", oldSlugs: ["edit", "old-hall"] } as (typeof doc.venues)[number];
     const read = normalizeStagePlots(doc as unknown as Parameters<typeof normalizeStagePlots>[0]);
@@ -341,7 +347,7 @@ describe("stageplots overrides in the restore check", () => {
     assert.deepEqual(read.venues[0].oldSlugs, ["old-hall"]);
     // What every save checks, and what a restore of it writes: neither refuses it now.
     assert.doesNotThrow(() => checkStagePlotsDoc(read));
-    assert.equal(warned.filter((w) => w.startsWith("[stageplots]") && /manage, edit/.test(w)).length, 1, warned.join(" | "));
+    assert.equal(warned().filter((w) => w.startsWith("[stageplots]") && /manage, edit/.test(w)).length, 1, warned().join(" | "));
     // A document with nothing reserved comes back as the same object.
     assert.equal(normalizeStagePlots(read), read);
   });
@@ -354,7 +360,8 @@ describe("stageplots overrides in the restore check", () => {
   });
 
   test("normalizing venue addresses: the defaults and the reserved addresses are read in one shape, key order included", (t) => {
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
+    const warned = () => said.text("warn");
     type Doc = Parameters<typeof normalizeStagePlots>[0];
     const venue = (id: string, extra: Record<string, unknown>) => ({ ...goodDoc().venues[0], id, ...extra }) as unknown as (typeof goodDoc extends () => infer D ? D : never)["venues"][number];
     const read = (venues: unknown[]) => normalizeStagePlots({ ...goodDoc(), overrides: [], pendingRemovals: [], venues } as unknown as Doc);
@@ -367,7 +374,7 @@ describe("stageplots overrides in the restore check", () => {
     assert.deepEqual(mixed.venues.map((v) => [v.id, v.slug, v.oldSlugs]), [["v-1", null, []], ["v-2", null, []]]);
     const settled = read([venue("v-2", { slug: null, oldSlugs: null })]);
     assert.equal(settled.venues[0].oldSlugs, null);
-    assert.equal(warned.length, 0);
+    assert.equal(warned().length, 0);
 
     // Key order is what is written back: an added key goes last, an existing one keeps its place.
     assert.deepEqual(Object.keys(mixed.venues[0]).slice(-2), ["slug", "oldSlugs"]);
@@ -378,7 +385,7 @@ describe("stageplots overrides in the restore check", () => {
     // is not an object: each reserved one says once for its venue and the rest pass through untouched.
     const odd = read([venue("v-4", { slug: "edit" }), venue("v-5", { slug: "hall", oldSlugs: "manage" }), "not a venue", { ...bare, id: "v-6" }]);
     assert.deepEqual(odd.venues.map((v) => (typeof v === "string" ? v : [v.id, v.slug, v.oldSlugs])), [["v-4", null, []], ["v-5", "hall", "manage"], "not a venue", ["v-6", null, []]]);
-    assert.deepEqual(warned.filter((w) => w.startsWith("[stageplots] venue")).map((w) => /venue (v-\d): the address (\w+)/.exec(w)?.slice(1).join(" ")), ["v-3 manage", "v-4 edit"]);
+    assert.deepEqual(warned().filter((w) => w.startsWith("[stageplots] venue")).map((w) => /venue (v-\d): the address (\w+)/.exec(w)?.slice(1).join(" ")), ["v-3 manage", "v-4 edit"]);
   });
 
   test("an address a venue holds is held to the rules on a restore", () => {

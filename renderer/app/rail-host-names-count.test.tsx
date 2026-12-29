@@ -7,7 +7,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { eventually, installDom, settle, resetClientCaches } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
@@ -15,12 +16,9 @@ import { fakeNetwork } from "@main/services/fixtures/fake-network";
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
+const { render, renderHook, act, client } = await appProviders();
 const { createRootRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { Rail } = await import("./rail.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { __resetHostNamesForTests: resetHostNamesLog } = await import("./host-names-query.js");
 
 const APP = "Rail host names test app";
@@ -57,29 +55,16 @@ beforeEach(() => {
   net.requests.length = 0;
   holdChange = undefined;
 });
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
-after(() => unmountAndTeardown(cleanup, teardown));
+afterEach(() => resetClientCaches());
+after(teardown);
 
 async function renderRail(): Promise<HTMLElement> {
   const rootRoute = createRootRoute({
-    component: () =>
-      React.createElement(
-        QueryClientProvider,
-        { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-        // The footer's version label is a Tooltip, drawn once an update status has arrived.
-        React.createElement(
-          TooltipProvider,
-          null,
-          React.createElement(Rail, { onToggleCollapsed() {}, dragging: false, onStartResize() {}, onResetWidth() {} }),
-        ),
-      ),
+    component: () => <Rail onToggleCollapsed={() => {}} dragging={false} onStartResize={() => {}} onResetWidth={() => {}} />,
   });
   const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: ["/"] }) });
   routerSeen = router;
-  const { container } = render(React.createElement(RouterProvider, { router }));
+  const { container } = render(<RouterProvider router={router} />);
   await eventually(() => assert.ok((container.textContent ?? "").includes(APP), "the rail never read the state"));
   return container;
 }
@@ -209,15 +194,11 @@ describe("the Advanced row leads to the tab its mark is about", () => {
 describe("a host names change answered after a newer push", () => {
   /** Mount the hooks, send one change held at the server, run `between`, release, read the cache. */
   async function waitingAfter(between: (cached: () => string[]) => Promise<void>): Promise<string[]> {
-    const { renderHook } = await import("@testing-library/react");
     const { useHostNames, useHostNamesChange } = await import("./host-names-query.js");
     let release = () => {};
     holdChange = new Promise<void>((r) => (release = r));
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-    const hook = renderHook(() => ({ q: useHostNames(), change: useHostNamesChange() }), {
-      wrapper: ({ children }: { children: React.ReactNode }) => React.createElement(QueryClientProvider, { client }, children),
-    });
-    const cached = () => client.getQueryData<{ waiting: { name: string }[] }>(["security:host-names"])?.waiting.map((w) => w.name) ?? [];
+    const hook = renderHook(() => ({ q: useHostNames(), change: useHostNamesChange() }));
+    const cached = () => client().getQueryData<{ waiting: { name: string }[] }>(["security:host-names"])?.waiting.map((w) => w.name) ?? [];
     try {
       await eventually(() => assert.ok(hook.result.current.q.data, "the first read never landed"));
       let done!: Promise<unknown>;
@@ -232,7 +213,6 @@ describe("a host names change answered after a newer push", () => {
       return cached();
     } finally {
       release();
-      client.clear();
     }
   }
 

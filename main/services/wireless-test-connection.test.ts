@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import * as net from "node:net";
 import { afterEach, beforeEach, describe, it, mock, type TestContext } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("wireless-test-connection-");
@@ -42,15 +42,15 @@ afterEach(() => {
 });
 
 /** A Shure connection, saved and turned on; returns its id and the driver's socket. */
-async function shureOn(t: TestContext): Promise<{ id: string; sock: net.Socket; lines: string[] }> {
-  const lines = captureConsole(t, "log", "warn", "error");
+async function shureOn(t: TestContext): Promise<{ id: string; sock: net.Socket; said: ReturnType<typeof recordConsole> }> {
+  const said = recordConsole(t);
   await wirelessManager.init();
   const views = await wirelessManager.addConnection({ name: "Rack", providerId: "shure-ulxd" });
   const id = views[views.length - 1].id;
   t.after(() => wirelessManager.removeConnection({ id }));
   await wirelessManager.updateConnection({ id, patch: { enabled: true, config: { host: "192.0.2.10", port: 2202, channels: 1 } } });
   assert.equal(sockets.length, 1, "turning the connection on opened no socket, so this case proves nothing");
-  return { id, sock: sockets[0], lines };
+  return { id, sock: sockets[0], said };
 }
 
 /** Let the test's awaits run up to the point where it waits on a timer or the device. */
@@ -58,7 +58,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("Test connection on a Shure receiver", () => {
   it("fails, with the reason, when the receiver refuses the connection", async (t) => {
-    const { id, sock, lines } = await shureOn(t);
+    const { id, sock, said } = await shureOn(t);
     sock.emit("error", Object.assign(new Error("connect ECONNREFUSED 192.0.2.10:2202"), { code: "ECONNREFUSED" }));
     // Asked before the socket's close queues a retry, so there is none to run
     // early and the failure is reported as it stands.
@@ -66,8 +66,8 @@ describe("Test connection on a Shure receiver", () => {
     assert.equal(outcome.ok, false, `Test read green for a receiver that refused the connection: ${JSON.stringify(outcome)}`);
     assert.match(outcome.message ?? "", /Can't reach the receiver/);
     assert.ok(
-      lines.some((l) => l.startsWith("[wireless] test of Rack failed: Can't reach the receiver")),
-      `a failed test left no line in /log. Saw: ${JSON.stringify(lines)}`,
+      said.text("log", "warn", "error").some((l) => l.startsWith("[wireless] test of Rack failed: Can't reach the receiver")),
+      `a failed test left no line in /log. Saw: ${JSON.stringify(said.text("log", "warn", "error"))}`,
     );
   });
 
@@ -143,7 +143,7 @@ describe("Test connection after a failure", () => {
 
 describe("Test connection on a connection that is off", () => {
   it("says to turn it on, and dials nothing", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await wirelessManager.init();
     const views = await wirelessManager.addConnection({ name: "Spare", providerId: "shure-ulxd" });
     const id = views[views.length - 1].id;

@@ -10,10 +10,6 @@
 // because the object is a local inside the section: only a render can say
 // whether the name resolves.
 //
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND. node:assert builds its
-// failure message by inspecting `actual`, and inspecting a live jsdom element
-// does not terminate in any useful time.
-//
 // NOT unit-tested here, and driven in a browser instead: how the select looks
 // at a narrow width. jsdom loads no stylesheet and reports every offsetHeight
 // as 0.
@@ -24,6 +20,7 @@ import { after, afterEach, describe, test } from "node:test";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
@@ -76,50 +73,33 @@ fakeNetwork({
   "GET /api/state": { pcoConfigured: false, outputs: [] },
 });
 
-const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { render, fireEvent, screen, within } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
-async function open(): Promise<void> {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab: "rules" })),
-    ),
-  );
+/** The rules tab with the rule's editor open, and the page it is drawn in. */
+async function open(): Promise<HTMLElement> {
+  const { container } = render(<AutomationSection tab="rules" />);
   await settle();
-  fireEvent.click(screen.getByText("Mute the wedge"));
+  fireEvent.click(within(container).getByText("Mute the wedge"));
   await settle();
+  return container;
 }
 
-/** The Target select's options, as plain strings — never as DOM nodes. */
+/** The Target select's options, as plain strings, looked for in the editor's dialog: it is drawn outside the page. */
 function targetOptions(): string[] {
-  const s = [...document.querySelectorAll("select")].find((x) =>
+  const s = [...screen.getByRole("dialog").querySelectorAll("select")].find((x) =>
     [...x.options].some((o) => o.value === "x32"),
   );
   return s ? [...s.options].map((o) => `${o.value}|${o.textContent ?? ""}`) : [];
 }
 
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
+afterEach(() => {
   OSC_BODY = [
     { id: "x32", name: "X32 Rack" },
     { id: "qlab", name: "QLab" },
   ];
 });
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("the OSC target field", () => {
   test("offers the configured OSC targets", async () => {
@@ -133,10 +113,10 @@ describe("the OSC target field", () => {
     // Automation section, not just this field. The operator gets a blank page
     // where their rules were. An empty dropdown is the right failure.
     OSC_BODY = { error: "OSC is not configured" };
-    await open();
+    const page = await open();
     // Reaching the editor at all is the assertion: the rule's own name is on
     // screen, so the section rendered rather than throwing on mount.
-    assert.equal(screen.getAllByText("Mute the wedge").length > 0, true);
+    assert.equal(within(page).getAllByText("Mute the wedge").length > 0, true);
     // No real options — and the rule's own target still shown, marked, by the
     // stored-value fallback. The two behave correctly together.
     assert.deepEqual(targetOptions(), ["|Pick one…", "x32|x32 · not found"]);

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { test, describe, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const DATA = tempDataDir("stage-automation-", { home: true });
@@ -226,19 +226,18 @@ describe("suppression", () => {
 
   test("an unreadable once-per-service record is skipped and named, and boot and the next run go on", async (t) => {
     const file = path.join(DATA, "automation-once-per-service.json");
-    const warns: string[] = [];
-    t.mock.method(console, "warn", (...a: unknown[]) => void warns.push(a.map(String).join(" ")));
+    const heard = recordConsole(t);
     // Valid JSON that is not a list (DataStore moves that file aside and logs it,
     // so the engine has nothing to skip), then a list holding things that are not pairs.
     const lines = (n: number) => [`[automation] once-per-service record: ${n} unreadable entries skipped; those rules may run again this service`];
     for (const [raw, said] of [['{"rule": "st1"}', []], ['[null, 7, ["only-one"], ["kept", "st1"]]', lines(3)]] as const) {
-      warns.length = 0;
+      heard.lines.length = 0;
       await fs.writeFile(file, raw);
       await onceStore.reload();
       await automationEngine.init();
       await automationEngine.setSettings({ simulate: false });
       assert.deepEqual(
-        warns.filter((w) => w.includes("once-per-service record")),
+        heard.text("warn").filter((w) => w.includes("once-per-service record")),
         said,
         `nothing named the bad record ${raw}`,
       );
@@ -253,8 +252,7 @@ describe("suppression", () => {
   });
 
   test("a simulated run does not use up the once-per-service run", async (t) => {
-    const logs: string[] = [];
-    t.mock.method(console, "log", (...a: unknown[]) => void logs.push(a.map(String).join(" ")));
+    const heard = recordConsole(t);
     await ruleFiringOnServiceStart({ name: "once rule", oncePerService: true, cooldownSec: 0, action: { id: "test.record", params: {} } });
     sent.length = 0;
     await automationEngine.setSettings({ simulate: true });
@@ -263,7 +261,7 @@ describe("suppression", () => {
     assert.equal(sent.length, 0, "simulate must not send");
     assert.equal(fires(), 1, "the simulated run is still logged");
     assert.deepEqual(
-      logs.filter((l) => l.includes("ran simulated")),
+      heard.text("log").filter((l) => l.includes("ran simulated")),
       ['[automation] rule "once rule" ran simulated: not counted against once per service'],
     );
     await automationEngine.setSettings({ simulate: false });
@@ -330,8 +328,7 @@ describe("suppression", () => {
     t.mock.method(onceStore, "update", async () => {
       throw new Error("ENOSPC: no space left on device");
     });
-    const warns: string[] = [];
-    t.mock.method(console, "warn", (...a: unknown[]) => void warns.push(a.map(String).join(" ")));
+    const heard = recordConsole(t);
     await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
     await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
     const said = "ran, but could not save that it ran this service; a restart before it ends could run it again: ENOSPC: no space left on device";
@@ -344,7 +341,7 @@ describe("suppression", () => {
       "the Activity log does not say the record was not saved",
     );
     assert.deepEqual(
-      warns.filter((w) => w.startsWith("[automation]")),
+      heard.text("warn").filter((w) => w.startsWith("[automation]")),
       [`[automation] rule "once rule" failed: ${said}`],
     );
     assert.equal(fires(), 1, "the rule did not run");
@@ -726,9 +723,11 @@ describe("run by hand", () => {
     assert.equal((await run("nope")).status, 404);
   });
 
-  test("the server log names the rule, the caller and the outcome, scrubbed", async () => {
+  test("the server log names the rule, the caller and the outcome, scrubbed", async (t) => {
     const id = await rec({ name: "Doors\nforged line" });
-    const lines = await captureConsoleDuringAsync(["log"], () => run(id, { caller: "ha token" }));
+    const heard = recordConsole(t);
+    await run(id, { caller: "ha token" });
+    const lines = heard.text("log");
     const mine = lines.filter((l) => l.startsWith("[automation]") && l.includes("run by hand"));
     assert.equal(mine.length, 1);
     assert.match(mine[0], /from ha token: fired/);
@@ -740,14 +739,14 @@ describe("run by hand", () => {
 // rules in one evening had nothing to read on /log. One line per add, update
 // and remove, tagged [automation].
 describe("rule edits are logged", () => {
-  let lines: string[] = [];
+  let heard: ReturnType<typeof recordConsole>;
 
   beforeEach(async (t) => {
     await automationEngine.init();
-    lines = captureConsole(t, "log");
+    heard = recordConsole(t);
   });
 
-  const matching = (re: RegExp) => lines.filter((l) => re.test(l));
+  const matching = (re: RegExp) => heard.text("log").filter((l) => re.test(l));
 
   test("add, update and remove each emit exactly one [automation] line", async () => {
     const id = await ruleFiringOnServiceStart({ name: "front wash" });
@@ -757,7 +756,7 @@ describe("rule edits are logged", () => {
       "adding a rule logged nothing, or logged more than once",
     );
 
-    lines.length = 0;
+    heard.lines.length = 0;
     await automationEngine.updateRule(id, { name: "front wash 2" });
     assert.deepEqual(
       matching(/^\[automation\] rule updated /),
@@ -765,7 +764,7 @@ describe("rule edits are logged", () => {
       "updating a rule logged nothing, or logged more than once",
     );
 
-    lines.length = 0;
+    heard.lines.length = 0;
     await automationEngine.removeRule(id);
     assert.deepEqual(
       matching(/^\[automation\] rule removed /),
@@ -786,15 +785,15 @@ describe("rule edits are logged", () => {
     });
     assert.deepEqual(matching(/as cue /), [`[automation] rule added "Reset" (${made.id}) as cue "stage_reset"`]);
 
-    lines.length = 0;
+    heard.lines.length = 0;
     await automationEngine.updateRule(made.id, { trigger: { id: "call.by-name", params: { name: "stage_reset_two" } } });
     assert.deepEqual(matching(/^\[automation\] cue /), [`[automation] cue "stage_reset" is now "stage_reset_two" (rule "Reset")`]);
 
-    lines.length = 0;
+    heard.lines.length = 0;
     await automationEngine.updateRule(made.id, { trigger: { id: "pco.service-started", params: {} } });
     assert.deepEqual(matching(/^\[automation\] cue /), [`[automation] cue "stage_reset_two" is no longer a cue (rule "Reset")`]);
 
-    lines.length = 0;
+    heard.lines.length = 0;
     await automationEngine.updateRule(made.id, { name: "Reset 2" });
     assert.deepEqual(matching(/^\[automation\] cue /), [], "a rule that is not a cue logged a cue line");
     await automationEngine.removeRule(made.id);

@@ -17,6 +17,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test, after, afterEach } from "node:test";
+import { recordConsole } from "../../../main/services/fixtures/console-record.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom } from "../../test-dom.js";
 
@@ -233,10 +234,7 @@ describe("what the review calls each view", () => {
     // Both halves are asserted. The row COUNT alone does not go red on the bug
     // (React still renders both children of a duplicate key on a first render),
     // so the warning is the half that proves the fix — see the commit.
-    const errors: string[] = [];
-    const before = console.error;
-    console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
-    t.after(() => { console.error = before; });
+    const said = recordConsole(t);
     const view = (id: string) => ({ id, name: "Mic Board", kind: "slots", createdAt: 0, layout: null });
     const m = mount(planFile({
       roots: ["v1", "v2"],
@@ -245,7 +243,7 @@ describe("what the review calls each view", () => {
     await m.take();
     assert.equal(screen.queryAllByText("Mic Board").length, 2, "one of the two views is not on screen");
     assert.deepEqual(
-      errors.filter((e) => e.includes("same key")),
+      said.text("error").filter((e) => e.includes("same key")),
       [],
       "the review keys its rows on a name two views can share",
     );

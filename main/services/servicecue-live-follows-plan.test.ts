@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, it } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -22,7 +23,6 @@ const { pcoLive } = await import("./pco-live.js");
 const { pcoServicesApi } = await import("./pco-services-api.js");
 const { addBroadcastListener, broadcast } = await import("./broadcaster.js");
 const { appSource } = await import("./servicecue-publisher-instance.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { HIDDEN, LIVE, TYPES } = await import("./fixtures/publish-source.js");
 const { framesOf, harness, installPublisherHooks, publishAll } = await import("./fixtures/publisher-harness.js");
 const { livePoller } = await import("./live-poller.js");
@@ -110,7 +110,7 @@ describe("the live position on the public page, through the real controller", ()
     ["a plan of a landing-page type that the switcher does not offer (applyPlan)", UNOFFERED],
   ] as const) {
     it(`never carries the reading of ${what} over to the offered plan, while the new plan's live read fails`, async (t) => {
-      captureConsole(t, "log", "warn", "error");
+      recordConsole(t);
       liveByPlan.set(`${from.typeId}:${from.planId}`, async () => SECRET);
       liveByPlan.set("100:1001", async () => {
         throw new Error("Planning Center returned 503");
@@ -137,7 +137,8 @@ describe("the live position on the public page, through the real controller", ()
   }
 
   it("drops a read for the old plan that lands after the switch, rather than keeping or publishing it", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = () => heard.text("log", "warn", "error");
     let land!: (v: unknown) => void;
     liveByPlan.set(`${UNOFFERED.typeId}:${UNOFFERED.planId}`, () => new Promise((resolve) => (land = resolve)));
     liveByPlan.set("100:1001", async () => {
@@ -156,11 +157,11 @@ describe("the live position on the public page, through the real controller", ()
     await h.pub.flush();
     assert.deepEqual(leaked(h), [], "a late read for the left plan reached the public page");
     assert.equal(appSource.live(), null, "a late read for the left plan was kept as the followed plan's");
-    assert.ok(lines.some((l) => l.includes("[pco]") && l.includes("dropped a live reading")), JSON.stringify(lines));
+    assert.ok(lines().some((l) => l.includes("[pco]") && l.includes("dropped a live reading")), JSON.stringify(lines()));
   });
 
   it("reads the newly followed plan in place of the late read it dropped, so the poller is not left a tick behind", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     let land!: (v: unknown) => void;
     liveByPlan.set(`${UNOFFERED.typeId}:${UNOFFERED.planId}`, () => new Promise((resolve) => (land = resolve)));
     liveByPlan.set("100:1001", async () => OFFERED);
@@ -184,7 +185,7 @@ describe("the reading the controller keeps", () => {
   }
 
   it("is kept when the plan already followed is applied again (auto mode re-choosing it, mid-service included)", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await holding("100", "1001");
     await stageController.setPlan("1001");
     assert.equal(stageController.getLastLive()?.label, "Welcome to 1001", "re-applying the followed plan dropped its reading");
@@ -192,7 +193,7 @@ describe("the reading the controller keeps", () => {
   });
 
   it("is let go when the plan moves (applyPlan)", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await holding("100", "1001");
     await stageController.setPlan("1002");
     assert.equal(stageController.getLastLive(), null, "applyPlan kept the reading of the plan it left");
@@ -200,7 +201,7 @@ describe("the reading the controller keeps", () => {
   });
 
   it("is let go when the service type moves (applyServiceType)", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await holding("100", "1001");
     await stageController.setServiceType("200");
     assert.equal(stageController.getLastLive(), null, "applyServiceType kept the reading of the plan it left");
@@ -208,7 +209,7 @@ describe("the reading the controller keeps", () => {
   });
 
   it("is let go when no plan is left to follow (clearPlan)", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await holding("200", "2001");
     svc.listUpcomingPlans = async () => [];
     await stageController.selectNextPlan();
@@ -228,7 +229,7 @@ describe("a switch between the live read and the recorders", () => {
   }
 
   it("never files the left plan's live item under the plan followed now, so spl:history never carries it", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     // Running now: the recorders file only a service near the clock.
     const now = Date.now();
     const running = { liveStartAt: new Date(now - 60_000).toISOString(), serverNow: new Date(now).toISOString(), serviceTimeStartsAt: new Date(now - 300_000).toISOString() };
@@ -271,7 +272,8 @@ describe("a switch between the live read and the recorders", () => {
   });
 
   it("neither shows the left plan's reading as the followed plan's nor makes the rollover decision on it", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = () => heard.text("log", "warn", "error");
     // Between items on the plan left: its own cadence would be the idle one, and the plan followed now may be live.
     liveByPlan.set(`${UNOFFERED.typeId}:${UNOFFERED.planId}`, async () => ({ ...SECRET, mode: "preservice", currentItemId: null }));
     liveByPlan.set("100:1001", async () => OFFERED);
@@ -289,7 +291,7 @@ describe("a switch between the live read and the recorders", () => {
     assert.deepEqual(shown, [], "the left plan's reading was broadcast as the followed plan's");
     assert.equal(advance.mock.callCount(), 0, "auto rollover was decided on the left plan's reading");
     assert.equal(outcome, "item", "the followed plan's next read waits on the left plan's cadence");
-    assert.ok(lines.some((l) => l.includes("[live-poller]") && l.includes("landed after the followed plan changed")), JSON.stringify(lines));
+    assert.ok(lines().some((l) => l.includes("[live-poller]") && l.includes("landed after the followed plan changed")), JSON.stringify(lines()));
 
     switching.mock.restore();
     await poller.tick();
@@ -298,7 +300,8 @@ describe("a switch between the live read and the recorders", () => {
   });
 
   it("makes no rollover decision on a tick whose read and re-read were both dropped: unknown, not \"nothing live\"", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = () => heard.text("log", "warn", "error");
     const held = new Map<string, (v: unknown) => void>();
     const hold = (key: string) => liveByPlan.set(key, () => new Promise((resolve) => held.set(key, resolve)));
     hold(`${UNOFFERED.typeId}:${UNOFFERED.planId}`);
@@ -320,7 +323,7 @@ describe("a switch between the live read and the recorders", () => {
     assert.equal(advance.mock.callCount(), 0, "auto rollover was decided with no reading of the followed plan");
     assert.equal(outcome, "item", "a tick with no reading of the followed plan slowed the poller");
     assert.deepEqual(shown, []);
-    const dropped = lines.filter((l) => l.includes("[pco] dropped a live reading"));
+    const dropped = lines().filter((l) => l.includes("[pco] dropped a live reading"));
     assert.deepEqual(
       dropped.map((l) => l.replace(/^.*?\[pco\]/, "[pco]")),
       [

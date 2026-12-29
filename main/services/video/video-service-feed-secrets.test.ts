@@ -20,7 +20,7 @@
 import { strict as assert } from "node:assert";
 import { test, type TestContext } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole, type ConsoleRecord } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-video-feed-secrets-");
@@ -63,8 +63,9 @@ function label(value: string | undefined, after?: { before: string | undefined }
 
 const stored = async (id: string) => (await secretsStore.getSecrets(feedSecretSlot(id))).password;
 
-/** Counts secretsStore writes to `id`'s slot, and captures the console, for one row. */
-function watch(t: TestContext, id: string): { writes: () => number; lines: string[] } {
+/** Counts secretsStore writes to `id`'s slot, and empties what the console recorded, for one row. */
+function watch(t: TestContext, said: ConsoleRecord, id: string): () => number {
+  said.lines.length = 0;
   let writes = 0;
   for (const method of ["setSecret", "clearSecrets", "setSecrets"] as const) {
     const real = (secretsStore[method] as (...a: unknown[]) => Promise<unknown>).bind(secretsStore);
@@ -73,7 +74,7 @@ function watch(t: TestContext, id: string): { writes: () => number; lines: strin
       return real(slot, ...rest);
     });
   }
-  return { writes: () => writes, lines: captureConsole(t, "log", "warn", "error") };
+  return () => writes;
 }
 
 function body(name: string, variant: Variant, pw: Pw): Record<string, unknown> {
@@ -96,6 +97,7 @@ async function existing(name: string, variant: Variant): Promise<string> {
 
 async function row(
   t: TestContext,
+  said: ConsoleRecord,
   op: string,
   id: string,
   name: string,
@@ -103,15 +105,19 @@ async function row(
   describe: (result: unknown) => string,
 ): Promise<string> {
   const before = await stored(id);
-  const seen = watch(t, id);
+  const writesOf = watch(t, said, id);
   const result = await run();
   const after = await stored(id);
-  const writes = seen.writes();
+  const writes = writesOf();
   t.mock.restoreAll();
-  const text = JSON.stringify(result) + "\n" + seen.lines.join("\n") + "\n" + JSON.stringify(await videoService.state());
+  // What the row said ends here. A password is checked absent from every level and every
+  // Error's stack; the log the row reports is the lines at log, warn and error.
+  const everything = said.everything();
+  const reported = said.text("log", "warn", "error");
+  const text = JSON.stringify(result) + "\n" + everything + "\n" + JSON.stringify(await videoService.state());
   for (const fake of FAKES) assert.equal(text.includes(fake), false, `${op} put a password in its result, the log or the state`);
   if (after !== undefined && !FAKES.includes(after)) assert.equal(text.includes(after), false, `${op} put a minted password in its result, the log or the state`);
-  const lines = seen.lines
+  const lines = reported
     .filter((l) => l.startsWith("[video"))
     .map((l) => l.replaceAll(name, "<feed>"));
   // Leave the id with no feed and an empty slot for the next row.
@@ -140,6 +146,7 @@ const idOf = (name: string) => name.toLowerCase().replace(" ", "-");
 const bundle = (feed: Record<string, unknown>) => ({ kind: "stage-utility-video-feeds", version: 1, feeds: [feed] });
 
 async function newFeedRows(t: TestContext, op: "add" | "import-new"): Promise<string[]> {
+  const said = recordConsole(t);
   const rows: string[] = [];
   for (const variant of VARIANTS) {
     for (const pw of Object.keys(PASSWORDS) as Pw[]) {
@@ -151,7 +158,7 @@ async function newFeedRows(t: TestContext, op: "add" | "import-new"): Promise<st
         const run = op === "add"
           ? () => videoService.addFeed(body(name, variant, pw))
           : () => videoService.importFeeds({ bundle: bundle({ id, ...body(name, variant, pw) }) });
-        rows.push(await row(t, `${op} ${variant} pw=${pw} slot=${slot}`, id, name, run, op === "add" ? outcome : importOutcome));
+        rows.push(await row(t, said, `${op} ${variant} pw=${pw} slot=${slot}`, id, name, run, op === "add" ? outcome : importOutcome));
       }
     }
   }
@@ -159,6 +166,7 @@ async function newFeedRows(t: TestContext, op: "add" | "import-new"): Promise<st
 }
 
 async function existingFeedRows(t: TestContext, op: "update" | "import-replace"): Promise<string[]> {
+  const said = recordConsole(t);
   const rows: string[] = [];
   for (const from of VARIANTS) {
     for (const variant of VARIANTS) {
@@ -170,7 +178,7 @@ async function existingFeedRows(t: TestContext, op: "update" | "import-replace")
         const run = op === "update"
           ? () => videoService.updateFeed(id, body(name, variant, pw))
           : () => videoService.importFeeds({ bundle: bundle({ id, ...body(name, variant, pw) }) });
-        rows.push(await row(t, `${op} ${from}->${variant} pw=${pw}`, id, name, run, op === "update" ? outcome : importOutcome));
+        rows.push(await row(t, said, `${op} ${from}->${variant} pw=${pw}`, id, name, run, op === "update" ? outcome : importOutcome));
       }
     }
   }
@@ -491,7 +499,7 @@ test("an import names the new feeds whose leftover password it cleared, apart fr
   const moved = await existing("Moved cam", "pull");
   const leftover = { pull: "Left pull", srt: "Left srt", embed: "Left embed", external: "Left external" } as const;
   for (const name of Object.values(leftover)) await secretsStore.setSecret(feedSecretSlot(idOf(name)), "password", STALE);
-  const lines = captureConsole(t, "log", "warn");
+  const said = recordConsole(t);
   const result = await videoService.importFeeds({
     bundle: {
       kind: "stage-utility-video-feeds",
@@ -504,6 +512,9 @@ test("an import names the new feeds whose leftover password it cleared, apart fr
     },
   });
   t.mock.restoreAll();
+  // What the import said ends here, as the old capture did.
+  const lines = said.text("log", "warn");
+  const everything = said.everything();
   assert.ok(result.ok, JSON.stringify(result));
   assert.deepEqual([...result.report.passwordsLeftBehind].sort(), Object.values(leftover).sort());
   assert.deepEqual(result.report.passwordsCleared, ["Moved cam"], "a leftover clear counted as an address change");
@@ -512,7 +523,8 @@ test("an import names the new feeds whose leftover password it cleared, apart fr
     assert.ok(lines.includes(`[video] ${name}: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed`), `no line for ${name}: ${JSON.stringify(lines)}`);
   }
   assert.ok(lines.some((l) => l.startsWith("[video-import] ") && l.includes("cleared 4 passwords left under a new feed's id")), JSON.stringify(lines));
-  for (const l of lines) assert.equal(FAKES.some((f) => l.includes(f)), false, "a password reached the log");
+  // A password is absent at every level and from every Error's stack: everything() is read.
+  assert.equal(FAKES.some((f) => everything.includes(f)), false, "a password reached the log");
   for (const id of [moved, "fresh-cam", ...Object.values(leftover).map(idOf)]) await videoService.removeFeed(id);
 });
 
@@ -530,7 +542,7 @@ test("an import rolled back after clearing a leftover password puts it back and 
     if (args[0] === feedSecretSlot("push-b")) throw new Error("secrets disk full");
     return realSet(...args);
   });
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
   await assert.rejects(
     videoService.importFeeds({
       bundle: { kind: "stage-utility-video-feeds", version: 1, feeds: [{ id: "left-a", ...body("Left A", "pull", "absent") }, { id: "push-b", ...body("Push B", "push", "absent") }] },
@@ -538,8 +550,12 @@ test("an import rolled back after clearing a leftover password puts it back and 
     /secrets disk full/,
   );
   t.mock.restoreAll();
+  // What the import said ends here, as the old capture did.
+  const lines = said.text("log", "warn", "error");
+  const everyLine = said.text();
   assert.equal(await stored("left-a"), STALE, "the rollback did not put the leftover password back");
-  assert.equal(lines.some((l) => l.includes("needs a password entered again")), false, `a rolled-back import claimed a clear: ${JSON.stringify(lines)}`);
+  // The claim is absent at every level, so every level is read.
+  assert.equal(everyLine.some((l) => l.includes("needs a password entered again")), false, `a rolled-back import claimed a clear: ${JSON.stringify(everyLine)}`);
   assert.ok(lines.some((l) => l.includes("import failed, nothing was changed")), JSON.stringify(lines));
   await secretsStore.clearSecrets(feedSecretSlot("left-a"));
 });

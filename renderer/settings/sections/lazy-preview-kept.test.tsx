@@ -17,6 +17,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
 
 import { installRenderDom, unmountAndTeardown } from "../../test-dom.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
@@ -222,8 +223,8 @@ test("hiding the page tells each kept preview it is hidden, and showing it again
   assert.deepEqual(told, [true, false], "the preview was not told it is shown again");
 });
 
-test("a kept card that had not gone live when the page was hidden keeps its ten seconds, not the ask's three", async () => {
-  mock.method(console, "warn", () => {});
+test("a kept card that had not gone live when the page was hidden keeps its ten seconds, not the ask's three", async (t) => {
+  recordConsole(t);
   const { frame, hide, show, view } = await mount(1);
   // Loaded, and not live yet: its stream has not delivered.
   await report(frame(0)!, "v0", false, null);

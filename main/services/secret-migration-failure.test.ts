@@ -24,7 +24,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test, before, beforeEach, afterEach } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
@@ -45,7 +45,7 @@ const SPACE_ID = "ss-invented-never-real-0003";
 const VEA_SECRET = "vea-invented-client-secret-0003";
 
 const realSetMany = secretsStore.setManySecrets.bind(secretsStore);
-let logs: string[] = [];
+let said: ReturnType<typeof recordConsole>;
 
 /** sensource's stored config as settings.json actually holds it. */
 async function sensourceOnDisk(): Promise<Record<string, unknown>> {
@@ -66,7 +66,7 @@ describe("a credential migration that cannot write", () => {
   });
 
   beforeEach((t) => {
-    logs = captureConsole(t, "error");
+    said = recordConsole(t);
   });
 
   afterEach(() => {
@@ -111,6 +111,7 @@ describe("a credential migration that cannot write", () => {
 
     await applySecretMigration(plan);
 
+    const logs = said.text("error");
     const lines = logs.filter((l) => l.includes("could not be moved out of"));
     assert.equal(lines.length, 1, `expected exactly one line, got:\n${logs.join("\n")}`);
     assert.match(lines[0], /\[integration-manager\] 2 credential\(s\)/);

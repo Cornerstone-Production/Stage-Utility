@@ -15,7 +15,7 @@
 import { strict as assert } from "node:assert";
 import { test, type TestContext } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { fakeRelay } from "../fixtures/fake-relay.js";
 import { addRelayFeed, report, settle, settleUntil } from "../fixtures/video-playback.js";
 import { FakeSupervisor } from "../fixtures/fake-supervisor.js";
@@ -90,7 +90,7 @@ test("twelve struggling heartbeats that each publish call the relay status liste
   const id = await addRelayFeed("Listener-quiet feed");
   const statusCalls: RelayStatus[] = [];
   videoService.setRelayStatusListener((s) => statusCalls.push(s));
-  captureConsole(t, "log"); // crosses into struggling on purpose; not asserting on the line
+  recordConsole(t); // crosses into struggling on purpose; not asserting on the line
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
   try {
     const before = frames.length;
@@ -113,7 +113,7 @@ test("twelve struggling heartbeats that each publish call the relay status liste
 
 test("a struggling pair publishes when its episode moves, and not when only its live window does", async (t: TestContext) => {
   const id = await addRelayFeed("Episode-gated feed");
-  captureConsole(t, "log"); // crosses into struggling on purpose; not asserting on the line
+  recordConsole(t); // crosses into struggling on purpose; not asserting on the line
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 1000, dropped: 200 })]); // 20%: the episode
@@ -142,7 +142,7 @@ test("a struggling pair publishes when its episode moves, and not when only its 
 
 test("a struggling pair that stops reporting entirely is published as gone once WINDOW_MS has passed, with no further heartbeat", async (t: TestContext) => {
   const id = await addRelayFeed("Goes-dark feed");
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 1000, dropped: 51 })]);
@@ -156,7 +156,7 @@ test("a struggling pair that stops reporting entirely is published as gone once 
 
     assert.ok(frames.length > before, "the timer firing must publish — a client with the page open must be told the pair is gone");
     assert.equal((await videoService.state()).screens.some((s) => s.feedId === id), false, "the pair itself must be gone once nothing has heartbeated it for a full WINDOW_MS");
-    assert.ok(lines.some((l) => l.includes("Goes-dark feed")), "sanity: the struggling line itself did fire earlier");
+    assert.ok(said.text("log").some((l) => l.includes("Goes-dark feed")), "sanity: the struggling line itself did fire earlier");
   } finally {
     await videoService.removeFeed(id);
   }
@@ -164,7 +164,7 @@ test("a struggling pair that stops reporting entirely is published as gone once 
 
 test("a struggling pair's sticky flag clears at exactly CLEAR_AFTER_MS with no further heartbeat, driven by the timer, even while the pair itself is still held", async (t: TestContext) => {
   const id = await addRelayFeed("Clears-quietly feed");
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 1000, dropped: 51 })]);
@@ -189,7 +189,7 @@ test("a struggling pair's sticky flag clears at exactly CLEAR_AFTER_MS with no f
     const health = (await videoService.state()).screens.find((s) => s.feedId === id);
     assert.ok(health, "the pair must still be held — only CLEAR_AFTER_MS, not WINDOW_MS, has passed since its last report");
     assert.equal(health!.struggling, false, "the sticky flag must have cleared, driven by the timer alone");
-    assert.ok(lines.some((l) => l.includes("Clears-quietly feed") && l.includes("smoothly again")), "the recovery must be logged, not only published silently");
+    assert.ok(said.text("log").some((l) => l.includes("Clears-quietly feed") && l.includes("smoothly again")), "the recovery must be logged, not only published silently");
   } finally {
     await videoService.removeFeed(id);
   }
@@ -199,7 +199,7 @@ test("a struggling pair's sticky flag clears at exactly CLEAR_AFTER_MS with no f
 
 test("after the expiry timer clears a stall episode, the next struggle logs and publishes its own drops, not the old stalls", async (t: TestContext) => {
   const id = await addRelayFeed("Fresh-episode feed");
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 300, dropped: 0, stalls: 5 })]);
@@ -212,13 +212,13 @@ test("after the expiry timer clears a stall episode, the next struggle logs and 
     // 60 s after the stalls, with no heartbeat: the timer clears the flag.
     t.mock.timers.tick(10_000);
     await settle();
-    assert.ok(lines.some((l) => l.includes("Fresh-episode feed") && l.includes("smoothly again")), "sanity: the timer cleared the flag");
+    assert.ok(said.text("log").some((l) => l.includes("Fresh-episode feed") && l.includes("smoothly again")), "sanity: the timer cleared the flag");
 
     t.mock.timers.tick(500);
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 300, dropped: 150, stalls: 0, width: 1920, height: 1080 })]);
     await settle();
 
-    const struggling = lines.filter((l) => l.includes("Fresh-episode feed") && l.includes("is struggling"));
+    const struggling = said.text("log").filter((l) => l.includes("Fresh-episode feed") && l.includes("is struggling"));
     assert.deepEqual(struggling.slice(1), [
       `[video] ${OUTPUT_NAME} is struggling with Fresh-episode feed: dropped 150 frames for 2300 decoded, 0 stalls in the last minute`,
     ]);
@@ -231,7 +231,7 @@ test("after the expiry timer clears a stall episode, the next struggle logs and 
 
 test("a clean heartbeat after the expiry timer has already published the clear publishes nothing", async (t: TestContext) => {
   const id = await addRelayFeed("Already-cleared feed");
-  captureConsole(t, "log"); // crosses into struggling on purpose; not asserting on the line
+  recordConsole(t); // crosses into struggling on purpose; not asserting on the line
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 300, dropped: 0, stalls: 5 })]);
@@ -257,7 +257,7 @@ test("a clean heartbeat after the expiry timer has already published the clear p
 
 test("a pair that leaves while struggling and comes back later gets a FRESH struggling line, not silence from a stale prior announcement", async (t: TestContext) => {
   const id = await addRelayFeed("Comes-back-struggling feed");
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 1000, dropped: 51 })]);
@@ -271,7 +271,7 @@ test("a pair that leaves while struggling and comes back later gets a FRESH stru
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 1000, dropped: 51 })]);
     await settle();
 
-    const own = lines.filter((l) => l.includes("Comes-back-struggling feed") && l.includes("is struggling"));
+    const own = said.text("log").filter((l) => l.includes("Comes-back-struggling feed") && l.includes("is struggling"));
     assert.equal(own.length, 2, "both the original struggle and the one after coming back must each get their own line");
   } finally {
     await videoService.removeFeed(id);
@@ -280,7 +280,7 @@ test("a pair that leaves while struggling and comes back later gets a FRESH stru
 
 test("a pair that leaves while struggling and comes back CLEAN logs no spurious \"smoothly again\" for a struggle nothing in this episode ever announced", async (t: TestContext) => {
   const id = await addRelayFeed("Comes-back-clean feed");
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 1000, dropped: 51 })]);
@@ -294,7 +294,7 @@ test("a pair that leaves while struggling and comes back CLEAN logs no spurious 
     await settle();
 
     assert.equal(
-      lines.some((l) => l.includes("Comes-back-clean feed") && l.includes("smoothly again")),
+      said.text("log").some((l) => l.includes("Comes-back-clean feed") && l.includes("smoothly again")),
       false,
       "nothing in THIS episode was ever announced as struggling, so there is nothing to announce recovering from",
     );
@@ -310,11 +310,11 @@ test("removeFeed's own lastLoggedStruggling cleanup: without it, a re-added feed
   const made = await videoService.addFeed({ name: "Reused name", source: { kind: "external", url: "https://relay.example/reused" } });
   assert.ok(made.ok);
   const id = (made as { feed: { id: string } }).feed.id;
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: id, decoded: 1000, dropped: 51 })]);
     await settle();
-    assert.ok(lines.some((l) => l.includes("Reused name") && l.includes("is struggling")), "sanity: the original struggle was announced");
+    assert.ok(said.text("log").some((l) => l.includes("Reused name") && l.includes("is struggling")), "sanity: the original struggle was announced");
 
     await videoService.removeFeed(id);
     const again = await videoService.addFeed({ name: "Reused name", source: { kind: "external", url: "https://relay.example/reused2" } });
@@ -325,7 +325,7 @@ test("removeFeed's own lastLoggedStruggling cleanup: without it, a re-added feed
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: sameId, decoded: 1000, dropped: 51 })]);
     await settle();
 
-    const own = lines.filter((l) => l.includes("Reused name") && l.includes("is struggling"));
+    const own = said.text("log").filter((l) => l.includes("Reused name") && l.includes("is struggling"));
     assert.equal(own.length, 2, "the re-added feed's OWN first struggle must be announced, not silently matched against the deleted one's stale `true`");
   } finally {
     await videoService.removeFeed(id);

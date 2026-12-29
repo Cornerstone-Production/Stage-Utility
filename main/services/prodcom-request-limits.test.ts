@@ -13,7 +13,7 @@ import { describe, it, type TestContext } from "node:test";
 
 import { ProdComService } from "./prodcom-service.js";
 import { eventually } from "./fixtures/prodcom-stub.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 class TestProdCom extends ProdComService {
   protected override get requestTimeoutMs(): number {
@@ -49,7 +49,7 @@ describe("requests to ProdCom are bounded", () => {
   });
 
   it("drops a transcript stream whose request is accepted and never answered, and tries again", { timeout: 5000 }, async (t) => {
-    captureConsole(t, "log", "warn", "debug");
+    recordConsole(t);
     let streams = 0;
     const port = await peer(t, (req) => {
       if (req.url === "/api/v1/transcript/stream") streams++;
@@ -63,7 +63,7 @@ describe("requests to ProdCom are bounded", () => {
   });
 
   it("reads per-channel keywords a few at a time", { timeout: 5000 }, async (t) => {
-    captureConsole(t, "log", "warn", "debug");
+    recordConsole(t);
     const ids = Array.from({ length: 10 }, (_, i) => `CH-${i}`);
     let inFlight = 0;
     let most = 0;

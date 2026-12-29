@@ -18,6 +18,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-timers-unref-", { home: true });
@@ -136,7 +137,7 @@ describe("background timers do not hold the process open", () => {
     const p = new SennheiserEwDx();
     const prov = p as unknown as { intervals: Map<string, NodeJS.Timeout>; startTimers(): void; stopAllTimers(): void };
     Object.assign(p, { send: () => {}, onPoll: () => {} });
-    t.mock.method(console, "log", () => {});
+    recordConsole(t);
     await p.connect({ meterRateMs: 1000 });
     try {
       prov.startTimers();

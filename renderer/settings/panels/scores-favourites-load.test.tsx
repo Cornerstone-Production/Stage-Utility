@@ -8,20 +8,18 @@
 // stood in for. Every team and id below is INVENTED. This is a public repository.
 
 import assert from "node:assert/strict";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, screen, fireEvent, within } = await appProviders();
 const { ScoresTeamsPanel } = await import("./scores-teams-panel.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 const team = (teamId: string, displayName: string): ScoreFavourite => ({
   league: "mlb",
@@ -64,15 +62,16 @@ function stub(next: Read) {
   };
 }
 
+/** What the panel itself shows, as against a toast, which is in the body beside it. */
+let panel: HTMLElement;
+
 function mount() {
-  // A fresh client per test: a shared one would already hold the list and never be pending.
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return render(React.createElement(QueryClientProvider, { client }, React.createElement(ScoresTeamsPanel)));
+  panel = render(<ScoresTeamsPanel />).container;
 }
 
-/** Everything an operator can do to tick a team: open the picker, pick MLB, tick OTHER. Each step only if the panel lets it happen. */
+/** Everything an operator can do to tick a team: open the picker, pick MLB, tick OTHER. Each step only if the panel lets it happen, wherever it is drawn. */
 async function tryToggle(): Promise<void> {
-  fireEvent.click(screen.getByRole("button", { name: "Add a team" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Add a team" }));
   await settle();
   const league = screen.queryByRole("button", { name: /MLB/ });
   if (league) fireEvent.click(league);
@@ -89,7 +88,7 @@ describe("followed teams are only edited once they have been read", () => {
     await settle();
     await tryToggle();
     assert.deepEqual(f.posts, [], `a toggle before the read saved ${JSON.stringify(f.posts)} over the stored list`);
-    assert.equal(screen.getByRole("button", { name: "Add a team" }).hasAttribute("disabled"), true, "the picker is open to edits before the read");
+    assert.equal(within(panel).getByRole("button", { name: "Add a team" }).hasAttribute("disabled"), true, "the picker is open to edits before the read");
   });
 
   test("a toggle after a failed read writes nothing, and the failure offers a retry", async () => {
@@ -101,14 +100,14 @@ describe("followed teams are only edited once they have been read", () => {
     await tryToggle();
     assert.deepEqual(f.posts, [], `a toggle after a failed read saved ${JSON.stringify(f.posts)} over the stored list`);
     assert.equal(Boolean(screen.queryByText(/No teams followed yet/)), false, "a failed read is drawn as an empty list");
-    await eventually(() => assert.ok(screen.queryByRole("button", { name: "Retry" }), "no Retry beside the failed read"));
+    await eventually(() => assert.ok(within(panel).queryByRole("button", { name: "Retry" }), "no Retry beside the failed read"));
     assert.ok(f.logs.some((l) => l.tag === "scores"), "the failed read never reached /log");
   });
 
   test("control: a toggle after a good load adds to the stored list", async () => {
     const f = stub("loads");
     mount();
-    await eventually(() => assert.ok(screen.queryByRole("button", { name: `Stop following ${STORED.displayName}` })));
+    await eventually(() => assert.ok(within(panel).queryByRole("button", { name: `Stop following ${STORED.displayName}` })));
     await tryToggle();
     await eventually(() => assert.deepEqual(f.posts, [["901", "902"]]));
   });
@@ -120,7 +119,7 @@ describe("followed teams are only edited once they have been read", () => {
 test("a toggle in an open picker after the list became unreadable writes nothing", async () => {
   const f = stub("then-fails");
   mount();
-  await eventually(() => assert.ok(screen.queryByRole("button", { name: `Stop following ${STORED.displayName}` })));
+  await eventually(() => assert.ok(within(panel).queryByRole("button", { name: `Stop following ${STORED.displayName}` })));
   await tryToggle();
   // The refused save, then the read-back and its one retry, both failing.
   await eventually(() => assert.ok(f.gets() >= 3, `${f.gets()} reads so far`));

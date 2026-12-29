@@ -8,21 +8,21 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-import-body-", { home: true });
+recordConsole();
 
 const { RemoteServer } = await import("./remote-server.js");
 const { configSnapshot } = await import("./config-snapshot.js");
 
 let server: SocketServer;
 const realApply = configSnapshot.apply;
-const realWarn = console.warn;
 let reached = 0;
 
 before(async () => {
-  console.warn = () => {};
   (configSnapshot as unknown as Record<string, unknown>).apply = async () => {
     reached += 1;
     throw new Error("stubbed: nothing is restored");
@@ -33,7 +33,6 @@ before(async () => {
 after(async () => {
   (configSnapshot as unknown as Record<string, unknown>).apply = realApply;
   await server.close();
-  console.warn = realWarn;
 });
 
 for (const body of ["null", '"a string"', "42", "true"]) {

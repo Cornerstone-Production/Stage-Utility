@@ -7,14 +7,15 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+recordConsole();
 tempDataDir("refresh-calendar-cache-");
 
 const { stageController } = await import("./stage-controller.js");
 const { pcoCalendarService } = await import("./pco-calendar-service.js");
 const { pcoServicesApi } = await import("./pco-services-api.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 const ctl = stageController as unknown as {
   state: Record<string, unknown>;
@@ -49,15 +50,13 @@ afterEach(() => {
 });
 
 describe("stage controller refresh", () => {
-  it("a manual Refresh now clears the Calendar client's cache as well as Services'", async (t) => {
-    captureConsole(t, "log");
+  it("a manual Refresh now clears the Calendar client's cache as well as Services'", async () => {
     await stageController.refresh(true);
     assert.equal(servicesClears, 1);
     assert.equal(calendarClears, 1);
   });
 
-  it("the unattended tick leaves the Calendar cache alone", async (t) => {
-    captureConsole(t, "log");
+  it("the unattended tick leaves the Calendar cache alone", async () => {
     await stageController.refresh(false);
     assert.equal(servicesClears, 0);
     assert.equal(calendarClears, 0);

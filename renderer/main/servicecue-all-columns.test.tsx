@@ -12,8 +12,9 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom, resetClientCaches, settle } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
@@ -21,25 +22,14 @@ const teardown = installRenderDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, act } = await appProviders();
 const { ServiceCuePlan } = await import("./servicecue-plan-view.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 // The stage state is one cache for the whole page, and the stream replays its
 // last frame to a late subscriber; without both resets, one case's
 // `pcoConfigured` is the next case's starting state.
-// The page asks for the plan switcher's list through react-query, as the real
-// app's provider allows. A fresh client per case so one case's cached list is not
-// the next one's starting state.
-let queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-afterEach(async () => {
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(resetClientCaches);
 
 const RUNDOWN: ServiceCueRundownDTO = {
   serviceTypeId: "st1",
@@ -81,17 +71,13 @@ function stubFetch(t: TestContext, roles: () => unknown = () => ROLES_READ) {
   );
 }
 
-async function mount(layoutParam: string): Promise<void> {
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(TooltipProvider, null, React.createElement(ServiceCuePlan, { serviceTypeParam: "weekend", layoutParam })),
-    ),
-  );
+/** The page's own element: a note the page says is in it, and a toast is not. */
+async function mount(layoutParam: string): Promise<HTMLElement> {
+  const { container } = render(<ServiceCuePlan serviceTypeParam="weekend" layoutParam={layoutParam} />);
   await settle();
   await settle();
   await settle();
+  return container;
 }
 
 const { resolveServiceCueSpec, buildServiceCueColumns } = await import("./servicecue-columns.js");
@@ -121,8 +107,8 @@ test("until the roles have been read, no column is invented from the categories"
 
 test("when the roles cannot be read, the note columns are not guessed at, and the page says so", async (t) => {
   stubFetch(t, () => { throw new TypeError("fetch failed"); });
-  await mount("all-columns");
-  assert.match(document.body.textContent ?? "", /Couldn't load the category roles, so no note columns are shown/);
+  const page = await mount("all-columns");
+  assert.match(page.textContent ?? "", /Couldn't load the category roles, so no note columns are shown/);
   assert.doesNotMatch(document.body.textContent ?? "", /Warm wash|Mics up/);
 });
 

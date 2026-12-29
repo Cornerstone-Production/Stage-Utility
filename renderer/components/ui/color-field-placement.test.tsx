@@ -17,9 +17,10 @@
 // it measures is the real one.
 
 import assert from "node:assert/strict";
-import { after, afterEach, before, describe, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 
-import { installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
@@ -37,9 +38,7 @@ class FakeEventSource {
 }
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, fireEvent } = await appProviders();
 const { ColorField } = await import("./color-field.js");
 const { PaletteIcon } = await import("lucide-react");
 
@@ -83,29 +82,16 @@ before(() => {
   });
 });
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await settle();
-});
+after(teardown);
 
 const draw = () =>
   render(
-    React.createElement(
-      QueryClientProvider,
-      { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-      React.createElement(ColorField, {
-        value: "#3b82f6",
-        onChange: () => {},
-        label: "Icon colour",
-        icon: {
-          glyph: PaletteIcon,
-          current: "palette",
-          onPick: () => {},
-          onClear: () => {},
-        },
-      }),
-    ),
+    <ColorField
+      value="#3b82f6"
+      onChange={() => {}}
+      label="Icon colour"
+      icon={{ glyph: PaletteIcon, current: "palette", onPick: () => {}, onClear: () => {} }}
+    />,
   );
 
 const panel = (): HTMLElement => {

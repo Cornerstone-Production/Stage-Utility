@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("patch-shape-", { home: true });
@@ -86,14 +86,14 @@ const MALFORMED: [string, Record<string, unknown>][] = [
 
 describe("patch.json on disk", () => {
   test("is read clean, each value left out said once on [patch], however often it is read", async (t) => {
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const read = await patchStore.load();
     await patchStore.load();
     await patchStore.loadStrict();
     const s = read.sheets[0]!;
     assert.deepEqual(s.assignments.byPlan, {});
     assert.deepEqual(s.variants[0]!.overrides, {});
-    const lines = warned.filter((l) => l.startsWith("[patch] patch.json:"));
+    const lines = said.text("warn").filter((l) => l.startsWith("[patch] patch.json:"));
     assert.equal(lines.length, 2, lines.join(" / "));
     resolvePatch(s, { serviceTypeId: "st1", planId: "p1" });
   });
@@ -160,12 +160,13 @@ describe("the one reader", () => {
 
 describe("POST /api/patch", () => {
   test("refuses a sheet the readers cannot take, says why on [patch], and saves nothing", async (t) => {
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const before = await patchStore.load();
     const r = await callRoute(serviceCueRoutes, "/api/patch", { method: "POST", body: { file: file(sheet({ variants: [{ id: "v1", name: "Week", overrides: { "r1:in:1": null } }] })) } });
     assert.equal(r.status, 400);
     assert.match((r.json as { error: string }).error, /"r1:in:1" is not an object/);
     assert.deepEqual(await patchStore.load(), before, "a refused patch was saved");
+    const warned = said.text("warn");
     assert.ok(warned.some((l) => l.startsWith("[patch] save refused:")), warned.join(" / "));
     const ok = await callRoute(serviceCueRoutes, "/api/patch", { method: "POST", body: { file: file(sheet()) } });
     assert.equal(ok.status, 200, "a sheet the editor writes was refused");

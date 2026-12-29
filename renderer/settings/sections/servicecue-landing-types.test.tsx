@@ -5,14 +5,13 @@
 // ticked, so the page offered a type the public page did not; two quick ticks went out
 // together and whichever answered last won; and every tick rebuilt the list from the types
 // Planning Center lists today, dropping saved ids it no longer lists.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND (see servicecue-section-reads.test.tsx).
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown, mountInAct, resetClientCaches } from "../../test-dom.js";
+import { eventually, installRenderDom, settle, mountInAct, resetClientCaches } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { alerts } from "../../test-fixtures/alerts.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
@@ -23,17 +22,12 @@ const teardown = installRenderDom();
 // The Landing page row opens on this address, so the ticks are on the page.
 window.location.hash = "#landing";
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, fireEvent, act, within } = await appProviders();
 const React = await import("react");
 const { ServiceCueSection } = await import("./servicecue-section.js");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(() => resetClientCaches());
 
 const TYPES = [
   { id: "11", name: "Weekend" },
@@ -105,19 +99,15 @@ function fakeServer(t: TestContext, initial: string[], opts: { refuse?: boolean 
   };
 }
 
+/** The section as last drawn: what it shows is looked for inside it, since a toast can say the same. */
+let page: ReturnType<typeof render>;
+
 async function mount(): Promise<void> {
-  await mountInAct(
-    render,
-    React.createElement(
-      QueryClientProvider,
-      { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-      React.createElement(TooltipProvider, null, React.createElement(ServiceCueSection)),
-    ),
-  );
+  page = await mountInAct(render, React.createElement(ServiceCueSection));
   for (let i = 0; i < 4; i++) await settle();
 }
 
-const box = (name: string) => screen.getByRole("checkbox", { name }) as HTMLElement;
+const box = (name: string) => within(page.container).getByRole("checkbox", { name }) as HTMLElement;
 const ticked = (name: string) => box(name).getAttribute("aria-checked") === "true";
 
 test("a refused tick is rolled back and says so", async (t) => {
@@ -130,7 +120,8 @@ test("a refused tick is rolled back and says so", async (t) => {
   await server.drain();
   await eventually(() => assert.equal(ticked("Youth"), false, "the box stayed ticked after the server refused"));
   assert.equal(ticked("Weekend"), true);
-  assert.match(alerts(), /Couldn't save which service types the landing page shows/);
+  assert.match(within(page.container).getByRole("alert").textContent ?? "", /Couldn't save which service types the landing page shows/);
+  assert.equal(document.querySelectorAll('[role="alert"]').length, 1, "the refusal is said by one alert");
 });
 
 test("two quick ticks both land, whichever save answers first", async (t) => {

@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { targetEntries } from "./restore-check.js";
 import {
@@ -82,7 +82,7 @@ describe("a config text", () => {
 
 describe("a target read from a file", () => {
   test("a restore fits a name, drops a bad host, keeps the rest, and says each once", (t) => {
-    const warns = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const raw = [
       { id: "a", name: `line1\nline2 ${"x".repeat(200)}`, enabled: true, config: { host: "h\nost", port: 7000, subscribeAddress: "/ok" } },
       { id: "b", name: "Fine", enabled: false, config: { host: "192.168.1.50" } },
@@ -93,6 +93,7 @@ describe("a target read from a file", () => {
     assert.ok(typeof name === "string" && name.length <= TARGET_NAME_MAX && !name.includes("\n"));
     assert.deepEqual(out[0]!.config, { port: 7000, subscribeAddress: "/ok" });
     assert.deepEqual(out[1], raw[1]);
+    const warns = said.text("warn");
     assert.equal(warns.length, 2, `one line per change: ${JSON.stringify(warns)}`);
     assert.match(warns[0]!, /^\[config-snapshot\] restore: target a's name in the OSC targets was /);
     assert.match(warns[1]!, /^\[config-snapshot\] restore: target a's host in the OSC targets was /);
@@ -121,7 +122,7 @@ describe("each target store's restore", () => {
   ] as const;
   for (const [file, list, rest] of cases) {
     test(`${file} drops a host that is not one short line, and says which list`, async (t) => {
-      const warns = captureConsole(t, "warn");
+      const said = recordConsole(t);
       const { restoreCheckFor } = await import("./stores.js");
       const run = restoreCheckFor(file);
       assert.ok(run, `${file} has no restore check`);
@@ -130,6 +131,7 @@ describe("each target store's restore", () => {
       assert.ok(result.ok, `the restore was refused: ${JSON.stringify(result)}`);
       const [out] = result.value as { config: Record<string, unknown> }[];
       assert.deepEqual(out!.config, rest, `${file} restored a multi-line host`);
+      const warns = said.text("warn");
       assert.equal(warns.length, 1, JSON.stringify(warns));
       assert.ok(warns[0]!.startsWith(`[config-snapshot] restore: target t1's host in ${list} was `), warns[0]);
     });

@@ -38,9 +38,10 @@
 // this file asserts.
 
 import assert from "node:assert/strict";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
-import { installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
@@ -65,24 +66,11 @@ class FakeEventSource {
 
 // After installDom(), never before: a static import evaluates first and React
 // would come up with no document.
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, fireEvent } = await appProviders();
 const { ColorField } = await import("./color-field.js");
 const { DialogRoot, DialogContent, DialogTitle } = await import("./dialog.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await settle();
-});
-
-const withQuery = (children: React.ReactNode) =>
-  React.createElement(
-    QueryClientProvider,
-    { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-    children,
-  );
+after(teardown);
 
 /**
  * The real modal DialogRoot/DialogContent — the same two components
@@ -91,22 +79,12 @@ const withQuery = (children: React.ReactNode) =>
  */
 function drawColorFieldInADialog(onOpenChange: (open: boolean) => void = () => {}) {
   return render(
-    withQuery(
-      React.createElement(
-        DialogRoot,
-        { open: true, onOpenChange },
-        React.createElement(
-          DialogContent,
-          { "aria-describedby": undefined },
-          React.createElement(DialogTitle, null, "Test dialog"),
-          React.createElement(ColorField, {
-            value: "#3b82f6",
-            onChange: () => {},
-            label: "Test colour",
-          }),
-        ),
-      ),
-    ),
+    <DialogRoot open onOpenChange={onOpenChange}>
+      <DialogContent aria-describedby={undefined}>
+        <DialogTitle>Test dialog</DialogTitle>
+        <ColorField value="#3b82f6" onChange={() => {}} label="Test colour" />
+      </DialogContent>
+    </DialogRoot>,
   );
 }
 

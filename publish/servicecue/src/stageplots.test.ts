@@ -7,8 +7,9 @@
 
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { describe, mock, test } from "node:test";
+import { describe, test } from "node:test";
 
+import { recordConsole } from "../../../main/services/fixtures/console-record.js";
 import { PUBLISH_MAX_BODY_BYTES, PUBLISH_MIN_TOKEN_LENGTH, STAGEPLOTS_MAX_KEYS } from "../../../main/types/servicecue-publish.js";
 import { handle, type HandlerDeps } from "./handle.js";
 import { MemoryHub } from "./memory-hub-harness.js";
@@ -269,7 +270,7 @@ describe("what the publisher may put", () => {
 });
 
 describe("the Worker's own log", () => {
-  test("names no secret when a StagePlots request fails", async () => {
+  test("names no secret when a StagePlots request fails", async (t) => {
     const sec = secret();
     const broken = new MemoryHub();
     broken.getStagePlot = async () => {
@@ -279,16 +280,13 @@ describe("the Worker's own log", () => {
       throw new Error("storage fell over on a write");
     };
     const s = setup({ hub: broken });
-    const lines: string[] = [];
-    const spy = mock.method(console, "error", (...args: unknown[]) => void lines.push(args.map(String).join(" ")));
-    try {
-      assert.equal((await s.run("GET", `/stageplots/${sec}/index`)).status, 500);
-      // The publisher's side too: its paths carry the secret as well.
-      assert.equal((await s.run("PUT", `/_publish/v1/stageplots/${sec}/index`, { headers: { ...AUTH, "Content-Type": "application/json" }, body: "{}" })).status, 500);
-    } finally {
-      spy.mock.restore();
-    }
-    assert.equal(lines.length, 2, `each failure was not logged once: ${lines.join(" / ")}`);
-    for (const line of lines) assert.equal(line.includes(sec), false, line);
+    const said = recordConsole(t);
+    assert.equal((await s.run("GET", `/stageplots/${sec}/index`)).status, 500);
+    // The publisher's side too: its paths carry the secret as well.
+    assert.equal((await s.run("PUT", `/_publish/v1/stageplots/${sec}/index`, { headers: { ...AUTH, "Content-Type": "application/json" }, body: "{}" })).status, 500);
+    const errors = said.text("error");
+    assert.equal(errors.length, 2, `each failure was not logged once: ${errors.join(" / ")}`);
+    // The secret is looked for at every level, not only at error.
+    assert.equal(said.everything().includes(sec), false, "the log names the secret");
   });
 });

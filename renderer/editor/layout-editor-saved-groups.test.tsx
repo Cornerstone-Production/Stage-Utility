@@ -13,21 +13,20 @@
 // live jsdom element does not finish in any useful time.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test, type TestContext } from "node:test";
+import { after, test, type TestContext } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, mountInAct, settle } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { alerts } from "../test-fixtures/alerts.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, screen, fireEvent, within } = await appProviders();
 const React = await import("react");
 const { SavedGroupsLibrary, useSavedGroups } = await import("./saved-groups.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 const GROUP = { id: "g1", name: "Lower third", object: { id: "o1" } } as unknown as LayoutGroup;
 
@@ -55,8 +54,10 @@ function Library() {
   );
 }
 
+let page: ReturnType<typeof render>;
+
 async function mount(): Promise<void> {
-  render(React.createElement(TooltipProvider, null, React.createElement(Library)));
+  page = await mountInAct(render, React.createElement(Library));
   await settle();
   await settle();
 }
@@ -87,7 +88,8 @@ test("a save after a failed read shows the list it answered with, and stops aler
 test("control: an empty library shows the first-run hint, with no alert", async (t) => {
   const f = stubFetch(t, []);
   await mount();
-  await eventually(() => assert.equal(!!screen.queryByText(FIRST_RUN_HINT), true));
+  // Within the page: `screen` also finds a toast, which does not stay.
+  await eventually(() => assert.equal(within(page.container).queryByText(FIRST_RUN_HINT) !== null, true));
   assert.equal(alerts(), "");
   assert.deepEqual(f.logs, []);
 });

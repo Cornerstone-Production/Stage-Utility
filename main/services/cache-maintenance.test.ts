@@ -5,7 +5,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("su-maint-isolation-");
@@ -14,7 +14,7 @@ const { cacheMaintenance } = await import("./cache-maintenance.js");
 
 describe("cache maintenance isolation", () => {
   it("runs the other prunes when the first throws, and names it once", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     // A file where the photo cache directory goes: its mkdir throws.
     await fs.mkdir(path.join(dataDir, "cache"), { recursive: true });
     await fs.writeFile(path.join(dataDir, "cache", "photos"), "not a directory");
@@ -27,8 +27,9 @@ describe("cache maintenance isolation", () => {
 
     assert.deepEqual(failed, ["photos"]);
     assert.deepEqual(await fs.readdir(root), []);
-    const said = lines.filter((l) => l.startsWith("[cache-maintenance]") && l.includes("prune failed"));
-    assert.equal(said.length, 1, lines.join("\n"));
-    assert.match(said[0]!, /a prune failed, the others still ran: photos/);
+    const lines = said.text("log", "warn", "error");
+    const failedLines = lines.filter((l) => l.startsWith("[cache-maintenance]") && l.includes("prune failed"));
+    assert.equal(failedLines.length, 1, lines.join("\n"));
+    assert.match(failedLines[0]!, /a prune failed, the others still ran: photos/);
   });
 });

@@ -5,14 +5,13 @@
 // connected then read as a red error ("PCO not configured — add App ID…"), and a
 // failure that was real reached no log. Not connected is now a state, said
 // plainly with nothing read; a real failure is an ErrorNote and a line.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
 import { alerts } from "../test-fixtures/alerts.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
@@ -21,19 +20,14 @@ const teardown = installRenderDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, act } = await appProviders();
 const { ServiceCueIndex } = await import("./servicecue-index-view.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 // The stage state is one cache for the whole page, and the stream replays its
 // last frame to a late subscriber; both are reset so no case starts in the
 // state the one above it left.
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(resetClientCaches);
 
 interface Setup {
   pcoConfigured?: boolean;
@@ -63,17 +57,19 @@ const net = fakeNetwork({
   "GET /api/servicecue/config": { serviceTypeIds: ["st1"] },
 });
 
-async function mount(): Promise<void> {
-  render(React.createElement(TooltipProvider, null, React.createElement(ServiceCueIndex)));
+/** The page's own element: a note the page says is in it, and a toast is not. */
+async function mount(): Promise<HTMLElement> {
+  const { container } = render(<ServiceCueIndex />);
   await settle();
   await settle();
   await settle();
+  return container;
 }
 
 test("Planning Center not connected says to connect it — no alert, no log, nothing read", async () => {
   stubFetch({ pcoConfigured: false });
-  await mount();
-  await eventually(() => assert.match(document.body.textContent ?? "", /Connect Planning Center to use ServiceCue/i));
+  const page = await mount();
+  await eventually(() => assert.match(page.textContent ?? "", /Connect Planning Center to use ServiceCue/i));
   assert.equal(!!screen.queryByText(/PCO not configured/i), false, "not an error printed from the server");
   assert.equal(alerts(), "");
   assert.deepEqual(net.logs, []);

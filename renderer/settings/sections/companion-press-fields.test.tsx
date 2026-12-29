@@ -13,22 +13,18 @@
 //    else. Leaving them is the same refusal, arrived at from the other
 //    direction: the numbers read as an escape hatch and were not one.
 //
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND. node:assert builds its
-// failure message by inspecting `actual`, and inspecting a live jsdom element
-// does not terminate in any useful time — a sibling file ran for 81.5 s on one
-// such assertion and was killed with no line number.
-//
 // NOT unit-tested here, and driven in a browser instead: that the picker's list
 // scrolls, that its page headings stick, and that the dialog opens above the
 // overlay rather than behind it. jsdom loads no stylesheet and reports every
 // offsetHeight as 0, so none of the three is observable in it at all.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
@@ -49,9 +45,7 @@ fakeNetwork({
   "GET /api/companion/buttons": () => ({ ok: true, buttons: BUTTONS }),
 });
 
-const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, fireEvent, screen, within } = await appProviders();
 const { CompanionPressFields, typedCoordinate } = await import("./companion-cues.js");
 
 /** Several macrotasks: the query, its re-render and the portal are separate turns. */
@@ -69,26 +63,21 @@ const MISSING_PARAMS: Record<string, string | number> = {
   movedFrom: "p1 r4 c6",
 };
 
-let client: InstanceType<typeof QueryClient> | null = null;
+/** The fields of the latest mount: what they show is looked for inside them, and the picker, drawn into the body, in its own dialog. */
+let fields: HTMLElement;
 /** Every patch the fields asked their parent to merge. */
 let patches: Record<string, string | number>[] = [];
 
-async function mount(params = MISSING_PARAMS) {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(CompanionPressFields, {
-        params,
-        onChange: (patch: Record<string, string | number>) => {
-          patches.push(patch);
-        },
-      }),
-    ),
-  );
+async function mount(params = MISSING_PARAMS): Promise<void> {
+  fields = render(
+    <CompanionPressFields
+      params={params}
+      onChange={(patch: Record<string, string | number>) => {
+        patches.push(patch);
+      }}
+    />,
+  ).container;
   await settle();
-  return view;
 }
 
 beforeEach(() => {
@@ -106,23 +95,14 @@ beforeEach(() => {
     },
   ];
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("picking a button", () => {
   test("writes the whole fingerprint, and clears the missing status with it", async () => {
     await mount();
-    fireEvent.click(screen.getByText("Projectors ON"));
+    fireEvent.click(within(fields).getByText("Projectors ON"));
     await settle();
-    fireEvent.click(screen.getByText("Record Toggle"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByText("Record Toggle"));
     await settle();
 
     assert.equal(patches.length, 1, "picking a button emitted no patch");
@@ -145,7 +125,7 @@ describe("picking a button", () => {
 describe("typing a coordinate", () => {
   /** Type into one of the three number fields. */
   function type(label: string, value: string): void {
-    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.change(within(fields).getByLabelText(label), { target: { value } });
   }
 
   test("clears the identity it invalidates, so the next reconcile adopts it", async () => {

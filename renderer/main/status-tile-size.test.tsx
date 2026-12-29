@@ -13,9 +13,10 @@
 // tile's is. This renders both in the same box and compares the pixels.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
 import { installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const BOX_PX = 270;
 const teardown = installRenderDom({ clientHeight: BOX_PX });
@@ -26,15 +27,12 @@ for (const [prop, px] of [["offsetHeight", BOX_PX], ["offsetWidth", 600]] as con
   Object.defineProperty(HTMLElement.prototype, prop, { get: () => px, configurable: true });
 }
 
-const { render, cleanup } = await import("@testing-library/react");
+const { render, act } = await appProviders();
 const React = (await import("react")).default;
-const { act } = await import("react");
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
 const { makeRenderCtx } = await import("./test-render-ctx.js");
 const { ObjectContent } = await import("./layout-renderer.js");
 
-after(async () => { await settle(); teardown(); });
-afterEach(async () => { cleanup(); await settle(); });
+after(teardown);
 
 const obj = (config: Record<string, unknown>) =>
   ({ id: config.type as string, x: 0, y: 0, w: 1, h: 1, z: 0, config }) as never;
@@ -72,9 +70,7 @@ const ctx = makeRenderCtx({
 async function valueOf(config: Record<string, unknown>) {
   let container!: HTMLElement;
   await act(async () => {
-    container = render(
-      React.createElement(TooltipProvider as never, null, React.createElement(ObjectContent, { o: obj(config), ctx } as never)),
-    ).container;
+    container = render(React.createElement(ObjectContent, { o: obj(config), ctx } as never)).container;
     await settle();
   });
   // The Readout marks its value wrapper; the sized text is its first descendant

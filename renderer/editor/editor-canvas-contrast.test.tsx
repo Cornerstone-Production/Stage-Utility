@@ -46,7 +46,8 @@ import * as path from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { installDom, unmountAndTeardown } from "../test-dom.js";
+import { installDom } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 import { DEFAULT_VIDEO_PORTS } from "@main/types/video";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
@@ -78,7 +79,7 @@ const styleEl = document.createElement("style");
 styleEl.textContent = readFileSync(STYLES, "utf8").replace(/@theme\s*\{/, ":root {");
 document.head.appendChild(styleEl);
 
-const { render, cleanup, act } = await import("@testing-library/react");
+const { render, act } = await appProviders();
 const React = await import("react");
 const { EditorCanvas } = await import("./layout-editor.js");
 const { LAYOUT_OBJECTS } = await import("../main/layout-objects.js");
@@ -86,7 +87,6 @@ const { makeRenderCtx, DEFAULT_STAGE_STATE } = await import("../main/test-render
 
 const { contrastRatio, parseColor, formatColor } = await import("../components/ui/color-math.js");
 const { RouterContextProvider, createRootRoute, createRouter, createMemoryHistory } = await import("@tanstack/react-router");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
 // Some of the cards fetch on mount — the shared stage state, service history.
 // There is no server here, and an unanswered request settles after the DOM is
@@ -124,13 +124,11 @@ fakeNetwork({
   "GET /api/video/state": VIDEO_STATE,
 });
 
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    styleEl.remove();
-    Element.prototype.getBoundingClientRect = realRect;
-    teardown();
-  }),
-);
+after(() => {
+  styleEl.remove();
+  Element.prototype.getBoundingClientRect = realRect;
+  teardown();
+});
 
 /** Every object an operator can put on a canvas — the palette, in full. */
 const TYPES = Object.keys(LAYOUT_OBJECTS).sort();
@@ -229,21 +227,11 @@ const router = createRouter({
 // unloaded router cannot do.
 await router.load();
 
-// The same client the real app provides at renderer/main/index.tsx, so a probe
-// object that reads through react-query mounts at all.
-const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-
 function mount() {
   // RouterContextProvider, not RouterProvider: this needs the router IN CONTEXT
   // so the links render, not the router's own route tree rendered in place of
   // the canvas.
-  return render(
-    React.createElement(
-      QueryClientProvider as never,
-      { client: queryClient },
-      React.createElement(RouterContextProvider as never, { router }, canvasElement()),
-    ),
-  );
+  return render(React.createElement(RouterContextProvider as never, { router }, canvasElement()));
 }
 
 /**
@@ -268,9 +256,8 @@ const CHECKS: { token: string; floor: number; what: string }[] = [
  * What each object type inherits on the canvas — measured ONCE, synchronously,
  * while the tree is up.
  *
- * Measured here rather than inside the tests because Testing Library's auto
- * cleanup is registered against node:test's global `afterEach`, so the tree is
- * gone by the time the first `test` body runs. Reading tokens is a pure query;
+ * Measured here rather than inside the tests because appProviders unmounts
+ * the tree when a test ends, so it is gone by the time the first `test` body runs. Reading tokens is a pure query;
  * carrying numbers into the assertions loses nothing.
  */
 function measure(): { ground: string; rows: { type: string; tokens: Record<string, string> }[] } {

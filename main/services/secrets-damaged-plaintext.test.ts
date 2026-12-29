@@ -14,7 +14,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { inspect } from "node:util";
 import { beforeEach, describe, it } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-secrets-damaged-", { home: true });
@@ -66,14 +66,14 @@ for (const [name, plaintext] of CASES) {
   describe(`a secrets.bin that decrypts to ${name}`, () => {
     beforeEach(() => fs.chmod(TMP, 0o700));
 
-    it("says so without any piece of what it decrypted to, in a log line or a reply", async () => {
+    it("says so without any piece of what it decrypted to, in a log line or a reply", async (t) => {
+      const heard = recordConsole(t);
       await seed(plaintext);
-      let said = "";
-      const lines = await captureConsoleDuringAsync(["log", "warn", "error", "info", "debug"], async () => {
-        said = await replies();
-      });
-      const text = lines.join("\n");
-      assert.deepEqual(leaked(text), [], `the decrypted text reached the log:\n${text}`);
+      const said = await replies();
+      // Every line at every level.
+      const text = heard.text().join("\n");
+      const all = heard.everything();
+      assert.deepEqual(leaked(all), [], `the decrypted text reached the log:\n${all}`);
       assert.deepEqual(leaked(said), [], `the decrypted text reached a reply:\n${said}`);
       assert.match(text, /^\[secrets\] secrets\.bin decrypts but is not/m, text);
       assert.match(text, /damaged/, text);
@@ -81,34 +81,37 @@ for (const [name, plaintext] of CASES) {
       assert.match((await secretsStore.notNow()) ?? "", /damaged/);
     });
 
-    it("is set aside by rename on the next save, never written over, and said on [encryption]", async () => {
+    it("is set aside by rename on the next save, never written over, and said on [encryption]", async (t) => {
+      // Recording from the seed on: the check that none of the text reached the log covers every line at every level.
+      const heard = recordConsole(t);
       const before = await seed(plaintext);
       await secretsStore.getSecrets("planning-center");
-      const lines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
-        await secretsStore.setSecrets("obs", { password: "fresh" });
-      });
+      await secretsStore.setSecrets("obs", { password: "fresh" });
+      const lines = heard.text();
       const aside = await kept();
       assert.equal(aside.length, 1, `not set aside: ${(await fs.readdir(TMP)).join(", ")}`);
       assert.deepEqual(await fs.readFile(path.join(TMP, aside[0]!)), before, "the kept file is not the one that was there");
-      const where = lines.filter((l) => l.startsWith("[encryption]"));
+      const where = heard.text("log", "warn", "error").filter((l) => l.startsWith("[encryption]"));
       assert.equal(where.length, 1, lines.join("\n"));
       assert.ok(where[0]!.includes(aside[0]!), `the line does not say where it went:\n${where[0]}`);
-      assert.deepEqual(leaked(lines.join("\n")), [], lines.join("\n"));
+      const all = heard.everything();
+      assert.deepEqual(leaked(all), [], all);
       fresh();
       assert.deepEqual(await secretsStore.getSecrets("obs"), { password: "fresh" }, "the new file does not read back");
     });
 
     it("refuses the save with a 503 that carries none of it when the rename fails", async (t) => {
       if (process.getuid?.() === 0) return t.skip("mode bits do not apply to root");
+      const heard = recordConsole(t);
       const before = await seed(plaintext);
       await secretsStore.getSecrets("planning-center");
       await fs.chmod(TMP, 0o500);
-      let refusal: unknown = null;
+      let refusal: unknown;
       try {
-        const lines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
-          refusal = await secretsStore.setSecrets("obs", { password: "fresh" }).then(() => null, (err: unknown) => err);
-        });
-        assert.deepEqual(leaked(lines.join("\n")), [], lines.join("\n"));
+        refusal = await secretsStore.setSecrets("obs", { password: "fresh" }).then(() => null, (err: unknown) => err);
+        // Every line at every level, from the seed on.
+        const all = heard.everything();
+        assert.deepEqual(leaked(all), [], all);
       } finally {
         await fs.chmod(TMP, 0o700);
       }
@@ -122,14 +125,12 @@ for (const [name, plaintext] of CASES) {
 describe("a secrets.bin that cannot be opened", () => {
   it("refuses a restore naming its permissions, not the encryption key", async (t) => {
     if (process.getuid?.() === 0) return t.skip("mode bits do not apply to root");
+    recordConsole(t);
     await seed(JSON.stringify({ obs: { password: "x" } }));
     await fs.chmod(BIN, 0o000);
     try {
-      let refusal: Error | null = null;
-      await captureConsoleDuringAsync(["error"], async () => {
-        refusal = await secretsStore.restoreRefusal();
-      });
-      const message = (refusal as Error | null)?.message ?? "";
+      const refusal: Error | null = await secretsStore.restoreRefusal();
+      const message = refusal?.message ?? "";
       assert.match(message, /^The restore was refused: secrets\.bin cannot be read/, message);
       assert.match(message, /permissions/, message);
       assert.doesNotMatch(message, /encryption key/, message);
@@ -149,14 +150,15 @@ describe("a secrets.bin whose key names hold the text", () => {
     ["a slot name", { [MARKER]: 5, [`wireless:${MARKER}`]: { pin: 1 } }],
   ];
   for (const [name, blob] of KEYED) {
-    it(`says nothing of ${name} on load, or when a save replaces the slot`, async () => {
+    it(`says nothing of ${name} on load, or when a save replaces the slot`, async (t) => {
+      const heard = recordConsole(t);
       await seed(JSON.stringify(blob));
-      const lines = await captureConsoleDuringAsync(["log", "warn", "error", "info", "debug"], async () => {
-        await secretsStore.getSecrets("planning-center");
-        await secretsStore.setSecrets("planning-center", { secret: "fresh" });
-      });
-      const text = lines.join("\n");
-      assert.deepEqual(leaked(text), [], `a key from the file reached the log:\n${text}`);
+      await secretsStore.getSecrets("planning-center");
+      await secretsStore.setSecrets("planning-center", { secret: "fresh" });
+      // Every line at every level.
+      const text = heard.text().join("\n");
+      const all = heard.everything();
+      assert.deepEqual(leaked(all), [], `a key from the file reached the log:\n${all}`);
       assert.match(text, /^\[secrets\] .* in secrets\.bin (has|is not a slot)/m, text);
     });
   }

@@ -4,12 +4,12 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 
 const { pcoHttp } = await import("./pco-http.js");
 const { pcoLive } = await import("./pco-live.js");
 const { pcoServicesApi } = await import("./pco-services-api.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { DEFAULT_SETTLE_MS } = await import("./repeat-log.js");
 
 setPcoAccount(pcoHttp, "app", "secret");
@@ -32,7 +32,7 @@ afterEach(() => {
 describe("the live reading's rundown outage", () => {
   it("closes on a successful read that comes back empty", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
-    const lines = captureConsole(t, "warn", "log", "error");
+    const said = recordConsole(t);
     let reads = 0;
     svc.listPlanItems = async () => {
       if (reads++ === 0) throw new Error("Planning Center returned 503");
@@ -41,6 +41,7 @@ describe("the live reading's rundown outage", () => {
     await pcoLive.getLive("11", "21");
     t.mock.timers.tick(DEFAULT_SETTLE_MS + 1000);
     await pcoLive.getLive("11", "21");
+    const lines = said.text("warn", "log", "error");
     assert.equal(lines.filter((l) => l.includes("[pco] plan rundown unavailable:") && !l.includes("recovered")).length, 1, JSON.stringify(lines));
     assert.equal(lines.filter((l) => l.includes("[pco] plan rundown unavailable: recovered")).length, 1, JSON.stringify(lines));
   });

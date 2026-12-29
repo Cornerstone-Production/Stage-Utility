@@ -23,7 +23,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("builtin-wiring-", { home: true });
@@ -350,7 +350,7 @@ describe("a stored rule may not wear a built-in's id", () => {
         oncePerService: false,
       },
     ]);
-    const warnings = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     try {
       await automationEngine.init();
       await automationEngine.setSettings({ simulate: false, disarmed: false });
@@ -359,6 +359,7 @@ describe("a stored rule may not wear a built-in's id", () => {
       await automationEngine.init();
       await automationEngine.setSettings({ simulate: false, disarmed: false });
     }
+    const warnings = heard.text("warn");
     assert.equal(
       warnings.some((w) => w.includes("reserved for the commands the app ships")),
       true,
@@ -374,11 +375,11 @@ describe("the boot line", () => {
     // and `/log` had nothing about the cues a console is bound to.
     __resetBuiltinCues();
     ENABLED = new Set(["obs"]);
-    const said = captureConsole(t, "log");
+    const heard = recordConsole(t);
     await automationEngine.init();
     await automationEngine.setSettings({ simulate: false, disarmed: false });
     assert.deepEqual(
-      said.filter((l) => l.includes("built-in cues offered")),
+      heard.text("log").filter((l) => l.includes("built-in cues offered")),
       ["[cues] 4 built-in cues offered (obs 3, app 1)"],
     );
   });

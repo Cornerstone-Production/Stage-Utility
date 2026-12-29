@@ -1,8 +1,9 @@
 // build.ts — which build of the page a deployment serves, and how the object is told.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, mock, test } from "node:test";
+import { afterEach, beforeEach, describe, test } from "node:test";
 
+import { recordConsole } from "../../../main/services/fixtures/console-record.js";
 import { viewerBuildTag } from "../../../main/types/servicecue-publish.js";
 import { BUILD_HEADER, __resetBuildNoticesForTests, buildOf, forObject, viewerBuild } from "./build.js";
 
@@ -19,16 +20,12 @@ function assetsHolding(body: string | null, status = 200) {
   return { assets, asked };
 }
 
-/** What the Worker wrote to its log, one string per line. */
-let log: string[] = [];
-beforeEach(() => {
-  log = [];
-  mock.method(console, "warn", (...args: unknown[]) => void log.push(args.map(String).join(" ")));
+/** What the Worker wrote to its log: read through `said`, one string per line. */
+let said: ReturnType<typeof recordConsole>;
+beforeEach((t) => {
+  said = recordConsole(t);
 });
-afterEach(() => {
-  mock.restoreAll();
-  __resetBuildNoticesForTests();
-});
+afterEach(() => __resetBuildNoticesForTests());
 
 describe("viewerBuild", () => {
   test("is the id the deployed document carries, asked for by the document's own name and not the visitor's path", async () => {
@@ -47,12 +44,14 @@ describe("viewerBuild", () => {
   test("says nothing on the log for a document that carries an id", async () => {
     const { assets } = assetsHolding(`<html><head>${viewerBuildTag(ID)}</head></html>`);
     for (let beat = 0; beat < 3; beat++) await viewerBuild(assets, ORIGIN);
-    assert.deepEqual(log, []);
+    // Nothing at any level, not only at warn.
+    assert.deepEqual(said.text(), []);
   });
 
   test("says once, on the Worker's log, that a document with no id means no open page will reload, however often it is asked", async () => {
     const { assets } = assetsHolding("<html><head></head></html>");
     for (let beat = 0; beat < 5; beat++) assert.equal(await viewerBuild(assets, ORIGIN), null);
+    const log = said.text("warn");
     assert.equal(log.length, 1, `a heartbeat every 30 seconds would write a line every 30 seconds: ${log.join(" | ")}`);
     assert.match(log[0]!, /^\[servicecue-worker\] \/servicecue\.html carries no build id, so a page left open will not reload after a deploy$/);
   });
@@ -60,6 +59,7 @@ describe("viewerBuild", () => {
   test("says once that a deploy with no document in it tells no page which build is current, and names the status it answered", async () => {
     const { assets } = assetsHolding("missing", 404);
     for (let beat = 0; beat < 5; beat++) assert.equal(await viewerBuild(assets, ORIGIN), null);
+    const log = said.text("warn");
     assert.equal(log.length, 1);
     assert.match(log[0]!, /^\[servicecue-worker\] \/servicecue\.html is not in this deploy \(HTTP 404\)/);
   });
@@ -69,7 +69,7 @@ describe("viewerBuild", () => {
     await viewerBuild(assetsHolding("<html></html>").assets, ORIGIN);
     await viewerBuild(assetsHolding("missing", 404).assets, ORIGIN);
     await viewerBuild(assetsHolding("<html></html>").assets, ORIGIN);
-    assert.equal(log.length, 2);
+    assert.equal(said.text("warn").length, 2);
   });
 });
 

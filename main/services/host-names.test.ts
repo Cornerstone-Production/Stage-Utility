@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-host-names-", { home: true });
@@ -20,8 +20,10 @@ const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 let clock = Date.parse("2026-10-20T12:00:00Z");
 let names: InstanceType<typeof HostNames>;
-let warned: string[] = [];
-let logged: string[] = [];
+let said: ReturnType<typeof recordConsole>;
+/** What the code under test has written at warn, and at log, so far. */
+const warned = () => said.text("warn");
+const logged = () => said.text("log");
 let broadcasts: unknown[] = [];
 
 addBroadcastListener((channel, payload) => {
@@ -36,7 +38,7 @@ const established = (name: string) => {
   names.check(name, req());
 };
 const settle = () => new Promise((r) => setTimeout(r, 5));
-const refusals = () => warned.filter((l) => l.includes("refused host name")).length;
+const refusals = () => warned().filter((l) => l.includes("refused host name")).length;
 
 function make() {
   const n = new HostNames(hostNamesConfigStore, hostNamesSeenStore, { now: () => clock, machineName: () => "stage-utility", changeDelayMs: 0 });
@@ -45,9 +47,8 @@ function make() {
 }
 
 beforeEach(async (t) => {
-  warned = captureConsole(t, "warn");
+  said = recordConsole(t);
   broadcasts = [];
-  logged = captureConsole(t, "log");
   await hostNamesConfigStore.save({ accepted: [], dismissed: [] });
   await hostNamesSeenStore.save({ names: [] });
   names = make();
@@ -97,7 +98,7 @@ describe("a name not on the list", () => {
     assert.equal(names.check("rebind-7f3a.attacker.example", req("/api/log")).answer, true);
     const view = names.view();
     assert.deepEqual(view.waiting.map((w) => [w.name, w.count, w.client]), [["rebind-7f3a.attacker.example", 2, "Chrome"]]);
-    assert.equal(warned.filter((l) => l.includes("is not on the list")).length, 1, warned.join("\n"));
+    assert.equal(warned().filter((l) => l.includes("is not on the list")).length, 1, warned().join("\n"));
   });
 
   test("is refused while refusal is on, reads and writes alike", async () => {
@@ -146,11 +147,11 @@ describe("the refusal log", () => {
   test("a refused name: one line, then one an hour with the count", async () => {
     await names.turnRefusalOn([]);
     for (let i = 0; i < 5; i++) names.check("rebind-3.attacker.example", req());
-    assert.equal(refusals(), 1, warned.join("\n"));
+    assert.equal(refusals(), 1, warned().join("\n"));
     clock += 61 * 60 * 1000;
     await names.tick();
-    assert.equal(refusals(), 2, warned.join("\n"));
-    assert.match(warned.at(-1)!, /4 more request/);
+    assert.equal(refusals(), 2, warned().join("\n"));
+    assert.match(warned().at(-1)!, /4 more request/);
     await names.tick();
     assert.equal(refusals(), 2, "a quiet hour logs nothing");
   });
@@ -160,13 +161,13 @@ describe("the refusal log", () => {
     assert.deepEqual(await names.dismiss("rebind-4.attacker.example"), { ok: true });
     await names.turnRefusalOn([]);
     names.check("rebind-4.attacker.example", req());
-    assert.equal(refusals(), 1, warned.join("\n"));
+    assert.equal(refusals(), 1, warned().join("\n"));
   });
 
   test("a Host that is not a name is refused on a line too", async () => {
     await names.turnRefusalOn([]);
     assert.equal(names.check("a b", req()).answer, false);
-    assert.equal(refusals(), 1, warned.join("\n"));
+    assert.equal(refusals(), 1, warned().join("\n"));
   });
 
   for (const enforce of [false, true]) {
@@ -174,10 +175,10 @@ describe("the refusal log", () => {
       await (enforce ? names.turnRefusalOn([]) : names.turnRefusalOff());
       // Past the seen list's cap, so the lines about forgotten names count too.
       for (let i = 0; i < 2 * MAX_SEEN; i++) names.check(`burst-${i}.attacker.example`, req());
-      const lines = warned.filter((l) => l.includes(".attacker.example")).length;
-      assert.equal(lines, 5, warned.join("\n"));
+      const lines = warned().filter((l) => l.includes(".attacker.example")).length;
+      assert.equal(lines, 5, warned().join("\n"));
       await names.tick();
-      assert.match(warned.at(-1)!, /more line\(s\) about names not on the list/);
+      assert.match(warned().at(-1)!, /more line\(s\) about names not on the list/);
     });
   }
 });
@@ -243,11 +244,11 @@ describe("turning refusal on", () => {
     await names.add("drop.example.org", "added");
     names.check("a.example.org", req());
     names.check("b.example.org", req());
-    logged.length = 0;
+    said.lines.length = 0;
     await names.turnRefusalOn(["a.example.org"]);
     assert.ok(
-      logged.includes("[security] host names: refusing names not on the list; kept 1 name(s), left out 2"),
-      logged.join("\n"),
+      logged().includes("[security] host names: refusing names not on the list; kept 1 name(s), left out 2"),
+      logged().join("\n"),
     );
   });
 
@@ -288,10 +289,11 @@ describe("turning refusal on", () => {
     await names.stop();
     names = make();
     await names.init();
-    logged.length = 0;
+    said.lines.length = 0;
     assert.deepEqual(await names.turnRefusalOn([]), { ok: true });
     assert.deepEqual(names.view().accepted.map((a) => a.name), ["stageutility.prod.example.org"]);
-    assert.ok(!logged.some((l) => l.includes("taken off the list")), logged.join("\n"));
+    // Not said at any level, not only at log.
+    assert.ok(!said.text().some((l) => l.includes("taken off the list")), said.text().join("\n"));
   });
 
   test("the machine's own dotted name, in use, needs no entry", async () => {
@@ -400,8 +402,8 @@ describe("a saved seen list with rows that are not names", () => {
     names = make();
     await names.init();
     assert.deepEqual(names.view().waiting.map((w) => w.name), ["good.example.org"]);
-    const lines = warned.filter((l) => l.includes("skipped 6 saved seen names"));
-    assert.equal(lines.length, 1, warned.join("\n"));
+    const lines = warned().filter((l) => l.includes("skipped 6 saved seen names"));
+    assert.equal(lines.length, 1, warned().join("\n"));
     for (const n of ["nolast-a.example.org", "nolast-b.example.org", "baddate.example.org", "nocount.example.org"]) {
       assert.ok(lines[0]!.includes(n), `${n} not named: ${lines[0]}`);
     }
@@ -414,7 +416,7 @@ describe("a saved seen list with rows that are not names", () => {
     names = make();
     await names.init();
     assert.deepEqual(names.view().waiting.map((w) => [w.name, w.lastFrom, w.client]), [["good.example.org", "", ""]]);
-    assert.equal(warned.filter((l) => l.includes("skipped")).length, 0);
+    assert.equal(warned().filter((l) => l.includes("skipped")).length, 0);
   });
 });
 

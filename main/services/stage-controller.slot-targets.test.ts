@@ -17,11 +17,14 @@
 // every override this build writes carries.
 
 import assert from "node:assert/strict";
-import { describe, it, before, beforeEach, after, afterEach } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { describe, it, before, beforeEach } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { PcoReadCache } from "./pco-read-cache.js";
 import type { Slot, UpcomingPlan } from "../types/pco.js";
+
+// One recorder for the file. `seed` empties it before each test; a test reads what it needs.
+const said = recordConsole();
 
 tempDataDir("stage-slot-targets-", { home: true });
 
@@ -62,27 +65,16 @@ function slot(id: string, channel: string): Slot {
   } as unknown as Slot;
 }
 
-const logs: string[] = [];
-let realLog: typeof console.log;
-
 before(() => {
   ctl.broadcast = () => {};
   // Neither of these may reach a socket in a unit test. applyFollowed pulls the
   // roster, which without credentials would still build and send a PCO request.
   ctl.fetchTeamMembers = async () => {};
-  realLog = console.log;
-  console.log = (...args: unknown[]) => {
-    logs.push(args.map((a) => String(a)).join(" "));
-  };
-});
-
-after(() => {
-  console.log = realLog;
 });
 
 /** A controller with one slots view, a service type and PLAN_A current. */
 async function seed(): Promise<void> {
-  logs.length = 0;
+  said.lines.length = 0;
   ctl.state = {
     ...ctl.state,
     serviceTypeId: TYPE,
@@ -172,7 +164,7 @@ describe("saving a board", () => {
 
     assert.equal((await slotsStore.getOverride(VIEW, PLAN_B))?.sortDate, null, "the date really is missing");
     assert.equal(
-      logs.filter((l) =>
+      said.text("log").filter((l) =>
         l.includes(`[slots] override for plan ${PLAN_B} saved without a date; prune will ask Planning Center for it`),
       ).length,
       1,
@@ -182,7 +174,7 @@ describe("saving a board", () => {
   it("and says nothing when the date was known", async () => {
     await stageController.setViewSlots(VIEW, [slot("s1", "07")]);
     assert.equal(
-      logs.filter((l) => l.includes("saved without a date")).length,
+      said.text("log").filter((l) => l.includes("saved without a date")).length,
       0,
       "logging every ordinary save is how the line stops being read",
     );
@@ -192,7 +184,7 @@ describe("saving a board", () => {
     await stageController.setViewSlots(VIEW, [slot("s1", "07")]);
     await stageController.setViewSlots(VIEW, [slot("s2", "08")], { kind: "default", serviceTypeId: TYPE });
 
-    const lines = logs.filter((l) => l.includes("setViewSlots ("));
+    const lines = said.text("log").filter((l) => l.includes("setViewSlots ("));
     assert.equal(lines.length, 2);
     assert.match(
       lines[0],
@@ -395,7 +387,7 @@ describe("pruning", () => {
       "and the operator's standing board is never what gets tidied away",
     );
     assert.ok(
-      logs.some((l) => /\[slots\] pruned 1 override\(s\) for plans older than 30 days/.test(l)),
+      said.text("log").some((l) => /\[slots\] pruned 1 override\(s\) for plans older than 30 days/.test(l)),
       "a deletion an operator did not ask for says so on a tagged line",
     );
   });
@@ -403,7 +395,7 @@ describe("pruning", () => {
   it("says nothing when there was nothing to prune", async () => {
     await slotsStore.setOverride(VIEW, PLAN_A, TYPE, [slot("a", "01")], new Date().toISOString());
     assert.equal(await stageController.pruneSlotOverrides(), 0);
-    assert.equal(logs.filter((l) => l.includes("[slots] pruned")).length, 0);
+    assert.equal(said.text("log").filter((l) => l.includes("[slots] pruned")).length, 0);
   });
 });
 
@@ -486,7 +478,7 @@ describe("copying slots from another view", () => {
   it("names the target on the log line, like every other slot write", async () => {
     await stageController.copyViewSlots(VIEW, SRC, { kind: "default", serviceTypeId: TYPE });
     assert.ok(
-      logs.some((l) => /setViewSlots \(1 slots\) for view=v-slots board=v-slots target=default:st-main/.test(l)),
+      said.text("log").some((l) => /setViewSlots \(1 slots\) for view=v-slots board=v-slots target=default:st-main/.test(l)),
       "a copy is a write, and an operator reading /log has to see which board it changed",
     );
   });
@@ -551,8 +543,8 @@ describe("a plan target naming the wrong service type", () => {
   // and there are no credentials here. listPlans throws, the controller logs the
   // reason and ACCEPTS — an unreachable integration is not evidence that a plan
   // belongs to another service type. That branch is what runs below.
-  it("is allowed when Planning Center cannot say, and says so on a tagged line", async (t) => {
-    const warns = captureConsole(t, "warn");
+  it("is allowed when Planning Center cannot say, and says so on a tagged line", async () => {
+    said.lines.length = 0;
     await stageController.setViewSlots(VIEW, [slot("s1", "07")], {
       kind: "plan",
       planId: "plan-elsewhere",
@@ -560,7 +552,7 @@ describe("a plan target naming the wrong service type", () => {
     });
     assert.equal((await slotsStore.getOverride(VIEW, "plan-elsewhere"))?.slots[0]?.id, "s1");
     assert.ok(
-      warns.some((l) => l.includes("[slots] could not check which service type a plan belongs to")),
+      said.text("warn").some((l) => l.includes("[slots] could not check which service type a plan belongs to")),
       "a check that silently did not run is one nobody can debug at 9am on a Sunday",
     );
   });
@@ -597,14 +589,11 @@ describe("a write whose board cannot be read back", () => {
       if (reads === 1) return Promise.reject(new Error("slots.json could not be read"));
       return real.apply(slotsStore, args);
     };
-    const warns: string[] = [];
-    const realWarn = console.warn;
-    console.warn = (...a: unknown[]) => void warns.push(a.map(String).join(" "));
+    said.lines.length = 0;
     try {
-      return { reply: await write(), reads, warns };
+      return { reply: await write(), reads, warns: said.text("warn") };
     } finally {
       (slotsStore as unknown as { resolve: typeof real }).resolve = real;
-      console.warn = realWarn;
     }
   }
   const unread = (reply: unknown) => (reply as { unreadBoards?: { name: string; why: string; shows: string }[] }).unreadBoards;
@@ -670,15 +659,7 @@ const F2_REAL: Record<string, { afterR1: string; end: string; frames: string[] }
   "lands late": { afterR1: "bee", end: "week", frames: ["bee"] },
 };
 describe("a write reads back what a screen shows", () => {
-  // Every failure here is on purpose, and each says so on [slots].
-  let realWarn: typeof console.warn;
-  beforeEach(() => {
-    realWarn = console.warn;
-    console.warn = () => {};
-  });
-  afterEach(() => {
-    console.warn = realWarn;
-  });
+  // Every failure here is on purpose, and each says so on [slots]. The file's recorder keeps it quiet.
   /** Count every board read while `run` runs. */
   async function counting<T>(run: () => Promise<T>): Promise<{ result: T; reads: number }> {
     const real = slotsStore.resolve;
@@ -838,15 +819,8 @@ describe("a write reads back what a screen shows", () => {
 // Review 10: a board saved while no screen shows it, and a read back that
 // fails after a newer read of the same board has landed.
 describe("a board saved while no screen shows it", () => {
-  const warns: string[] = [];
-  let realWarn: typeof console.warn;
   beforeEach(() => {
-    warns.length = 0;
-    realWarn = console.warn;
-    console.warn = (...a: unknown[]) => void warns.push(a.map(String).join(" "));
-  });
-  afterEach(() => {
-    console.warn = realWarn;
+    said.lines.length = 0;
   });
   const BX = "rx-board";
   const VX = "rx-view";
@@ -936,7 +910,7 @@ describe("a board saved while no screen shows it", () => {
     }
     assert.deepEqual((err as { boards?: unknown }).boards, [{ name: "BX", why: "slots.json could not be read", shows: "nothing" }]);
     assert.deepEqual(
-      warns.filter((l) => l.startsWith("[slots] a board")).map((l) => l.slice(0, l.indexOf(" Error:"))),
+      said.text("warn").filter((l) => l.startsWith("[slots] a board")).map((l) => l.slice(0, l.indexOf(" Error:"))),
       [`[slots] a board could not be read for the plan followed, so it shows nothing until it is read again: "BX" (${BX}) ${TYPE}:${PLAN_A}`],
     );
   });

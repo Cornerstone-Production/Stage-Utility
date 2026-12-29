@@ -11,7 +11,7 @@
 
 import { strict as assert } from "node:assert";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("messages-actions-", { home: true });
@@ -30,7 +30,7 @@ let green = "";
 let stage = "";
 
 beforeEach(async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const { config } = await messagingStore.replace({
     version: messagingStore.get().version,
     groups: [{ name: "Green room" }, { name: "Stage" }],

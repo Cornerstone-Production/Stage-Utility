@@ -7,7 +7,7 @@ import { strict as assert } from "node:assert";
 import * as path from "node:path";
 import { afterEach, test } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { within } from "../fixtures/within.js";
 import { FakeSupervisor } from "../fixtures/fake-supervisor.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
@@ -125,7 +125,7 @@ test("a feed's audio status says what the source sends and which path to read", 
 
 test("with no usable ffmpeg a feed that needs conversion reports why, and is logged once", async (t) => {
   useFfmpeg(FFMPEG_MISSING);
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const id = await addFeed({ name: "No ffmpeg" });
   const reconciled: RelayFeed[][] = [];
   await attachWith(() => [ready(id, MPEG4)], reconciled);
@@ -133,7 +133,7 @@ test("with no usable ffmpeg a feed that needs conversion reports why, and is log
   await videoService.reconcileRelay();
   await videoService.reconcileRelay();
   assert.deepEqual(
-    warns.filter((l) => l.includes("audio unavailable")),
+    said.text("warn").filter((l) => l.includes("audio unavailable")),
     ["[video] No ffmpeg: audio unavailable: ffmpeg is not installed on this server"],
   );
   const last = reconciled.at(-1)!.find((f) => f.id === id)!;
@@ -210,8 +210,7 @@ function line(supervisor: FakeSupervisor, text: string): void {
 
 test("the converter logs one line for its start, one when it stops, and one per failure outage", async (t) => {
   useFfmpeg(FFMPEG_OK);
-  const logs = captureConsole(t, "log");
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const id = await addFeed({ name: "Main PGM" });
   const sup = new FakeSupervisor();
   videoPollDeps.inDemand = () => false;
@@ -232,11 +231,11 @@ test("the converter logs one line for its start, one when it stops, and one per 
   await videoService.whenBackgroundIdle();
 
   assert.deepEqual(
-    logs.filter((l) => l.includes("audio converter")),
+    said.text("log").filter((l) => l.includes("audio converter")),
     ["[video] Main PGM: audio converter started (the feed's audio is AAC)", "[video] Main PGM: audio converter stopped (not needed by anyone)"],
   );
   assert.deepEqual(
-    warns.filter((l) => l.includes("audio converter")),
+    said.text("warn").filter((l) => l.includes("audio converter")),
     [
       "[video] Main PGM: audio converter failed: command exited with code 8 — ffmpeg said: " +
         "[in#0 @ 0xc72c48000] Error opening input: Server returned 400 Bad Request; the relay tries again while someone is listening",
@@ -246,7 +245,7 @@ test("the converter logs one line for its start, one when it stops, and one per 
 
 test("a pass-through converter says so when it starts", async (t) => {
   useFfmpeg(FFMPEG_OK);
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   const id = await addFeed({ name: "Utility", audioSourceUrl: "http://192.0.2.28/0.ts" });
   const sup = new FakeSupervisor();
   videoPollDeps.inDemand = () => false;
@@ -255,7 +254,7 @@ test("a pass-through converter says so when it starts", async (t) => {
   line(sup, `2026/10/22 21:00:42 INF [path ${id}-listen] runOnDemand command started`);
   await videoService.whenBackgroundIdle();
   assert.deepEqual(
-    logs.filter((l) => l.includes("audio converter")),
+    said.text("log").filter((l) => l.includes("audio converter")),
     ["[video] Utility: audio converter started (audio source address, copied as it is)"],
   );
 });
@@ -292,7 +291,7 @@ test("an ffmpeg file that cannot be looked at is reported, not taken for one tha
   // A path under a file is ENOTDIR: neither there nor gone, so finding it again would not help.
   const unreadable: FfmpegResult = { ...FFMPEG_OK, resolvedPath: path.join(process.execPath, "ffmpeg") } as FfmpegResult;
   const f = useFfmpeg(unreadable, FFMPEG_OK);
-  captureConsole(t, "warn");
+  recordConsole(t);
   const id = await addFeed({ name: "Unreadable ffmpeg" });
   const reconciled: RelayFeed[][] = [];
   await attachWith(() => [ready(id, MPEG4)], reconciled);
@@ -331,7 +330,7 @@ test("a converter that cannot launch makes the server look for ffmpeg again, at 
 
 test("two failing sessions in a row each log their failure; a restart inside one session does not repeat it", async (t) => {
   useFfmpeg(FFMPEG_OK);
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const id = await addFeed({ name: "Flaky" });
   const sup = new FakeSupervisor();
   videoPollDeps.inDemand = () => false;
@@ -348,12 +347,12 @@ test("two failing sessions in a row each log their failure; a restart inside one
   await emit("stopped: not needed by anyone");
   await emit("started"); // a new session
   await emit("exited: command exited with code 8");
-  assert.equal(warns.filter((l) => l.includes("audio converter failed")).length, 2);
+  assert.equal(said.text("warn").filter((l) => l.includes("audio converter failed")).length, 2);
 });
 
 test("a relay that crashes and respawns on the same attachment announces its converter start again", async (t) => {
   useFfmpeg(FFMPEG_OK);
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   const id = await addFeed({ name: "Respawn" });
   const sup = new FakeSupervisor();
   videoPollDeps.inDemand = () => false;
@@ -370,7 +369,7 @@ test("a relay that crashes and respawns on the same attachment announces its con
   sup.emit("status", sup.current);
   await videoService.whenBackgroundIdle();
   await started();
-  assert.equal(logs.filter((l) => l.includes("audio converter started")).length, 2);
+  assert.equal(said.text("log").filter((l) => l.includes("audio converter started")).length, 2);
 });
 
 // ── The reserved -listen suffix ─────────────────────────────────────────────
@@ -389,7 +388,7 @@ test("a feed made under a name that would claim another feed's -listen path gets
 
 test("a stored feed whose id ends in -listen is not given to the relay, and the log says so once", async (t) => {
   useFfmpeg(FFMPEG_OK);
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const { videoFeedsStore } = await import("./feed-store.js");
   const real = await addFeed({ name: "Real" });
   await videoFeedsStore.update((c) => ({
@@ -402,12 +401,12 @@ test("a stored feed whose id ends in -listen is not given to the relay, and the 
   await videoService.reconcileRelay();
   await videoService.reconcileRelay();
   assert.deepEqual(reconciled.at(-1)!.map((f) => f.id), [real]);
-  assert.equal(warns.filter((l) => l.includes("ends in -listen")).length, 1);
+  assert.equal(said.text("warn").filter((l) => l.includes("ends in -listen")).length, 1);
 });
 
 test("a reserved-id feed removed and put back is reported again", async (t) => {
   useFfmpeg(FFMPEG_OK);
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const { videoFeedsStore } = await import("./feed-store.js");
   const real = await addFeed({ name: "Real again" });
   const squatter = { id: `${real}-listen`, name: "Squatter", source: { kind: "push" as const, protocol: "rtmp" as const } };
@@ -416,25 +415,25 @@ test("a reserved-id feed removed and put back is reported again", async (t) => {
   cleanup.push(async () => void (await videoFeedsStore.update((c) => ({ ...c, feeds: c.feeds.filter((f) => f.id !== squatter.id) }))));
   await attachWith(() => [], []);
   await videoService.reconcileRelay();
-  assert.equal(warns.filter((l) => l.includes("ends in -listen")).length, 1);
+  assert.equal(said.text("warn").filter((l) => l.includes("ends in -listen")).length, 1);
 
   assert.equal(await videoService.removeFeed(squatter.id), true);
   await putBack();
   await videoService.reconcileRelay();
-  assert.equal(warns.filter((l) => l.includes("ends in -listen")).length, 2, "the id stayed remembered as reported after its feed was removed");
+  assert.equal(said.text("warn").filter((l) => l.includes("ends in -listen")).length, 2, "the id stayed remembered as reported after its feed was removed");
 });
 
 // ── What is remembered is forgotten with its feed and with its relay ────────
 
 test("removing a feed, or making another under its id, starts its audio memory afresh", async (t) => {
   useFfmpeg(FFMPEG_MISSING);
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const id = await addFeed({ name: "Forgetful" });
   let paths: RelayPath[] = [ready(id, MPEG4)];
   await attachWith(() => paths);
   await videoService.reconcileRelay();
   assert.equal((await audioOf(id))?.state, "unavailable");
-  assert.equal(warns.filter((l) => l.includes("Forgetful: audio unavailable")).length, 1);
+  assert.equal(said.text("warn").filter((l) => l.includes("Forgetful: audio unavailable")).length, 1);
 
   await videoService.removeFeed(id);
   paths = [];
@@ -450,12 +449,12 @@ test("removing a feed, or making another under its id, starts its audio memory a
   await pollsIdle();
   await videoService.whenBackgroundIdle();
   await videoService.reconcileRelay();
-  assert.equal(warns.filter((l) => l.includes("Forgetful: audio unavailable")).length, 2);
+  assert.equal(said.text("warn").filter((l) => l.includes("Forgetful: audio unavailable")).length, 2);
 });
 
 test("a relay that goes takes with it what was learned from it: codecs, and which converters were running", async (t) => {
   useFfmpeg(FFMPEG_OK);
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   const id = await addFeed({ name: "Gone relay" });
   const sup = new FakeSupervisor();
   videoPollDeps.inDemand = () => false;
@@ -473,7 +472,7 @@ test("a relay that goes takes with it what was learned from it: codecs, and whic
   assert.deepEqual(await audioOf(id), { state: "unknown" }, "the old relay's codec survived its detach");
   sup.emit("line", `2026/10/22 21:05:00 INF [path ${id}-listen] runOnDemand command started`);
   await videoService.whenBackgroundIdle();
-  assert.equal(logs.filter((l) => l.includes("audio converter started")).length, 2, "a converter of the old relay still counted as running");
+  assert.equal(said.text("log").filter((l) => l.includes("audio converter started")).length, 2, "a converter of the old relay still counted as running");
 });
 
 // A pass-through `-listen` path copies the audio source address. When the relay
@@ -491,7 +490,7 @@ async function seen() {
 
 test("a pass-through source seen as AAC on the -listen path is re-planned to encode Opus, and logged", async (t) => {
   useFfmpeg(FFMPEG_OK);
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   const id = await addFeed({ name: "Utility", audioSourceUrl: SRC });
   let listenAudio: string | null = null;
   const reconciled: RelayFeed[][] = [];
@@ -503,7 +502,7 @@ test("a pass-through source seen as AAC on the -listen path is re-planned to enc
   await seen();
   assert.match(listenCommandOf(reconciled, id), new RegExp(`'-i' '${SRC.replaceAll(".", "\\.")}' '-c:v' 'copy' '-c:a' 'libopus'`));
   assert.deepEqual(await audioOf(id), { state: "pass-through", listenPath: `${id}-listen` });
-  assert.equal(logs.filter((l) => l.includes("not Opus") && l.includes(MPEG4)).length, 1, logs.join("\n"));
+  assert.equal(said.text("log").filter((l) => l.includes("not Opus") && l.includes(MPEG4)).length, 1, said.text("log").join("\n"));
 
   // Once encoding, the path carries Opus; that must not undo it.
   listenAudio = "Opus";
@@ -539,7 +538,7 @@ test("changing the audio source address clears what was seen of the old source",
 
 test("a source that needs encoding with no usable ffmpeg is unavailable naming the codec, and the reason is logged", async (t) => {
   useFfmpeg(FFMPEG_MISSING);
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const id = await addFeed({ name: "Utility", audioSourceUrl: SRC });
   // ffmpeg missing means pass-through is unavailable too, so the path is never
   // up to observe; seed it as if it had been up before ffmpeg went missing.
@@ -548,7 +547,7 @@ test("a source that needs encoding with no usable ffmpeg is unavailable naming t
   const audio = await audioOf(id);
   assert.equal(audio?.state, "unavailable");
   assert.match(audio?.state === "unavailable" ? audio.reason : "", /MPEG-4 Audio.*cannot be converted/);
-  assert.equal(warns.filter((l) => l.includes("audio unavailable") && l.includes("MPEG-4 Audio")).length, 1, warns.join("\n"));
+  assert.equal(said.text("warn").filter((l) => l.includes("audio unavailable") && l.includes("MPEG-4 Audio")).length, 1, said.text("warn").join("\n"));
 });
 
 const HEADER_FAILURE = "[out#0/rtsp @ 0xc72c48000] Could not write header (incorrect codec parameters ?): Invalid data found when processing input";
@@ -556,7 +555,7 @@ const HEADER_FAILURE = "[out#0/rtsp @ 0xc72c48000] Could not write header (incor
 // write header"), so the -listen path never comes up and no codec is ever seen.
 test("a pass-through converter that fails is re-planned to encode the same address, once, and a failure while encoding does not loop", async (t) => {
   useFfmpeg(FFMPEG_OK);
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   const id = await addFeed({ name: "Utility", audioSourceUrl: SRC });
   const sup = new FakeSupervisor();
   const reconciled: RelayFeed[][] = [];
@@ -575,7 +574,7 @@ test("a pass-through converter that fails is re-planned to encode the same addre
   await videoService.reconcileRelay();
   assert.match(listenCommandOf(reconciled, id), new RegExp(`'-i' '${SRC.replaceAll(".", "\\.")}' '-c:v' 'copy' '-c:a' 'libopus'`));
   assert.deepEqual(await audioOf(id), { state: "pass-through", listenPath: `${id}-listen` });
-  assert.equal(logs.filter((l) => l.includes("copying the audio source address failed, so its audio is re-encoded to Opus")).length, 1, logs.join("\n"));
+  assert.equal(said.text("log").filter((l) => l.includes("copying the audio source address failed, so its audio is re-encoded to Opus")).length, 1, said.text("log").join("\n"));
 
   // Failing again while already encoding stays encoding.
   line(sup, HEADER_FAILURE);
@@ -583,12 +582,12 @@ test("a pass-through converter that fails is re-planned to encode the same addre
   await videoService.whenBackgroundIdle();
   await videoService.reconcileRelay();
   assert.match(listenCommandOf(reconciled, id), /'-c:a' 'libopus'/);
-  assert.equal(logs.filter((l) => l.includes("copying the audio source address failed")).length, 1);
+  assert.equal(said.text("log").filter((l) => l.includes("copying the audio source address failed")).length, 1);
 });
 
 test("a converter that fails on a feed with no audio source address is not re-planned", async (t) => {
   useFfmpeg(FFMPEG_OK);
-  const logs = captureConsole(t, "log");
+  const said = recordConsole(t);
   const id = await addFeed({ name: "Plain" });
   const sup = new FakeSupervisor();
   const reconciled: RelayFeed[][] = [];
@@ -603,7 +602,8 @@ test("a converter that fails on a feed with no audio source address is not re-pl
   await videoService.whenBackgroundIdle();
   await videoService.reconcileRelay();
   assert.match(listenCommandOf(reconciled, id), /'-i' 'rtsp:\/\/127\.0\.0\.1:8554\//);
-  assert.deepEqual(logs.filter((l) => l.includes("copying the audio source address")), []);
+  // Said at no level, so every level is read.
+  assert.deepEqual(said.text().filter((l) => l.includes("copying the audio source address")), []);
 });
 
 /** A pass-through feed with its first reconcile applied. `reported` is what the relay says its -listen path carries: set by the test, and dropped whenever a reconcile changes the command (the relay replaces the path). `gate` holds a reconcile open, as the relay can be for a moment. */
@@ -722,7 +722,7 @@ test("an exit of the old address's converter around an address edit is not remem
 
 test("a refused relay users patch fails only the new push feed and the new Listen path; every other feed plays", async (t) => {
   const { RelayReconcileError } = await import("./relay.js");
-  captureConsole(t, "warn");
+  recordConsole(t);
   useFfmpeg(FFMPEG_OK);
   const pulled = await addFeed({ name: "Pulled" });
   const converted = await addFeed({ name: "Converted" });

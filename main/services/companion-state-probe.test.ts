@@ -44,7 +44,7 @@ import { cuePairs } from "./cue-pairs.js";
 import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import type { CompanionButton } from "./companion-export.js";
 import type { Rule } from "../types/automation.js";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 const real = { ...stateProbeDeps };
 
@@ -616,16 +616,16 @@ describe("watching a press", () => {
     assert.equal(parseLearning(writes[0]!.patch).attempts, 1, "the press is still spent");
   });
 
-  test("three presses that learn nothing stop learning, with a line", async () => {
-    const lines = await captureConsoleDuringAsync(["warn"], async () => {
-      values = new Map([["Rack:status", "Standby"]]);
-      let params: Record<string, string | number> = learningOn(["Rack:status"]);
-      for (let i = 0; i < 3; i++) {
-        press({ ruleId: "id-rack_on", base: "rack", want: "on", params });
-        await tick(SETTLE_MS + SETTLE_POLL_MS);
-        params = writes.at(-1)!.patch;
-      }
-    });
+  test("three presses that learn nothing stop learning, with a line", async (t) => {
+    const said = recordConsole(t);
+    values = new Map([["Rack:status", "Standby"]]);
+    let params: Record<string, string | number> = learningOn(["Rack:status"]);
+    for (let i = 0; i < 3; i++) {
+      press({ ruleId: "id-rack_on", base: "rack", want: "on", params });
+      await tick(SETTLE_MS + SETTLE_POLL_MS);
+      params = writes.at(-1)!.patch;
+    }
+    const lines = said.text("warn");
     assert.equal(writes.length, 3);
     assert.equal(parseLearning(writes[2]!.patch).stopped, "gave-up");
     assert.deepEqual(lines, [
@@ -651,20 +651,20 @@ describe("watching a press", () => {
     });
   });
 
-  test("a failed write says what was lost rather than dropping it", async () => {
-    const lines = await captureConsoleDuringAsync(["warn"], async () => {
-      values = new Map([["Rack:status", "Standby"]]);
-      writeFails = "EROFS: read-only file system";
-      press({
-        ruleId: "id-rack_on",
-        base: "rack",
-        want: "on",
-        params: learningOn(["Rack:status"]),
-      });
-      await tick(0);
-      values.set("Rack:status", "Active");
-      await tick(SETTLE_MS + SETTLE_POLL_MS);
+  test("a failed write says what was lost rather than dropping it", async (t) => {
+    const said = recordConsole(t);
+    values = new Map([["Rack:status", "Standby"]]);
+    writeFails = "EROFS: read-only file system";
+    press({
+      ruleId: "id-rack_on",
+      base: "rack",
+      want: "on",
+      params: learningOn(["Rack:status"]),
     });
+    await tick(0);
+    values.set("Rack:status", "Active");
+    await tick(SETTLE_MS + SETTLE_POLL_MS);
+    const lines = said.text("warn");
     assert.deepEqual(writes, []);
     assert.equal(lines.length, 1);
     assert.match(lines[0]!, /^\[cues\] pair rack: could not record what it learned: EROFS/);

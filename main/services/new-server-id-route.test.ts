@@ -13,10 +13,12 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-new-server-id-", { home: true });
+const said = recordConsole();
 
 const { RemoteServer } = await import("./remote-server.js");
 const { stageController } = await import("./stage-controller.js");
@@ -24,17 +26,13 @@ const { settingsStore } = await import("./settings-store.js");
 
 const OWN = "3f2a9c1e-5b7d-4e21-9a0c-6d8e2f41b7a3";
 let server: SocketServer;
-const realLog = console.log;
-const logged: string[] = [];
 
 before(async () => {
-  console.log = (...a: unknown[]) => logged.push(a.join(" "));
   server = await serveOnSocket(new RemoteServer().handle);
 });
 
 after(async () => {
   await server.close();
-  console.log = realLog;
 });
 
 async function onDisk(): Promise<unknown> {
@@ -74,6 +72,6 @@ describe("POST /api/server-id/new", () => {
     const identity = stageController.getState().serverIdentity;
     assert.equal(identity.id, next);
     assert.deepEqual(identity.duplicates, [], "the duplicate of the OLD id outlived the change");
-    assert.ok(logged.some((l) => l.includes(`[stage-controller] newServerId: ${OWN} → ${String(next)}`)));
+    assert.ok(said.text("log").some((l) => l.includes(`[stage-controller] newServerId: ${OWN} → ${String(next)}`)));
   });
 });

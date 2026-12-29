@@ -8,15 +8,14 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
-import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, act, client } = await appProviders();
 const { STAGE_STATE_KEY, shareStageState, __resetForTests } = await import("../../main/use-stage-state.js");
 const { useSavedColors } = await import("./use-saved-colors.js");
 
@@ -32,22 +31,18 @@ fakeNetwork({
   },
 });
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => {
-  cleanup();
-  __resetForTests();
-});
+after(teardown);
+afterEach(() => __resetForTests());
 
 test("two colours saved before either answers are both shown", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  shareStageState(client);
-  client.setQueryData(STAGE_STATE_KEY, STATE);
+  shareStageState(client());
+  client().setQueryData(STAGE_STATE_KEY, STATE);
   let saved: ReturnType<typeof useSavedColors> | null = null;
   function Probe() {
     saved = useSavedColors();
     return null;
   }
-  render(React.createElement(QueryClientProvider, { client }, React.createElement(Probe)));
+  render(<Probe />);
   await settle();
   const toggle = saved!.toggle;
 
@@ -55,7 +50,7 @@ test("two colours saved before either answers are both shown", async () => {
   act(() => {
     saves = [toggle("#aaaaaa"), toggle("#bbbbbb")];
   });
-  const shown = client.getQueryData<StageState>(STAGE_STATE_KEY)?.savedColors;
+  const shown = client().getQueryData<StageState>(STAGE_STATE_KEY)?.savedColors;
   release();
   await act(async () => {
     await Promise.all(saves);

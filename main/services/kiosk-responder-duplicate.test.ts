@@ -17,9 +17,13 @@
 import assert from "node:assert/strict";
 import * as dgram from "node:dgram";
 import { after, before, describe, test } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { udpPort } from "./fixtures/free-port.js";
 import { until } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// Some tests read what the duplicate check said; the record is never emptied.
+const said = recordConsole();
 
 tempDataDir("stage-responder-dup-", { home: true });
 
@@ -50,13 +54,8 @@ const identities: DuplicateCheck[] = [];
 /** The id the responder answers with, read on every datagram (the stage controller's live copy in production). */
 let currentId = OWN;
 const latest = () => identities[identities.length - 1];
-const realLog = console.log;
-const realWarn = console.warn;
-const logged: string[] = [];
 
 before(async () => {
-  console.log = (...a: unknown[]) => logged.push(a.join(" "));
-  console.warn = (...a: unknown[]) => logged.push(a.join(" "));
   peer = dgram.createSocket("udp4");
   peer.on("message", (buf, rinfo) => {
     const probe = decodeProbe(buf);
@@ -88,8 +87,6 @@ before(async () => {
 after(async () => {
   stopKioskResponder();
   await new Promise<void>((resolve) => peer.close(() => resolve()));
-  console.log = realLog;
-  console.warn = realWarn;
 });
 
 describe("the check this server sends", () => {
@@ -108,7 +105,7 @@ describe("the check this server sends", () => {
     assert.ok(["checking", "ok"].includes(latest().check.state), latest().check.state);
     await until(() => latest().check.state === "ok", "the round to be counted");
     assert.ok(
-      logged.some((l) => l.includes("[kiosk-responder] another server at 127.0.0.1") && l.includes("answers as this server")),
+      said.text("log", "warn").some((l) => l.includes("[kiosk-responder] another server at 127.0.0.1") && l.includes("answers as this server")),
       "no [kiosk-responder] line said so",
     );
   });
@@ -123,7 +120,7 @@ describe("the check this server sends", () => {
     const atSilence = checks.length;
     await until(() => latest().duplicates.length === 0, "the flag to clear");
     assert.ok(checks.length - atSilence >= 2, `cleared after ${checks.length - atSilence} silent round(s); one lost datagram must not clear it`);
-    assert.equal(logged.filter((l) => l.includes("127.0.0.1 no longer answers as this server")).length, 1);
+    assert.equal(said.text("log", "warn").filter((l) => l.includes("127.0.0.1 no longer answers as this server")).length, 1);
   });
 
   test("nothing flagged, nothing more is sent: no timer runs for a healthy server", async () => {
@@ -273,6 +270,6 @@ describe("a check that cannot be sent while something is flagged", () => {
     const failedAt = () => new Set(identities.filter((i) => i.check.state === "failed").map((i) => i.check.at)).size;
     const before = failedAt();
     await until(() => failedAt() >= before + 2, "further attempts", RECHECK_MS * 20);
-    assert.ok(logged.filter((l) => l.includes("could not send the duplicate-id check")).length === 1, "a run of failed sends was not one line");
+    assert.ok(said.text("log", "warn").filter((l) => l.includes("could not send the duplicate-id check")).length === 1, "a run of failed sends was not one line");
   });
 });
