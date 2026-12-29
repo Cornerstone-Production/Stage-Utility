@@ -1,12 +1,12 @@
 import type { ResiDevicesDTO } from "@main/types/resi";
 import { invoke } from "../lib/api";
 import { useIntegrations } from "./use-integration-states";
-import { useStatusChannel, type StatusChannelResult } from "./use-status-channel";
+import { useStatusChannel, type StatusChannelRead } from "./use-status-channel";
 
 const read = () => invoke<ResiDevicesDTO>("resi:getDevices");
 
 /** Every watched encoder and decoder. Subscribing is what has the server read them from Resi, so only something that draws them may. */
-export function useResiDevices(enabled = true): StatusChannelResult<ResiDevicesDTO> {
+export function useResiDevices(enabled = true): StatusChannelRead<ResiDevicesDTO> {
   return useStatusChannel<ResiDevicesDTO>(read, "resi:devices", enabled);
 }
 
