@@ -6,10 +6,11 @@
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND (see mic-slots-page.test).
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
-import { installRenderDom, settle as sharedSettle } from "../test-dom.js";
+import { installRenderDom, mountInAct, settle as sharedSettle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
@@ -26,9 +27,8 @@ const net = fakeNetwork({
   },
 });
 
-const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
+const { render, act, fireEvent, screen } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { RouterProvider, createMemoryHistory, createRootRoute, createRouter } = await import("@tanstack/react-router");
 const { SlotsGridBoard } = await import("./slots-grid-board.js");
 const { __resetReplayCacheForTests } = await import("../lib/api.js");
@@ -39,17 +39,15 @@ const settle = () => sharedSettle({ turns: 8 });
 
 let configs: LayoutObjectConfig[] = [];
 async function mount(config: Config) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const root = createRootRoute({
     component: () => React.createElement(SlotsGridBoard, { objectId: "g-1", config, onConfig: (c: LayoutObjectConfig) => configs.push(c) }),
   });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ["/"] }) });
-  render(React.createElement(QueryClientProvider, { client }, React.createElement(RouterProvider, { router })));
+  await mountInAct(render, React.createElement(RouterProvider, { router }));
   await settle();
 }
 
 beforeEach(() => {
-  cleanup();
   __resetReplayCacheForTests();
   boards = [
     { id: "b-left", name: "Left wall", columnWidthIn: null, createdAt: "", shownOn: [] },
@@ -58,10 +56,6 @@ beforeEach(() => {
   net.requests.length = 0;
   configs = [];
   holdCreate = null;
-});
-afterEach(async () => {
-  cleanup();
-  await settle();
 });
 after(async () => {
   await settle();
@@ -128,7 +122,6 @@ describe("the Board picker", () => {
   });
 
   test("an edit made while the board is being created survives it", async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     function Harness() {
       const [config, setConfig] = React.useState<Config>({ type: "slots-grid", boardId: "b-left" });
       return React.createElement(
@@ -141,7 +134,7 @@ describe("the Board picker", () => {
     }
     const root = createRootRoute({ component: Harness });
     const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ["/"] }) });
-    render(React.createElement(QueryClientProvider, { client }, React.createElement(RouterProvider, { router })));
+    await mountInAct(render, React.createElement(RouterProvider, { router }));
     await settle();
     await pick("__new__");
     let release!: () => void;
