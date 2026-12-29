@@ -506,6 +506,11 @@ for a failed read even on a service without baptisms, because the page cannot
 tell the two apart. A read that has not answered yet is the same case: the card
 shows the chart's shape while it loads and the level reads *loading*, never
 *no attendance recorded* or *no sound recorded* before anything has been read.
+A record that reads but holds an item that does not (an imported archive or a
+hand-edited file can carry one) opens with the items that do, and its Rundown or
+Sound card says how many could not be read and that they are kept in the file.
+No total, average or export counts them. The log names each such record once, on a
+`[service-timeline]` or `[spl-history]` line.
 A service the list does not hold, whose record cannot be read, opens to a note
 and a way back, not to nothing. Home's **Recent services** card, which stays hidden
 until something is recorded, shows the same note instead of hiding.

@@ -600,6 +600,7 @@ test("a box's own odd records, as the boot repair and an older Rebuild over a to
     ["spl-history.json", keys[0], "items[0] is not an object"],
     ["spl-history.json", keys[4], "items[1].startedAt is not a time"],
   ];
+  for (const store of [splHistoryStore, attendanceStore, serviceTimelineStore]) store.invalidate(); // read from their files, as after a start
   const { zip, findings } = await exportArchive();
   for (const [file, key, reason] of expected) {
     const said = `${key} in ${file} is written as it is, though ${reason}.`;

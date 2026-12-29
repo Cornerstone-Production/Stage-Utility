@@ -373,7 +373,9 @@ parse, a number that is not finite, a sample that is not a reading, an item that
 is null) is stored as it came, as imports always have, apart from each time in
 it that parses, which is stored as the UTC instant (`2026-09-17T20:10:00.000Z`)
 like every other record's. The import screen names
-the first such record, and the log names each one. A machine's own backup
+the first such record, and the log names each one. History leaves an item that is
+not an object out of the service and says on its page how many it left out; every
+edit, merge, rebuild and backup keeps it. A machine's own backup
 always restores: a power cut can leave a raw row that the next row is glued
 onto, and a Rebuild then copies that into an item's start. A raw CSV column named
 `__proto__` or `constructor` is kept in the file, and a History merge carries it
