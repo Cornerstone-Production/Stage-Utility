@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
-import { firstFree } from "./first-free.js";
+import { freeName } from "./first-free.js";
 
 import { remapBundle } from "./view-remap.js";
 import { collectRefsFrom } from "./view-refs.js";
@@ -244,12 +244,6 @@ function assertTargetList(list: unknown, field: string, label: string, configRul
   });
 }
 
-/** `Left Display` -> `Left Display (imported)` when taken. */
-function freeName(name: string, taken: Set<string>): string {
-  if (!taken.has(name)) return name;
-  return firstFree(`${name} (imported)`, (s) => taken.has(s), (_, n) => `${name} (imported ${n})`);
-}
-
 export interface ImportOptions {
   /** Which service type on THIS machine the plan's boards and patch assignment
    *  land under. Ignored when the file is not a plan export — a view export
@@ -389,10 +383,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   const named = views.map((v) => {
     // Fitted to what a rename takes, as a board's name is: the file may come from
     // a build that held names to nothing. A cut is reported as a rename.
-    // " (imported 2)" can push a name past the cap: room is made for it.
-    const fit = (): string => fitOneLine(v.name, MAX_VIEW_NAME - 16) || v.id;
-    let name = freeName(isOneLine(v.name, MAX_VIEW_NAME) ? v.name : fit(), takenNames);
-    if (name.length > MAX_VIEW_NAME) name = freeName(fit(), takenNames);
+    const name = freeName(isOneLine(v.name, MAX_VIEW_NAME) ? v.name : fitOneLine(v.name, MAX_VIEW_NAME - 16) || v.id, takenNames, MAX_VIEW_NAME);
     takenNames.add(name);
     reportViews.push(name === v.name ? { id: v.id, name } : { id: v.id, name, renamedFrom: cutText(v.name, 200) });
     let next: View = { ...v, name };
@@ -453,9 +444,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     // a build that held names and widths to nothing.
     const carriedName = meta?.name ?? "Imported board";
     const fittedName = fitOneLine(carriedName, MAX_BOARD_NAME) || "Imported board";
-    let name = freeName(fittedName, boardNames);
-    // " (imported 2)" can push a name past the cap: make room for it.
-    if (name.length > MAX_BOARD_NAME) name = freeName(fitOneLine(fittedName, MAX_BOARD_NAME - 16), boardNames);
+    const name = freeName(fittedName, boardNames, MAX_BOARD_NAME);
     boardNames.add(name);
     if (fittedName !== carriedName) skipped.push(`a board's name was cut to "${fittedName}": a board name is one line of at most ${MAX_BOARD_NAME} characters`);
     const columnWidthIn = fitColumnWidth(meta?.columnWidthIn ?? null);
