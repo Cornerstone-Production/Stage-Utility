@@ -37,9 +37,10 @@ describe("cutting a file down to what was chosen", () => {
       custom("left", [
         obj("n-left", { type: "notes" }), obj("g-left", { type: "slots-grid", boardId: "b-left" }), obj("i-left", { type: "image", src: "/layout-images/left.png" }),
         obj("i-gone", { type: "image", src: "/layout-images/left-gone.png" }), obj("o-left", { type: "osc-button", targetId: "osc-left" }),
+        obj("v-left", { type: "video", feedId: "program" }), obj("v-both", { type: "video", feedId: "wide" }),
       ], { serviceCueLayoutId: "cue-left" }),
       custom("right", [obj("e", { type: "view-embed", viewId: "strip" }), obj("r-right", { type: "rosstalk-button", targetId: "rt-right" })]),
-      custom("strip", [obj("n-strip", { type: "notes" }), obj("g-strip", { type: "slots-grid", boardId: "b-strip" })]),
+      custom("strip", [obj("n-strip", { type: "notes" }), obj("v-strip", { type: "video", feedId: "wide" }), obj("g-strip", { type: "slots-grid", boardId: "b-strip" })]),
       custom("alone"),
     ],
     sideData: {
@@ -49,6 +50,7 @@ describe("cutting a file down to what was chosen", () => {
       serviceCueLayouts: [{ id: "cue-left", name: "Left cue" }],
     },
     targets: { osc: [{ id: "osc-left" }], rosstalk: [{ id: "rt-right" }] },
+    feeds: [{ id: "program" }, { id: "wide" }],
     images: { "layout-images/left.png": "AA==" },
     missingImages: ["layout-images/left-gone.png"],
   } as unknown as ViewBundle;
@@ -63,6 +65,7 @@ describe("cutting a file down to what was chosen", () => {
     assert.deepEqual(Object.keys(kept.sideData.notes), ["n-left"]);
     assert.deepEqual(ids(kept.sideData.serviceCueLayouts), ["cue-left"]);
     assert.deepEqual(kept.targets, { osc: [{ id: "osc-left" }], rosstalk: [] });
+    assert.deepEqual(ids(kept.feeds), ["program", "wide"]);
     assert.deepEqual(Object.keys(kept.images), ["layout-images/left.png"]);
     assert.deepEqual(kept.missingImages, ["layout-images/left-gone.png"]);
   });
@@ -76,6 +79,7 @@ describe("cutting a file down to what was chosen", () => {
     assert.deepEqual(Object.keys(kept.sideData.notes), ["n-strip"]);
     assert.deepEqual(kept.sideData.serviceCueLayouts, []);
     assert.deepEqual(kept.targets, { osc: [], rosstalk: [{ id: "rt-right" }] });
+    assert.deepEqual(ids(kept.feeds), ["wide"]);
     assert.deepEqual(kept.images, {});
     assert.deepEqual(kept.missingImages, []);
   });

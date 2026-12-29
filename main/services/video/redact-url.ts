@@ -91,3 +91,26 @@ export function withoutCredentials(text: string): string {
 export function urlWithoutCredentials(url: string): string {
   return strip(url, WHOLE_URL);
 }
+
+/**
+ * A feed's address with the login taken out and the rest left as an address that works:
+ * for a file somebody carries to another server. No user name or password before the
+ * host, no parameter whose name says credential, no password in an SRT streamid. Where
+ * urlWithoutCredentials() takes too much on purpose, this parses, so an `@` in a path
+ * stays. An address with none of those is answered exactly as it was given.
+ */
+export function addressWithoutLogin(address: string): string {
+  if (!URL.canParse(address)) return urlWithoutCredentials(address);
+  const url = new URL(address);
+  const before = url.href;
+  url.username = "";
+  url.password = "";
+  for (const [name, value] of [...url.searchParams]) {
+    if (isCredentialName(name)) url.searchParams.delete(name);
+    else if (name.toLowerCase() === "streamid") {
+      const [action, path, user, password] = value.split(":");
+      if (user !== undefined || password !== undefined) url.searchParams.set(name, `${action}:${path}`);
+    }
+  }
+  return url.href === before ? address : url.href;
+}

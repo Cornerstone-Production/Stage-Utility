@@ -78,4 +78,11 @@ describe("POST /api/views/import's include", () => {
       assert.equal(said.matching("[view-import] refused:").length, 1);
     });
   }
+
+  test("a feeds switch that is not true or false is a 400", async (t) => {
+    recordConsole(t);
+    const r = await post({ bundle: file, feeds: "yes" });
+    assert.equal(r.status, 400);
+    assert.match((r.json as { error: string }).error, /body\.feeds \(boolean\) required/);
+  });
 });

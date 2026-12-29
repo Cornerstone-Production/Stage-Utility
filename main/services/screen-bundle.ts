@@ -79,8 +79,8 @@ function pickKeys<T>(record: Record<string, T> | undefined, keep: ReadonlySet<st
 
 /**
  * The file with only what `include` chose, and what that needs. A view stays while it is
- * chosen, a kept screen shows it, or a kept view embeds it; a board, note, image, target
- * or ServiceCue layout stays while a kept view uses it. The plan sections, the presets
+ * chosen, a kept screen shows it, or a kept view embeds it; a board, note, image, target,
+ * video feed or ServiceCue layout stays while a kept view uses it. The plan sections, the presets
  * and the patch variants belong to no view, so they stay as they are.
  */
 export function pruneBundle(bundle: ViewBundle, include: BundleInclude): ViewBundle {
@@ -102,6 +102,7 @@ export function pruneBundle(bundle: ViewBundle, include: BundleInclude): ViewBun
     roots,
     views,
     ...(screens ? { screens } : {}),
+    ...(bundle.feeds ? { feeds: bundle.feeds.filter((f) => refs.feedIds.includes(f.id)) } : {}),
     sideData: {
       ...side,
       slots: pickKeys(side?.slots, boards),

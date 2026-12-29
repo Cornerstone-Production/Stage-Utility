@@ -9,6 +9,7 @@ import type { Slot, ServiceCueLayout, SlotPreset } from "./pco.js";
 import type { PatchVariant } from "./patch.js";
 import type { OscTargetConfig } from "./osc.js";
 import type { RossTalkTargetConfig } from "./rosstalk.js";
+import type { VideoFeedsBundle } from "./video.js";
 
 /** A binding that names something — hardware, or a screen — the destination will
  *  not have. */
@@ -41,6 +42,8 @@ export interface ViewRefs {
   rosstalkTargetIds: string[];
   /** Slot boards the slots views and slots widgets show. */
   boardIds: string[];
+  /** Video feeds the Video widgets play. */
+  feedIds: string[];
   /** Device-level bindings, for the rebind work list. */
   unresolvable: UnresolvableRef[];
 }
@@ -55,6 +58,10 @@ export interface BundleScreen
   /** Message groups by NAME: a group's id means nothing on another server. */
   groups?: string[];
 }
+
+/** A feed in a file of views: as the feeds' own export writes it, never with its password.
+ *  `needsPassword` says the source had one, so the import can name the feed. */
+export type BundleFeed = Omit<VideoFeedsBundle["feeds"][number], "password"> & { needsPassword?: true };
 
 /** What to bring in from a file: the screens, and the views in their own right. A view a
  *  chosen screen shows, or a kept view embeds, comes with it. */
@@ -90,6 +97,9 @@ export interface ViewBundle {
   roots?: string[];
   /** Only in a "stage-utility-screens" file. Each names a view in `views`, or none. */
   screens?: BundleScreen[];
+  /** The video feeds the views' Video widgets play, on an export that asks for whole
+   *  screens or views (GET /api/outputs/export). */
+  feeds?: BundleFeed[];
   views: View[];
   sideData: {
     /** board id -> serviceTypeId -> rows: the DEFAULTS of every board the
@@ -132,6 +142,15 @@ export interface ImportReport {
   linksLeftOff: { id: string; name: string; slug: string }[];
   /** Message groups a screen was in that this server has none of, by name. */
   groupsMissing: { screen: string; group: string }[];
+  feeds: {
+    added: { id: string; name: string; renamedFrom?: string }[];
+    /** Feeds that were here already and the imported widgets now play. */
+    used: { id: string; name: string }[];
+    /** Added feeds whose password, or login in the address, has to be typed in here. */
+    needPassword: { id: string; name: string }[];
+    /** Added push feeds, by name: each got a password made here, for its device. */
+    newPushPasswords: string[];
+  };
   targetsAdded: { kind: "osc" | "rosstalk"; id: string; name: string }[];
   targetsKept: { kind: "osc" | "rosstalk"; id: string; name: string }[];
   images: { written: number; shared: number; failed: string[] };

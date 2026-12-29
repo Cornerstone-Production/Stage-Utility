@@ -28,8 +28,13 @@ import { HOME_VIEW_ID } from "./home-view.js";
 import { messagingStore } from "./messaging-store.js";
 import { Refused } from "./refused.js";
 import { toBundleScreen } from "./screen-bundle.js";
+import { secretsStore } from "./secrets.js";
 import { stageController } from "./stage-controller.js";
-import type { ViewBundle } from "../types/view-bundle.js";
+import { toBundleFeed } from "./video/bundle-feeds.js";
+import { feedSecretSlot } from "./video/feed-id.js";
+import { loadFeedsFile } from "./video/feed-store.js";
+import { buildVideoBundle } from "./video/feed-transfer.js";
+import type { BundleFeed, ViewBundle } from "../types/view-bundle.js";
 import type { View } from "../types/views.js";
 import type { ViewRefs } from "../types/view-bundle.js";
 import type { Slot, SlotBoardMeta } from "../types/stage.js";
@@ -217,9 +222,17 @@ export async function buildViewBundle(rootId: string): Promise<ViewBundle> {
   return withinImportLimit({ ...(await bundleEnvelope()), ...(await viewSections(parts)) });
 }
 
+/** The feeds these views play, as the feeds' own export writes them. A password is only ever
+ *  asked after, for `needsPassword`: none is read into the file. */
+async function bundleFeeds(feedIds: string[]): Promise<BundleFeed[]> {
+  if (feedIds.length === 0) return [];
+  const { feeds } = await buildVideoBundle(await loadFeedsFile(), { feeds: feedIds, ports: false, passwords: false }, async () => undefined);
+  return Promise.all(feeds.map(async (f) => toBundleFeed(f, Boolean((await secretsStore.getSecrets(feedSecretSlot(f.id))).password))));
+}
+
 /**
  * Any mix of screens and views as one file: each screen with the view it shows, each view
- * with what it embeds, everything carried once. With no screens it is a view file with
+ * with what it embeds, the video feeds they play, everything carried once. With no screens it is a view file with
  * `roots`, which a release that cannot import screens still reads.
  */
 export async function buildSelectionBundle(screenIds: string[], viewIds: string[]): Promise<ViewBundle> {
@@ -242,10 +255,12 @@ export async function buildSelectionBundle(screenIds: string[], viewIds: string[
   });
   const roots = [...new Set([...screens.flatMap((s) => s.viewId ?? []), ...viewIds])];
   const parts = await collectBundleParts(all, roots);
+  const feeds = await bundleFeeds(parts.refs.feedIds);
   return withinImportLimit({
     ...(await bundleEnvelope()),
     ...(screens.length > 0 ? { kind: "stage-utility-screens", screens } : {}),
     roots,
     ...(await viewSections(parts)),
+    ...(feeds.length > 0 ? { feeds } : {}),
   });
 }

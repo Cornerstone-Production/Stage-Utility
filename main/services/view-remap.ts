@@ -51,3 +51,16 @@ export function remapBundle(
 
   return { views: out, viewIdMap, objectIdMap };
 }
+
+/** `views` with each Video widget pointed at what `map` gives for its feed; a feed the map
+ *  does not name is left as it is. Copies, never the views handed in. */
+export function rewriteFeedIds(views: readonly View[], map: ReadonlyMap<string, string>): View[] {
+  return views.map((v) => {
+    if (!v.layout) return v;
+    const layout = structuredClone(v.layout);
+    walkLayoutObjects(layout.objects, (o) => {
+      if (o.config.type === "video") o.config = { ...o.config, feedId: map.get(o.config.feedId ?? "") ?? o.config.feedId };
+    });
+    return { ...v, layout };
+  });
+}

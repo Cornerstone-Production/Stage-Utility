@@ -34,6 +34,7 @@ export function collectRefsFrom(all: readonly View[], rootIds: readonly string[]
   const osc: string[] = [];
   const ross: string[] = [];
   const boards: string[] = [];
+  const feeds: string[] = [];
   const unresolvable: UnresolvableRef[] = [];
 
   // Breadth-first over the embed graph. `seen` starts with the roots, so a cycle
@@ -121,12 +122,9 @@ export function collectRefsFrom(all: readonly View[], rootIds: readonly string[]
       // "Embedded screen, in <view>" with the bound id under it, which is what
       // tells two tiles on a producer wall apart.
       if (type === "screen-embed") push("output", str(c.outputId), "");
-      // Same reasoning as screen-embed, one line up: a Video widget's feedId
-      // is set up on the Video feeds page, per install (see
-      // docs/moving-a-view.md), and a bundle carries no feeds either — a feed
-      // on the destination with the same id resolves it (the id is the
-      // slug of the name the feed was first given, and a rename keeps it),
-      // and there is no feed name to borrow for the label.
+      // The same for a Video widget's feed: work only while no feed has that id. A file
+      // can carry the feed; there is no feed name to borrow for the label here either.
+      if (type === "video" && str(c.feedId)) feeds.push(str(c.feedId));
       if (type === "video") push("video-feed", str(c.feedId), "");
     });
   }
@@ -139,6 +137,7 @@ export function collectRefsFrom(all: readonly View[], rootIds: readonly string[]
     oscTargetIds: uniq(osc),
     rosstalkTargetIds: uniq(ross),
     boardIds: uniq(boards),
+    feedIds: uniq(feeds),
     unresolvable,
   };
 }

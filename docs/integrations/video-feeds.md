@@ -711,6 +711,11 @@ A file that is not a video feeds export, is the wrong version, lists a feed id
 twice or carries an id this server cannot use is refused whole, with the
 reason.
 
+A file of screens and views can carry the feeds they play too, never with a password, and
+its import adds only feeds that are not here: see
+[Moving a view](../moving-a-view.md#the-video-feeds-they-use). It goes through this same
+import, so it writes a `[video-import]` line as well.
+
 ## The Video widget
 
 Place a Video widget on a layout or a Home card and point it at a feed with

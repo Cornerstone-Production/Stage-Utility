@@ -103,4 +103,34 @@ describe("exporting a mix of screens and views", () => {
     assert.deepEqual(b.screens, [{ id: "display-1", name: "Left", viewId: null, groups: ["Front of house"] }]);
     assert.deepEqual(b.views, []);
   });
+
+  test("the feeds its views play go with it, saying which have a password and never what it is", async () => {
+    const { videoFeedsStore } = await import("./video/feed-store.js");
+    const { feedSecretSlot } = await import("./video/feed-id.js");
+    const { secretsStore } = await import("./secrets.js");
+    const { DEFAULT_VIDEO_PORTS } = await import("../types/video.js");
+    const PASSWORD = "sesame-open-1";
+    // The addresses hold it too, as a hand-edited file could: a save refuses the first and the last.
+    await videoFeedsStore.save({
+      feeds: [
+        { id: "program", name: "Program", source: { kind: "pull", url: `rtsp://viewer:${PASSWORD}@192.0.2.21/a`, username: "viewer", substreamUrl: `rtsp://192.0.2.21/b?password=${PASSWORD}` }, audioSourceUrl: `http://192.0.2.21/audio?token=${PASSWORD}` },
+        { id: "keys", name: "Keys", source: { kind: "pull", url: "rtsp://192.0.2.22/a", username: "viewer" } },
+        { id: "encoder", name: "Encoder", source: { kind: "push", protocol: "srt" } },
+        { id: "unused", name: "Unused", source: { kind: "push", protocol: "srt" } },
+      ],
+      ports: DEFAULT_VIDEO_PORTS,
+    });
+    for (const id of ["program", "keys", "encoder"]) await secretsStore.setSecrets(feedSecretSlot(id), { password: PASSWORD });
+    const plays = (feedId: string) => ({ id: `w-${feedId}`, x: 0, y: 0, w: 1, h: 1, z: 0, style: {}, config: { type: "video", feedId } });
+    await viewsStore.save([custom("view-1", [plays("program"), plays("keys"), plays("encoder"), plays("gone")])] as never);
+    const b = await buildSelectionBundle([], ["view-1"]);
+    assert.ok(!JSON.stringify(b).includes(PASSWORD), "the file holds the password");
+    assert.deepEqual(b.feeds, [
+      { id: "program", name: "Program", source: { kind: "pull", url: "rtsp://192.0.2.21/a", username: "viewer", substreamUrl: "rtsp://192.0.2.21/b" }, audioSourceUrl: "http://192.0.2.21/audio", needsPassword: true },
+      { id: "keys", name: "Keys", source: { kind: "pull", url: "rtsp://192.0.2.22/a", username: "viewer" }, needsPassword: true },
+      { id: "encoder", name: "Encoder", source: { kind: "push", protocol: "srt" } },
+    ]);
+    // The editor's own export has nowhere to say it holds addresses, so it holds none.
+    assert.equal((await buildViewBundle("view-1")).feeds, undefined);
+  });
 });

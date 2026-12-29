@@ -10,7 +10,12 @@ import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
 import { freeName } from "./first-free.js";
 
-import { remapBundle } from "./view-remap.js";
+import { remapBundle, rewriteFeedIds } from "./view-remap.js";
+import { planBundleFeeds, type BundleFeedPlan } from "./video/bundle-feeds.js";
+import { MAX_FEEDS } from "./video/feed-input.js";
+import { loadFeedsFile } from "./video/feed-store.js";
+import { assertVideoBundle, VIDEO_FEEDS_BUNDLE_KIND } from "./video/feed-transfer.js";
+import { videoService } from "./video/video-service.js";
 import { collectRefsFrom } from "./view-refs.js";
 import { runActionButtonMigration } from "./action-button-migration.js";
 import { bundleScreenProblem, carriedFields, MAX_BUNDLE_SCREENS, pruneBundle, slugOf } from "./screen-bundle.js";
@@ -42,9 +47,10 @@ import { walkLayoutObjects } from "./layout-walk.js";
 import { MAX_VIEW_NAME } from "../types/views.js";
 import type { PatchFile, Slot } from "../types/stage.js";
 import { clampTextSize } from "../types/text-size.js";
-import type { BundleInclude, BundleScreen, ViewBundle, ImportReport } from "../types/view-bundle.js";
+import type { BundleInclude, BundleScreen, ImportReport, UnresolvableRef, ViewBundle } from "../types/view-bundle.js";
 import type { Output, View } from "../types/views.js";
 import { readNotes } from "../types/notes.js";
+import { DEFAULT_VIDEO_PORTS } from "../types/video.js";
 
 /**
  * Everything checked BEFORE anything is written.
@@ -89,6 +95,8 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
 
   if (withScreens) assertScreens(o.screens, seenIds);
   else if (o.screens !== undefined) throw new Error('import — a "stage-utility-view" file holds no screens, and this one lists some');
+
+  if (o.feeds !== undefined) assertFeeds(o.feeds);
 
   const sd = o.sideData as Record<string, unknown> | undefined;
   if (sd != null && typeof sd !== "object") throw new Error("import — sideData is not an object");
@@ -209,6 +217,67 @@ function assertScreens(list: unknown, viewIds: ReadonlySet<string>): void {
     if (seen.has(id)) throw new Error(`import — the file has two screens with id ${cutText(id, 80)}`);
     seen.add(id);
   }
+}
+
+/**
+ * A file's video feeds, held to the rules of the feeds' own import. A password refuses the
+ * file: an export never writes one, so it came from somewhere that would expect it kept. A
+ * feed whose own content this server cannot take is not refused here: planBundleFeeds says
+ * why, and that one feed is left out, as the feeds' own import does.
+ */
+function assertFeeds(list: unknown): void {
+  try {
+    assertVideoBundle({ kind: VIDEO_FEEDS_BUNDLE_KIND, version: 1, feeds: list }, DEFAULT_VIDEO_PORTS);
+  } catch (err) {
+    throw new Error(`import — the video feeds: ${errorMessage(err)}`, { cause: err });
+  }
+  for (const feed of list as Record<string, unknown>[]) {
+    const id = String(feed.id);
+    if (typeof feed.name !== "string" || !isRecord(feed.source)) throw new Error(`import — video feed ${id} has no name or source`);
+    if (Object.hasOwn(feed, "password") || Object.hasOwn(feed.source, "password")) {
+      throw new Error(`import — video feed ${id} has a password in it, which this file may not carry; take it out, and type it in on Video feeds after the import`);
+    }
+    if (feed.needsPassword !== undefined && feed.needsPassword !== true) throw new Error(`import — video feed ${id}'s needsPassword must be true, or left out`);
+  }
+}
+
+/** Refuse, before anything is written, an import whose new feeds would pass the most a server keeps. */
+function assertRoomForFeeds(plan: readonly BundleFeedPlan[], here: number): void {
+  const adding = plan.filter((p) => p.outcome === "add").length;
+  if (adding > 0 && here + adding > MAX_FEEDS) {
+    throw new Error(`import — this server keeps at most ${MAX_FEEDS} video feeds and has ${here}; the file would add ${adding}. Turn the video feeds switch off to import without them`);
+  }
+}
+
+/** Add the file's feeds that `plan` says are new, all of them or none, and none is a throw. */
+async function addFeeds(bundle: ViewBundle, plan: readonly BundleFeedPlan[]): Promise<{ feeds: ImportReport["feeds"]; skipped: string[] }> {
+  const byId = new Map((bundle.feeds ?? []).map((f) => [f.id, f]));
+  const adding = plan.flatMap((p) => {
+    const feed = byId.get(p.from);
+    return p.outcome === "add" && p.to !== null && feed ? [{ ...feed, id: p.to, name: p.as ?? feed.name, fileName: feed.name }] : [];
+  });
+  const result = await videoService.importFeeds({
+    bundle: {
+      kind: VIDEO_FEEDS_BUNDLE_KIND,
+      version: 1,
+      source: bundle.source,
+      feeds: adding.map(({ needsPassword: _needs, fileName: _name, ...feed }) => feed),
+    },
+    // "" is the review of a feed that was not here: one added under the same id since is left as it is.
+    expect: Object.fromEntries(adding.map((f) => [f.id, ""])),
+  });
+  if (!result.ok) throw new Error(result.error);
+  const landed = new Set(result.report.addedIds);
+  const added = adding.filter((f) => landed.has(f.id));
+  return {
+    feeds: {
+      added: added.map(({ id, name, fileName }) => ({ id, name, ...(name === fileName ? {} : { renamedFrom: cutText(fileName, 200) }) })),
+      used: [],
+      needPassword: added.filter((f) => f.needsPassword).map(({ id, name }) => ({ id, name })),
+      newPushPasswords: result.report.newPushPasswords,
+    },
+    skipped: result.report.skipped.map((k) => `video feed "${k.name}" — ${k.reason}`),
+  };
 }
 
 /** The file cut down to what the review chose (pruneBundle). An id the file does not hold
@@ -336,6 +405,8 @@ export interface ImportOptions {
   onClash?: "keep" | "replace";
   /** Which of the file's screens and views to bring in. Absent brings everything. */
   include?: BundleInclude;
+  /** Add the file's video feeds that are not here. Off, the widgets play what is here. */
+  feeds?: boolean;
 }
 
 /** Whether any view in a bundle is still in the shape from before boards: a
@@ -428,6 +499,11 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
 
   const existing = await viewsStore.load();
 
+  // Which feed each Video widget ends on is settled before the views are written with it.
+  const feedsHere = (await loadFeedsFile()).feeds;
+  const feedPlan = planBundleFeeds(bundle.feeds ?? [], feedsHere, opts.feeds ?? false);
+  assertRoomForFeeds(feedPlan, feedsHere.length);
+
   // The screens' ids first: a view that embeds one of them is written pointing at it.
   const incomingScreens = bundle.screens ?? [];
   const screenIds = incomingScreens.length > 0 ? await stageController.allocateOutputIds(incomingScreens.length) : [];
@@ -441,7 +517,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // The whole remap runs inside the settings write queue so the floor is read,
   // advanced once per imported view and written as a single step. remapBundle is
   // synchronous CPU work, which is what makes that safe to do in there.
-  const { views, viewIdMap, objectIdMap } = await settingsStore.allocateIds("view", (next) => {
+  const { views: remapped, viewIdMap, objectIdMap } = await settingsStore.allocateIds("view", (next) => {
     const usedIds = new Set(existing.map((v) => v.id));
     return remapBundle(bundle.views as View[], () => {
       const id = next([...usedIds]);
@@ -449,6 +525,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
       return id;
     }, outputIdMap);
   });
+  const views = rewriteFeedIds(remapped, new Map(feedPlan.flatMap((p) => (p.to === null ? [] : [[p.from, p.to]]))));
 
   // Boards get ids of their own here, like views and objects: a board id from
   // the source means nothing on this machine, and may name somebody's board.
@@ -600,6 +677,22 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
       return null;
     }
   };
+
+  const used = new Set(feedPlan.filter((p) => p.outcome === "same" || p.outcome === "here").map((p) => p.to));
+  let feeds: ImportReport["feeds"] = { added: [], used: [], needPassword: [], newPushPasswords: [] };
+  const feedNames = new Map((bundle.feeds ?? []).map((f) => [f.id, cutText(f.name, 80)]));
+  if (feedPlan.some((p) => p.outcome === "add")) {
+    const names = feedPlan.flatMap((p) => (p.outcome === "add" ? [`"${p.as ?? feedNames.get(p.from)}"`] : []));
+    const landed = await afterViews(`${names.length === 1 ? "the video feed" : "the video feeds"} ${names.join(", ")}`, () => addFeeds(bundle, feedPlan));
+    if (landed) {
+      feeds = landed.feeds;
+      skipped.push(...landed.skipped);
+    }
+  }
+  feeds.used = feedsHere.filter((f) => used.has(f.id)).map(({ id, name }) => ({ id, name }));
+  if (opts.feeds) {
+    for (const p of feedPlan) if (p.problem) skipped.push(`video feed "${feedNames.get(p.from)}" — left out: ${p.problem}`);
+  }
 
   const screens = incomingScreens.length > 0
     ? await afterViews(
@@ -931,20 +1024,25 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // landed. Filtering instead is what silently emptied this list.
   const rootIds = (bundle.roots?.length ? bundle.roots : bundle.views.slice(0, bundle.screens ? undefined : 1).map((v) => v.id))
     .map((id) => viewIdMap.get(id) ?? id);
-  // An embedded screen whose screen is here plays, so it is not work.
-  const screensHere = new Set(stageController.getOutputs().map((o) => o.id));
-  const rebind = collectRefsFrom(named, rootIds).unresolvable.filter((u) => !(u.kind === "output" && screensHere.has(u.value)));
+  // A widget whose screen or feed is here now plays, so it is not work.
+  const here = new Map<UnresolvableRef["kind"], Set<string>>([
+    ["output", new Set(stageController.getOutputs().map((o) => o.id))],
+    ["video-feed", new Set((await loadFeedsFile()).feeds.map((f) => f.id))],
+  ]);
+  const rebind = collectRefsFrom(named, rootIds).unresolvable.filter((u) => !here.get(u.kind)?.has(u.value));
 
-  const added = [plural(screens?.screens.length ?? 0, "screen"), plural(reportViews.length, "view")].join(", ");
+  const added = [plural(screens?.screens.length ?? 0, "screen"), plural(reportViews.length, "view"), plural(feeds.added.length, "feed")].join(", ");
   const leftOff = screens?.linksLeftOff.length ? `; left off ${screens.linksLeftOff.map((l) => `/${l.slug}`).join(", ")}` : "";
-  // Scrubbed as one string: the server's name and the links come out of the file.
-  console.log(`[view-import] ${scrub(`${bundle.source?.server ?? "a file"} (${bundle.kind}): ${added} added${leftOff}; skipped ${skipped.length}`)}`);
+  // Scrubbed as one string: the server's name and the links come out of the file. At the longer
+  // cut, so a file with many links left off still says how much was skipped.
+  console.log(`[view-import] ${scrubCause(`${bundle.source?.server ?? "a file"} (${bundle.kind}): ${added} added${leftOff}; skipped ${skipped.length}`)}`);
 
   return {
     views: reportViews,
     screens: screens?.screens ?? [],
     linksLeftOff: screens?.linksLeftOff ?? [],
     groupsMissing: screens?.groupsMissing ?? [],
+    feeds,
     targetsAdded,
     targetsKept,
     images,

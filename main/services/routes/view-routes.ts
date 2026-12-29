@@ -252,6 +252,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
             ...(typeof body.serviceTypeId === "string" ? { serviceTypeId: body.serviceTypeId } : {}),
             ...(body.onClash === "keep" || body.onClash === "replace" ? { onClash: body.onClash } : {}),
             include: readInclude(body.include),
+            ...(body.feeds === undefined ? {} : { feeds: requiredField(body, "feeds", "boolean") }),
           }
           : {};
         const report = await applyViewBundle(wrapped ? body.bundle : body, opts);
