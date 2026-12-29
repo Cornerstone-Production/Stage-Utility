@@ -275,7 +275,6 @@ const BASES: Base[] = [
     word: /mkdtemp|STAGE_UTILITY_DATA/,
     byHandIn: (file, text) => makesFolder(file, text) || setsDataDir(file, text),
     byHand: [
-      "scripts/update-scripts.test.ts",
     ],
     exceptions: {
       "main/services/data-store.test.ts": "its data folder must not exist yet, so that a first save makes it; tempDataDir makes it",
@@ -331,8 +330,6 @@ const BASES: Base[] = [
     word: "mode",
     byHandIn: writesProgram,
     byHand: [
-      "scripts/changed-files-test-helpers.ts",
-      "scripts/update-scripts.test.ts",
     ],
     exceptions: {
       "main/services/fixtures/launchctl-stub.ts": "refusingLaunchctl writes the launchctl every test process shares, into a folder that is never removed; writeShim removes a file before it writes one, and a process running launchctl in that gap would find the real one",
