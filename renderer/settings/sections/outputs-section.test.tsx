@@ -85,8 +85,9 @@ function stubVideoState(state: VideoState): void {
   currentVideoState = state;
 }
 let groupsReadFails = false;
-const idle = idleReads("GET /api/messages");
+const idle = idleReads("GET /api/displays/presence", "GET /api/messages");
 const net = fakeNetwork({
+  ...idle,
   "GET /api/devices": { scanning: false, seen: [], matches: {}, bound: [] },
   "GET /api/messages": () => {
     if (groupsReadFails) throw new TypeError("Failed to fetch");
