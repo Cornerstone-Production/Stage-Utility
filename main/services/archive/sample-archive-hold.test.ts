@@ -206,8 +206,6 @@ function pauseAt(fn: "readFile" | "mkdir" | "rename" | "rm", target: string, g: 
   const real = (fsp as any)[fn];
   let reached!: () => void;
   const arrived = new Promise<void>((resolve) => (reached = resolve));
-  let finish!: () => void;
-  const finished = new Promise<void>((resolve) => (finish = resolve));
   let fired = false;
   (fsp as any)[fn] = async (...args: unknown[]) => {
     const at = String(fn === "rename" ? args[1] : args[0]);
@@ -215,17 +213,11 @@ function pauseAt(fn: "readFile" | "mkdir" | "rename" | "rm", target: string, g: 
     fired = true;
     reached();
     await g.opened;
-    try {
-      return await real(...args);
-    } finally {
-      finish();
-    }
+    return real(...args);
   };
   syncBuiltinESMExports();
   return {
     arrived,
-    /** The held call has run, once the gate opened: what a stopped merge does after has landed. */
-    finished,
     undo: () => {
       (fsp as any)[fn] = real;
       syncBuiltinESMExports();
@@ -264,8 +256,10 @@ for (const [where, fn, file] of [
     const g = gate();
     const paused = pauseAt(fn, target, g);
     // Held twice, as a History merge holds them (mergeServiceRecords, then mergeInto).
+    // A stop answers the caller at once: `work` is the merge itself, which ends later.
+    let work: Promise<unknown> = Promise.resolve();
     const merging = sampleArchive
-      .withHold([folderOf(A), folderOf(T)], () => sampleArchive.mergeInto(ctxOf(A), ctxOf(T)))
+      .withHold([folderOf(A), folderOf(T)], () => (work = sampleArchive.mergeInto(ctxOf(A), ctxOf(T))))
       .then(() => "merged", (err: unknown) => err);
     try {
       await paused.arrived;
@@ -281,9 +275,8 @@ for (const [where, fn, file] of [
       att(T, 64);
       await sampleArchive.flush();
       g.open();
-      await paused.finished;
       await merging;
-      await wait(20); // and the step after it, which throws for a stopped merge
+      await work.catch(() => undefined); // a replaced file's merge goes on to remove the source's
     } finally {
       g.open();
       paused.undo();

@@ -205,7 +205,7 @@ export function ScreensRoute() {
         open={newViewFor !== null}
         fixedSurface={newViewFor?.surface}
         onOpenChange={(o) => { if (!o) setNewViewFor(null); }}
-        onCreated={(id, name) => {
+        onCreated={(id, name, kind) => {
           // Assign it straight to the screen that asked: "+ New wall view" in a picker
           // is one action rather than create-then-go-find-it.
           const output = newViewFor && outputs.find((o) => o.id === newViewFor.outputId);
@@ -213,7 +213,7 @@ export function ScreensRoute() {
             void assignMadeView({
               output,
               views: state.views ?? [],
-              made: { id, name, surface: newViewFor.surface },
+              made: { id, name, kind, surface: newViewFor.surface },
               setView: (viewId, expectSurface) => s.handlers.handleSetOutputView(output.id, viewId, expectSurface),
             });
           }

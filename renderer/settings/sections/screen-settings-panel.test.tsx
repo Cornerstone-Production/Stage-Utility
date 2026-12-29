@@ -64,6 +64,8 @@ const WALL_B: View = { id: "wall-b", name: "Hallway loop", kind: "custom", surfa
 const CTL_A: View = { id: "ctl-a", name: "Booth controls", kind: "custom", surface: "console", createdAt: NOW };
 const CTL_B: View = { id: "ctl-b", name: "Stage controls", kind: "custom", surface: "console", createdAt: NOW };
 const VIEWS = [WALL_A, WALL_B, CTL_A, CTL_B];
+/** The two built-in views whose own buttons work on a wall screen. */
+const WORKING_WALLS: View[] = (["dashboard", "stage"] as const).map((kind) => ({ id: kind, name: `The ${kind}`, kind, surface: "display", createdAt: NOW }));
 
 // A screen is a control surface when the view it shows is a console, so which of
 // these is which is the view's surface, not a field on the screen.
@@ -839,6 +841,27 @@ describe("choosing a view of the other kind", () => {
     assert.deepEqual(calls, [["view", "display-1", "ctl-b", "console"]]);
   });
 
+  test("a Dashboard or Stage view says its buttons work: they do, on a wall", () => {
+    for (const view of WORKING_WALLS) {
+      mount({ outputs: [{ ...MINE, viewId: view.id }], views: [...VIEWS, view] });
+      assert.ok(screen.getByText("Wall display"));
+      assert.ok(screen.getByText("Its Previous, Next and Reset pacing buttons work for anyone at it."), view.kind);
+      cleanup();
+    }
+  });
+
+  test("a control surface pointed at a Dashboard or Stage view is asked with the truth about its buttons", async () => {
+    for (const view of WORKING_WALLS) {
+      mount({ outputs: [PANEL_A], views: [...VIEWS, view] });
+      await choose(picker(), view.id);
+      const words = (await eventually(() => screen.getByRole("alertdialog"))).textContent ?? "";
+      assert.match(words, /Its Previous, Next and Reset pacing buttons will work on this screen, for anyone standing at it\./, view.kind);
+      assert.doesNotMatch(words, /read-only|do nothing/, view.kind);
+      await answerConfirm(null);
+      cleanup();
+    }
+  });
+
   test("declining changes nothing", async () => {
     const { calls } = mount({});
     await choose(picker(), "ctl-b");
@@ -1032,6 +1055,16 @@ describe("view settings", () => {
   test("a wall view says it is read-only on its screens", () => {
     onView(WALL_A);
     assert.ok(screen.getByText("Read-only on each of these. Click one to jump to it."));
+  });
+
+  test("a Dashboard or Stage view says its buttons work, on its kind card and on its screens", () => {
+    for (const view of WORKING_WALLS) {
+      mount({ target: { kind: "view", viewId: view.id }, outputs: [{ ...MINE, viewId: view.id }], views: [...VIEWS, view] });
+      assert.ok(screen.getByText("Read from across the room. Its Previous, Next and Reset pacing buttons work for anyone at it."), view.kind);
+      assert.ok(screen.getByText("Previous, Next and Reset pacing work on each of these. Click one to jump to it."), view.kind);
+      assert.equal(screen.queryAllByText(/Read-only|do nothing/).length, 0, view.kind);
+      cleanup();
+    }
   });
 
   test("a view no screen shows says so", () => {
@@ -1292,6 +1325,17 @@ describe("guided creation", () => {
     await choose(screen.getByLabelText("Existing view"), "wall-b");
     assert.ok(screen.getByText("Wall display"));
     assert.ok(screen.getByText("Read-only."));
+  });
+
+  test("a Dashboard or Stage view picked says its buttons will work", async () => {
+    for (const view of WORKING_WALLS) {
+      mount({ target: NEW_TARGET, outputs: [MINE], views: [...VIEWS, view] });
+      await next();
+      await click(choice(/^A view you already have/));
+      await choose(screen.getByLabelText("Existing view"), view.id);
+      assert.ok(screen.getByText("Its Previous, Next and Reset pacing buttons will work on this screen."), view.kind);
+      cleanup();
+    }
   });
 
   test("closing creates nothing", async () => {
