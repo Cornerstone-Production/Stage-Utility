@@ -94,6 +94,9 @@ function unanswered(err: unknown): string {
     : `failed: ${fetchFailureMessage(err, new URL(PCO_BASE).host)}`;
 }
 
+/** Worth asking again in a moment: rate-limited, or Planning Center's own failure. */
+const busy = (response: Response): boolean => response.status === 429 || response.status >= 500;
+
 /** URLs whose 404 run is open, oldest first, so the log's memory of them stays bounded. */
 const MAX_NOT_FOUND_URLS = 256;
 const notFound = new OutageLog();
@@ -123,19 +126,46 @@ function readAfterNotFound(url: PcoUrl): void {
   console.log(`[pco] ${scrub(url)} reads again${scrub(d.note)}`);
 }
 
+/** Endpoints answering 429 or 5xx, a path with its ids left out, each with the path its line named. */
+const overloaded = new OutageLog();
+const overloadedPaths = new Map<string, string>();
+const endpointOf = (path: string): string => path.replace(/\/\d+(?=\/|$)/g, "/:id");
+
+/** A read answered 429 or 5xx, on any attempt: one line per endpoint and status per outage. A
+ *  scan asks the same of every service type, four times each, and would fill /log within hours. */
+function logOverloaded(url: PcoUrl, response: Response, body: string): void {
+  const path = new URL(url).pathname;
+  const endpoint = endpointOf(path);
+  if (!overloaded.failing(endpoint)) overloadedPaths.set(endpoint, path);
+  const d = overloaded.fail(endpoint, String(response.status), Date.now());
+  if (d.log) console.warn(`[pco] ${scrub(response.status)} from ${scrub(url)}: ${scrub(loggedBody(response, body))}${scrub(d.note)}; said once until it reads again`);
+}
+
+/** Ends an endpoint's outage when the path its line named reads again: another id's answer
+ *  says nothing about that one. */
+function readAfterOverload(url: PcoUrl): void {
+  const path = new URL(url).pathname;
+  const endpoint = endpointOf(path);
+  if (overloadedPaths.get(endpoint) !== path) return;
+  const d = overloaded.ok(endpoint, Date.now());
+  if (d.log) console.log(`[pco] ${scrub(url)} reads again${scrub(d.note)}`);
+}
+
+const loggedBody = (response: Response, body: string): string => (body || response.statusText).slice(0, MAX_LOGGED_BODY);
+
 /** A refused PCO answer's operator-facing reason, with the start of the body on a tagged
  *  log line, so the message stays readable and the evidence stays in /log. A 404 is an
  *  answer (no such person, plan or item), often expected, so it is logged as information
  *  rather than as a warning. */
 function refusal(url: PcoUrl, response: Response, body: string, polled = false): string {
-  const logged = (body || response.statusText).slice(0, MAX_LOGGED_BODY);
+  const logged = loggedBody(response, body);
   if (response.status === 404) {
     // A followed plan deleted in Planning Center answers 404 on every live poll, so a polled read is
     // logged once per outage (logNotFound); an operator's action is logged every time.
     const line = `${scrub(response.status)} from ${scrub(url)}: ${scrub(logged)}`;
     if (polled) logNotFound(url, line);
     else console.log(`[pco] ${scrub(line)}`);
-  } else console.warn(`[pco] ${scrub(response.status)} from ${scrub(url)}: ${scrub(logged)}`);
+  } else if (!polled || !busy(response)) console.warn(`[pco] ${scrub(response.status)} from ${scrub(url)}: ${scrub(logged)}`);
   return refusalReason(response.statusText, body);
 }
 
@@ -907,11 +937,12 @@ export class PcoHttp {
       if (response.status === 401) {
         throw new PcoAuthError();
       }
-      if ((response.status === 429 || response.status >= 500) && attempt < MAX_RETRIES) {
-        const wait = this.backoffMs(attempt, response.headers.get("Retry-After"));
-        console.warn(`[pco] ${scrub(response.status)} on ${scrub(url)} — retrying in ${scrub(wait)}ms (attempt ${scrub(attempt + 1)}/${scrub(MAX_RETRIES)})`);
-        await this.sleep(wait);
-        continue;
+      if (busy(response)) {
+        logOverloaded(url, response, body);
+        if (attempt < MAX_RETRIES) {
+          await this.sleep(this.backoffMs(attempt, response.headers.get("Retry-After")));
+          continue;
+        }
       }
       if (!response.ok) {
         if (response.status === 404) throw new PcoNotFoundError(`PCO API error 404: ${refusal(url, response, body, true)}`);
@@ -922,6 +953,7 @@ export class PcoHttp {
       // within the few seconds of backoff, and retrying would hold the slot for nothing.
       const json = pcoJson<PcoResponse<T>>(url, body, (line) => this.noteUnreachableLine("not JSON", line));
       readAfterNotFound(url);
+      readAfterOverload(url);
       const recovered = this.unreachable.ok("pco", Date.now());
       if (recovered.log) console.log(`[pco] Planning Center reads again${scrub(recovered.note)}`);
       if (DEBUG_PCO) console.log(`[pco] OK ${scrub(url)} (${scrub(Array.isArray(json.data) ? (json.data as T[]).length : 1)} items)`);
