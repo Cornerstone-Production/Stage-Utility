@@ -343,6 +343,10 @@ nothing anyone else sees until **Save**, which saves the plot and deletes the dr
 - **When the server cannot take it**, the banner turns red: "The draft could not be
   kept (the server did not answer); leaving now loses it. Trying again." It is tried
   again after 2 seconds, then 4, 8 and so on up to 30.
+- **When another device saves or discards the plot's draft**, a page still holding
+  those changes turns its banner red: "The draft is no longer kept (the plot was
+  saved, or the draft discarded, elsewhere); leaving now loses it." It is not stored again until the next
+  change there, and leaving asks first.
 - **Leaving.** Switching venue or plot, **+**, **Duplicate**, or **Delete…** on the
   plot being edited, stores the draft and goes on without asking; it asks only when
   the draft could not be stored, and going on then drops it. Deleting another plot

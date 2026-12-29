@@ -12,6 +12,10 @@
 // again. A draft turned clean again (undo back to the saved plot) is deleted; a delete that
 // fails is shown (`dropError`) and the draft opens again next time.
 //
+// A draft another desk's save or discard took off the server is said to be lost, even once that
+// desk keeps one of its own. It is not stored again by itself or on leaving, and turned clean it
+// deletes nothing: only the next change stores one.
+//
 // What the editor shows follows from what is held here: nothing to keep, being kept, kept
 // at a time, or not kept (and why). Only kept is safe to leave; see `unstored`.
 
@@ -23,6 +27,7 @@ import type { PlotDraft, PlotItem } from "@main/types/stageplots";
 import type { ApiError } from "../../lib/api";
 import { logToServer } from "../../lib/client-log";
 import { useLatestRef } from "../../lib/use-latest-ref";
+import { useResyncOn } from "../../lib/use-resync-on";
 import { nextRetryDelay, withJitter } from "../../lib/retry-delay";
 import { sameItems } from "./editor-state";
 import { stageplotsApi } from "./stageplots-api";
@@ -40,6 +45,8 @@ export type KeepStatus =
   | { kind: "keeping" }
   /** The newest change is on the server, as of `savedAt`. */
   | { kind: "kept"; savedAt: string }
+  /** It was on the server and another desk saved or discarded it: only this page has it. */
+  | { kind: "lost" }
   /** The last store failed, for `reason`; it is being tried again. */
   | { kind: "failed"; reason: string };
 
@@ -85,6 +92,7 @@ export function useDraftKeeper({
   items,
   dirty,
   baseVersion,
+  held,
   onKept,
   onDropped,
   onWriting,
@@ -93,6 +101,8 @@ export function useDraftKeeper({
   items: PlotItem[];
   dirty: boolean;
   baseVersion: number;
+  /** Whether the server has a draft of the plot, or need not. */
+  held: boolean;
   onKept: (draft: PlotDraft) => void;
   onDropped: (plotId: string) => void;
   /** A write of the plot's draft is going out; call what it answers once it is done. */
@@ -102,7 +112,13 @@ export function useDraftKeeper({
   const [kept, setKept] = useState<PlotDraft | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [dropError, setDropError] = useState<string | null>(null);
-  const latest = useLatestRef({ plotId, items, dirty, baseVersion, kept, onKept, onDropped, onWriting });
+  /** The kept draft that went from the server while it was open here. */
+  const [went, setWent] = useState<PlotDraft | null>(null);
+  useResyncOn([held], () => {
+    if (!held) setWent(kept);
+  });
+  const lost = kept !== null && kept === went;
+  const latest = useLatestRef({ plotId, items, dirty, baseVersion, lost, kept, onKept, onDropped, onWriting });
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryMs = useRef(0);
@@ -134,7 +150,7 @@ export function useDraftKeeper({
       if (now.plotId !== forPlot || !now.dirty) return true;
       const sent = now.items;
       const base = on ?? now.baseVersion;
-      if (isKept(now.kept, { plotId: forPlot, items: sent, baseVersion: base })) return true;
+      if (isKept(now.kept, { plotId: forPlot, items: sent, baseVersion: base })) return !now.lost;
       const done = now.onWriting(forPlot);
       try {
         const r = await stageplotsApi.keepDraft(forPlot, base, sent);
@@ -190,7 +206,7 @@ export function useDraftKeeper({
     if (!plotId) return;
     if (!dirty) {
       hold();
-      if (latest.current.kept?.plotId === plotId) void drop(plotId);
+      if (latest.current.kept?.plotId === plotId && !latest.current.lost) void drop(plotId);
       return;
     }
     if (isKept(latest.current.kept, { plotId, items, baseVersion })) return;
@@ -245,10 +261,12 @@ export function useDraftKeeper({
     setFailed(null);
   };
 
-  const stored = !dirty || isKept(kept, { plotId, items, baseVersion });
+  const sent = isKept(kept, { plotId, items, baseVersion });
+  const stored = !dirty || (sent && !lost);
   let status: KeepStatus = { kind: "keeping" };
   if (!dirty) status = { kind: "idle" };
   else if (stored && kept) status = { kind: "kept", savedAt: kept.savedAt };
+  else if (sent) status = { kind: "lost" };
   else if (failed !== null) status = { kind: "failed", reason: failed };
   return { status, unstored: !stored, dropError, flush, saving, hold, reset, forget };
 }
