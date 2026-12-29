@@ -24,7 +24,7 @@ const { render, screen, fireEvent, act, cleanup } = await appProviders();
 const React = await import("react");
 const { LayoutEditor } = await import("./layout-editor.js");
 const { useLayoutTemplates } = await import("../app/queries.js");
-const { queryReadState } = await import("../components/integration-row-list.js");
+const { listFailed, queryReadState } = await import("../components/integration-row-list.js");
 const { RouterContextProvider, createRouter, createRootRoute, createMemoryHistory } = await import("@tanstack/react-router");
 const testRouter = createRouter({ routeTree: createRootRoute({}), history: createMemoryHistory({ initialEntries: ["/"] }) });
 
@@ -97,4 +97,10 @@ test("Saved layouts says it could not load in the panel and in Replace, and Retr
   await press(retry);
   await eventually(() => assert.equal(screen.queryAllByRole("menuitem", { name: "Sunday layout" }).length, 1));
   assert.equal(says(/Couldn’t load the saved layouts/), 0);
+});
+
+test("a refresh that fails over a list already drawn is not a list that could not be read", () => {
+  const error = new Error("restarting");
+  assert.equal(listFailed({ loading: false, error, hasRows: true }), false);
+  assert.equal(listFailed({ loading: false, error, hasRows: false }), true);
 });

@@ -17,7 +17,7 @@ export function ViewLayoutEditor({
 }: {
   view: View;
   templates: LayoutTemplate[];
-  templatesRead?: ListRead;
+  templatesRead: ListRead;
   handlers: Pick<
     SectionHandlers,
     "handleSetViewLayout" | "handleSaveLayoutTemplate" | "handleUpdateLayoutTemplate" | "handleDeleteLayoutTemplate"
