@@ -1605,17 +1605,10 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "update:releaseNotes":
       return apiFetch<T>("/api/update/release-notes");
 
-    // The bundle IS the payload — a view export file, posted verbatim — unless
-    // the caller also names a service type or a clash choice, which only a plan
-    // file can carry. Then it is wrapped, and the server tells the two apart by
-    // the `kind` a bundle always has.
+    // One file and what the review chose: { bundle, include?, feeds? }, or for a plan file
+    // { bundle, serviceTypeId?, onClash }.
     case "views:import":
-      return post<T>(
-        "/api/views/import",
-        p.serviceTypeId || p.onClash
-          ? { bundle: p.bundle, serviceTypeId: p.serviceTypeId, onClash: p.onClash }
-          : p.bundle,
-      );
+      return post<T>("/api/views/import", p);
 
     // `slots` too: the scope changes the counts, and a preview that ignored it
     // described a different file than the Download link points at.

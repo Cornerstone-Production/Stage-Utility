@@ -9,10 +9,8 @@
 // to agree. Adding a page without reserving its path here is a CI failure (see
 // reserved-slugs.test.ts), not a broken display discovered on a Sunday.
 //
-// The renderer cannot import this at runtime — the `@main/*` tsconfig alias is
-// types-only and Vite has no matching resolve alias, so adding one would let
-// renderer code pull in node-dependent backend modules. The settings UI fetches
-// this list instead of keeping a copy that can drift.
+// Pure, and the renderer imports it: the import review says which friendly links are free.
+// The Screen settings panel reads the list from the server.
 
 import { LOG_PAGE_PATHS } from "./routes/log-paths.js";
 import { OPERATOR_PATHS } from "./routes/operator-paths.js";

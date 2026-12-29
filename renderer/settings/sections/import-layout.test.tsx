@@ -174,7 +174,7 @@ describe("what Confirm posts", () => {
     m.unmount();
   });
 
-  test("a plain view export is posted bare, with no type or clash choice", async () => {
+  test("a plain view export is posted with no type or clash choice", async () => {
     // The server would ignore them, but sending them still reads as a decision
     // somebody made.
     const file = planFile() as Record<string, unknown>;
@@ -186,8 +186,9 @@ describe("what Confirm posts", () => {
     for (let i = 0; i < 100 && posted().length === 0; i++) {
       await act(async () => { await new Promise((res) => setTimeout(res, 5)); });
     }
-    assert.equal(posted()[0]!.kind, "stage-utility-view", "the bundle was wrapped for a file with no plan");
+    assert.equal((posted()[0]!.bundle as { kind: string }).kind, "stage-utility-view");
     assert.equal(posted()[0]!.serviceTypeId, undefined);
+    assert.equal(posted()[0]!.onClash, undefined);
     m.unmount();
   });
 });
