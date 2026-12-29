@@ -1,6 +1,7 @@
 // Poll because PVP has no push endpoint. Gate cadence on inDemand so rules count as consumers.
 // Override changed() because each poll creates a new layers array.
 
+import { addSubscriptionListener, broadcast, channelNamedByClient } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
 import { hasUserinfo } from "./http-origin.js";
 import { dialTarget, StatusIntegration } from "./integration-base.js";
@@ -13,17 +14,18 @@ import {
 import type { MediaSinceEntry } from "./pvp-parse.js";
 import {
   PVP_OFFLINE,
+  PVP_READ_MS,
+  PVP_TIME_CHANNEL,
   duplicatedPvpLayerNames,
   hasContent,
   pvpLayerKey,
   type PvpLayerDTO,
   type PvpStatusDTO,
+  type PvpTimeDTO,
 } from "../types/pvp.js";
 import { armTimeout } from "./timers.js";
 import { parseJsonResponse } from "./parse-json.js";
 
-/** Active cadence bounds how long cue changes take to reach rules. */
-const POLL_MS = 1000;
 const IDLE_POLL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 4000;
 
@@ -131,6 +133,8 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
   private playlistsReadAtMs = 0;
   private playlistErrorLogged = false;
   private loggedDuplicateNames = "";
+  /** The next read is IDLE_POLL_MS away, for want of anyone watching. */
+  private idling = false;
 
   constructor() {
     super("pvp", "pvp:status", PVP_OFFLINE);
@@ -300,6 +304,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
     const t = this.target;
     if (!this.running || !t) return;
     const run = this.run;
+    this.idling = false;
     // Stamped before the request so a slow poll cannot overwrite a later verify read.
     const startedAtMs = Date.now();
     try {
@@ -311,7 +316,9 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
       this.reachable(`Connected to ProVideoPlayer at ${t.host}:${t.port}`);
       this.emitFresh(layers, startedAtMs);
       // inDemand, not hasSubscribers: a rule reading this channel is a watcher.
-      this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS, run);
+      this.idling = !this.inDemand;
+      // The active cadence bounds how long cue changes take to reach rules.
+      this.scheduleIn(this.idling ? IDLE_POLL_MS : PVP_READ_MS, run);
 
       // After both, deliberately not awaited: a hung playlist endpoint (4s timeout)
       // must not delay the layer snapshot or the next poll. Top of the chain, so the
@@ -377,12 +384,35 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
     this.noteDuplicateNames(layers);
     const withCues = this.successors ? withNextCues(layers, this.successors) : layers;
     const decorated = withMediaSinceAt(withCues, this.mediaSince);
-    this.emitIfChanged({
+    const sent = this.emitIfChanged({
       connected: true,
       layers: decorated,
       sampledAt: new Date().toISOString(),
       imageDurationSec: this.imageDurationSec,
     });
+    // A status frame carries this read's times already.
+    if (!sent) this.sendTimes(layers);
+  }
+
+  /**
+   * This read's time left on each playing clip, for a page showing a countdown.
+   * A channel of its own, so rules, command state and Companion see `pvp:status`
+   * change only when something did. Asks for a page that NAMED it: a client with
+   * no channel list, as Companion is, wants everything and shows no countdown.
+   */
+  private sendTimes(layers: readonly PvpLayerDTO[]): void {
+    if (!channelNamedByClient(PVP_TIME_CHANNEL)) return;
+    const playing = layers.flatMap((l) =>
+      l.playbackRate > 0 && l.durationSec !== null && l.anchorElapsedSec !== null
+        ? [{ uuid: l.uuid, remainingSec: l.durationSec - l.anchorElapsedSec }]
+        : [],
+    );
+    if (playing.length > 0) broadcast(PVP_TIME_CHANNEL, { layers: playing } satisfies PvpTimeDTO);
+  }
+
+  /** A display that opens during the idle wait is read for at once. A retry's back-off is not cut short. */
+  subscriptionsChanged(): void {
+    if (this.idling && this.inDemand) this.scheduleIn(0);
   }
 
   /** Say when two or more layers share a name, and again when it changes: lookups by name pick none of them, so rules go silent without this line. */
@@ -422,4 +452,5 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
 }
 
 export const pvpService = new PvpService();
+addSubscriptionListener(() => pvpService.subscriptionsChanged());
 export { PvpService };

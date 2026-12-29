@@ -246,7 +246,7 @@ Two people listening to one feed share one ffmpeg; no feed has one while nobody
 listens. The relay holds the first listener's request for up to 15 seconds while
 ffmpeg starts, and the browser waits 20 seconds for it, so a cold start is not
 counted as a failed attempt. ffmpeg reads the feed from the relay's own copy over loopback RTSP,
-never from the encoder (the Ultra Encodes refuse a second RTSP reader), copies
+never from the encoder (the Ultra Encodes refuse a second RTSP reader of one stream), copies
 the video untouched and encodes the audio to Opus, 128 kb/s stereo, 20 ms frames,
 `-application lowdelay`. Its input flags (`-fflags nobuffer`, `-flags low_delay`,
 `-probesize 65536`, `-analyzeduration 500000`) skip reading seconds of media to
@@ -463,6 +463,39 @@ A Magewell Ultra Stream can serve one feed to Stage Utility this way while
 its first output keeps streaming to Resi: turn on the Ultra Stream's RTSP
 server as its second output.
 
+#### A 720p address
+
+Many encoders send a smaller second stream beside the main one, often called a
+substream. Put its address in **720p address**, under **Address**, and small
+tiles and screens that cannot keep up play it instead of the full feed. It is
+optional; a feed without one plays the same stream everywhere.
+
+It must be on the same device as **Address**: the same scheme and host, with a
+different port or path. **Username and password** are used for both, so it may
+not carry its own. Under the field the editor says whether the saved address
+**Answers**, with its codec and size, or is **Not answering**, in which case
+screens play the full feed. Set the encoder's second stream to H.264, 1280 × 720,
+with no B-frames.
+
+Which stream a tile plays is the screen's own **Video quality** (in its **Screen
+settings** on the Screens page):
+
+| Video quality | What it plays |
+|---|---|
+| **Auto** (the default) | 720p on a tile drawn 720 pixels tall or less, counted in the display's own pixels, and the full feed on a taller one. A screen that drops more than 5% of a full feed's frames over a minute (of at least 100) moves that feed to 720p until its page reloads. A screen that only stalls does not move: that is its network |
+| **Full** | Always the full feed, even on small tiles |
+| **720p** | Always 720p, for feeds that have a 720p address |
+
+The editor's preview and Home cards go by size alone. A picture somebody is
+listening to is the full feed, which is where the sound comes from.
+
+A tile changing stream keeps the picture it has until the other one is playing.
+When the 720p stream does not play on a screen, that screen plays the full feed
+and tries 720p again behind it within a minute; if it is only slow, the full feed starts
+after 4 seconds and shows until 720p does. The relay fetches each address only
+while a screen is playing it, so a feed shown at one size costs one connection
+to the encoder, and one shown at both costs two.
+
 ### The device pushes to Stage Utility
 
 For a device that connects outward — OBS, a hardware encoder, or an NDI
@@ -548,7 +581,8 @@ server asks each pulled camera to describe its stream, without streaming it:
   (this page); another page, a display connecting, or a client with no channel
   filter at all (curl, Home Assistant) starts nothing. With the page closed,
   nothing is asked. The relay's own **Live** and **Live,
-  delayed** win: a feed the relay already has playing is not checked.
+  delayed** win: a feed the relay already has playing is not checked. A feed's
+  [720p address](#a-720p-address) is checked the same way, on its own.
 - An RTSP or RTSPS address gets a `DESCRIBE`; an HTTP or HTTPS (HLS) address gets
   a GET of its playlist. Neither starts a stream. Each has 5 seconds to answer.
   An RTSPS or HTTPS camera's certificate must be one this machine trusts, as
@@ -689,7 +723,8 @@ Settings, states and the "N s behind" badge are covered in the widget
 reference: see [Video](../reference/widgets.md#video).
 
 A Raspberry Pi decodes WebRTC in software. Plan on one 720p feed per Pi 4
-screen; a Pi 5 or a computer handles 1080p.
+screen; a Pi 5 or a computer handles 1080p. Give each feed a [720p
+address](#a-720p-address) and set the Pi's **Video quality** to **720p**.
 
 ### How each browser plays a feed
 
@@ -747,7 +782,8 @@ service) or 60-second cadence otherwise. Each report is that widget
 instance's own numbers since its last report: frames decoded (never counting
 the dropped ones, over either method), frames dropped and stalls as deltas,
 and the frame's current width, height and whether it is playing over WebRTC
-or HLS. A stall is the picture going into `waiting` on HLS; on WebRTC, where
+or HLS. For a feed with a [720p address](#a-720p-address) it also says which
+stream is playing and why. A stall is the picture going into `waiting` on HLS; on WebRTC, where
 a `<video>` playing a live stream never fires `waiting` when the stream
 starves, it is instead Chrome's own receiver-side freeze counter, falling
 back to `waiting` on a browser that does not report one. On WebRTC a stall is
@@ -816,7 +852,9 @@ reads from the episode instead: **Struggling with \<feed\>.** followed by how
 many frames it dropped in that worst minute. Above 720p it adds the feed's
 resolution and the fix — a Pi 4 decodes WebRTC in software and cannot keep up
 much past that: **The feed is W × H; a Pi 4 plays 1280 × 720 smoothly. Lower
-the encoder's output to 720p.** At 3 or more stalls it adds **It stalled N
+the encoder's output to 720p.** For a feed with a 720p address the fix is
+**Set this screen's Video quality to Auto or 720p.** on a screen set to **Full**, and
+nothing otherwise, since the screen has already moved. At 3 or more stalls it adds **It stalled N
 times; check this screen's network.** — unless stalls alone crossed the
 threshold (the dropped fraction never did), in which case the card leads with
 **This screen stalled N times in the last minute; check its network.** and
@@ -832,7 +870,14 @@ line below reads from the same episode.
 
 The Video feeds list's own meta line reads **On N screens** for any feed
 currently playing anywhere, struggling or not — every distinct screen a
-heartbeat has reported that feed's playback for in the last minute.
+heartbeat has reported that feed's playback for in the last minute. For a feed
+with a 720p address it says which stream instead: **N screens at 720p**, **N screens at
+full size**, or both.
+
+A screen's card says the same from its side when any of its feeds has a 720p
+address: **Playing 3 of 5 feeds at 720p. Moved \<feed\> there after it dropped too
+many frames.** A 720p address that does not play there adds **\<feed\>'s 720p
+address is not answering. This screen is playing the full feed.**
 
 Each transition into or out of struggling or lagging is a `[video]` line on
 the server's own log; see Logging below.
@@ -930,6 +975,11 @@ from the server:
   since reads offline until a retry sets the users.
 - `proxy to relay failed for <feed>`: a screen's or OBS's request the relay
   did not answer, once per outage per feed, and `is answering again`.
+- `"<feed>" dropped N frames for N decoded on this screen; playing it at 720p until
+  the page reloads`, once per move, and `"<feed>" does not play at 720p on this screen
+  (<reason>); using the full feed`, once per outage, with `plays at 720p on this
+  screen again` when it has held. The relay's own lines about a 720p address name it
+  `<feed> at 720p`.
 - Each feed going live or delayed, and `went offline` once per outage, only
   for a feed that was showing a picture.
 - `<feed>: nothing from <address> within 10 s of the relay asking`: a pull

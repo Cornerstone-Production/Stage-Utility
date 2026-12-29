@@ -36,6 +36,7 @@ const AT = Date.parse(LIVE_START) + 120_000; // 2:00 into the item
 interface State {
   itemTimeId: string;
   liveStartAt: string;
+  /** Seconds an operator added in Live; negative for a cut. */
   lengthOffset: number;
   /** Item.length on the plan rundown. */
   itemLength: number;
@@ -56,7 +57,7 @@ fakeNetwork({
       {
         id: st.itemTimeId,
         type: "ItemTime",
-        attributes: { length: 0, live_start_at: st.liveStartAt, length_offset: st.lengthOffset },
+        attributes: { length: 0, live_start_at: st.liveStartAt, length_offset: st.lengthOffset * 1000 }, // milliseconds, as PCO sends it
         relationships: { item: { data: { id: st.liveItem, type: "Item" } } },
       },
     ],
@@ -142,6 +143,24 @@ describe("a live item's length changed in Planning Center Live", () => {
     const { dto, a, rising } = await poll();
     assert.equal(dto.lengthSec, 420);
     assert.deepEqual([a.countUp, a.over, a.seconds, rising], [false, false, 300, false]);
+  });
+
+  test("Planning Center's length_offset is milliseconds: two real edits of a 35:00 item", async () => {
+    // Recorded from a live service as 243000, then 307000. Read as seconds they
+    // made a 35:00 item 68 hours long, and the timer showed days, like the wait
+    // for the next service.
+    st.itemLength = 2100;
+    await poll();
+    st.lengthOffset = 243;
+    const first = await poll();
+    assert.deepEqual([first.dto.lengthSec, first.a.seconds, first.a.over], [2343, 2223, false]);
+    st.lengthOffset = 307;
+    const second = await poll();
+    assert.deepEqual([second.dto.lengthSec, second.a.seconds, second.a.over], [2407, 2287, false]);
+    assert.deepEqual(lengthLines(), [
+      '[pco] live item "Announcements" length 35:00 -> 39:03 (Item.length 35:00, Live offset 0:00 -> +4:03); pacing +4:03',
+      '[pco] live item "Announcements" length 39:03 -> 40:07 (Item.length 35:00, Live offset +4:03 -> +5:07); pacing +1:04',
+    ]);
   });
 
   test("the common case: a 30:00 item cut again from -1:00 to -4:00 counts down from 25:00", async () => {

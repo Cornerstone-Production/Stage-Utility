@@ -40,12 +40,20 @@ See also [Layout editor](layout-editor.md) for placement, sizing and styling, an
 |---|---|---|
 | **Text** | Words you type, unchanged | You |
 | **Clock** | The wall clock | The server's clock, in the app time zone |
+| **Date** | Today's day and date | The server's clock, in the app time zone |
 | **Timer** | A countdown or clock from the service, ProPresenter or a baptism | Planning Center Live · ProPresenter · the baptism recorder |
 
 **Clock** follows the app-wide 12/24-hour setting unless you set one on the widget
 itself — a clock deliberately put on a wall in 24-hour does not flip when someone
 changes their preference in the app. **Seconds** (on by default) and **AM/PM** (on
 by default, and only offered in 12-hour format) are separate switches.
+
+**Date** draws two lines of one size, the weekday over the date: "Sunday" over
+"Dec 27". **Lines** set to One writes it on one line, "Sunday, Dec 27". **Weekday**
+is the full name, the short one or off, and off leaves the date alone on a single
+line. **Month** is the full name, the short one or the number, and **Year** adds the
+year. It changes at midnight in the app time zone with nothing to reload. A date too
+wide for the widget shrinks to fit, both lines together.
 
 **Timer** reads one of three sources, chosen at the top of its settings. A layout
 saved with a PCO countdown, Service timer, ProPresenter timer or Baptism timer
@@ -337,6 +345,24 @@ Countdown only), **Label** while the layout is Compact, and the **Progress bar**
 **Next command**, **Warn near the end** and **Count down stills** switches. Next command
 is offered only while the layout is Full, the one layout that draws it.
 
+### Stale
+
+A countdown shows the time ProVideoPlayer last reported. When reports stop, the
+number holds where it was, dimmed and out of any warning color, the state word
+reads **stale**, and a dashed amber ring is drawn round the widget (the layer
+lists have the word and the dimmed time, and no ring). Full names the cause under
+the number:
+
+- **No answer from PVP**: ProVideoPlayer stopped answering. The clip is held until
+  it would have ended, and then the widget reads as offline. Turning the integration
+  off while a clip plays reads the same way.
+- **No server updates**: nothing has reached this display for 6 seconds, or 8 on the
+  [polling transport](../display-urls.md#polling-transport). It clears with the next
+  update.
+
+Only a clip that was playing is held. A still, a paused clip and an empty layer go
+to the offline state at once.
+
 ### The layer list
 
 One row per layer: the layer's name on the left, then the file it is holding and
@@ -345,8 +371,8 @@ how much of it is left. A layer with nothing on it reads **empty**.
 The word after the time says what is unusual — **still** for a graphic, which has
 no duration to count and so shows no time at all; **paused** for a clip that has
 stopped where it was; **ended** for a clip that ran out and is holding its last
-frame; **hidden** or **muted** for live content nobody can see or hear; and a
-percentage for a layer that has been faded. A still also reads **on screen
+frame; **stale** for a time that is held ([above](#stale)); **hidden** or **muted** for live
+content nobody can see or hear; and a percentage for a layer that has been faded. A still also reads **on screen
 m:ss**, counting UP from when its current file first appeared — there is no
 per-layer hold to count DOWN against here; that lives on **ProVideoPlayer now**,
 below.
@@ -375,7 +401,7 @@ while a clip is rolling, the countdown IS the value, with the file it belongs to
 and the file's total length underneath. A layer with nothing left to count —
 still, ended, or nothing on it at all — falls back to the current command's name (or
 the file name, without its extension, when there is no command to read), with a state
-word — **playing**, **paused**, **still**, **ended**, **empty**, **not
+word — **playing**, **stale**, **paused**, **still**, **ended**, **empty**, **not
 found** or **duplicate** — beside the caption.
 
 **Layer** picks which layer it reads, from the same dropdown of live layers the
@@ -806,6 +832,10 @@ feed name** draws the feed's name over the picture. **When the feed is
 offline** picks what shows in its place: a message, your Branding logo, or
 nothing at all.
 
+A feed with a [720p address](../integrations/video-feeds.md#a-720p-address) plays
+that smaller stream on a tile drawn 720 pixels tall or less, and on a screen that
+drops too many frames, unless the screen's **Video quality** says otherwise.
+
 A YouTube or Resi feed plays in the platform's own player. A feed pointed at
 another WebRTC or HLS address plays over HLS when the address ends in `.m3u8`,
 or over WebRTC otherwise. Stage Utility cannot see whether either kind's
@@ -907,6 +937,7 @@ chooses which; with one, it is not shown.
 |---|---|
 | **Text** | **Text** |
 | **Clock** | **Format** 12h or 24h (follows the app setting until chosen), **Seconds**, **AM/PM** |
+| **Date** | **Lines** Two or One (Two), **Weekday** Sunday, Sun or Off (Sunday), **Month** December, Dec or 12 (Dec), **Year** (off) |
 | **Timer** | **Source** (Service, ProPresenter or Baptism). Service: **Show the next item** (on for a new Timer). ProPresenter: **Timer** (a name typed in, with the running timers suggested; empty follows the first running one). Baptism: **Shows** one of nine readouts and its **Label** (auto by default). All: **Caption**, one sub-line switch (**Show the sub-line**, **Show the timer's name** or **Show the label**, on), **Hide when idle** (off). Service and ProPresenter: **Amber near the end** (off; when on, **Warn at** 60 s by default, 0 to 3600 in steps of 5) and **Red on overrun** (on) |
 | **Service pacing** | **Ahead color** and **Behind color** (green and red until changed, each with a Reset), **Projected end time** (off), **Show ahead/behind label** (off), **Show dash when idle** (on) |
 | **Lyrics** | **Layout** (Above, Beside or Arranged; Above to start). **Group tag**: **Style** (Filled, Outline or Text), **Color** (ProPresenter's, or One, the app accent), **Text** (As named, Short or CAPS), **Width**, shown only when beside (Column, or Fit). **Lyrics**: **Size** (Fit, S, M or L; L to start. S, M and L are a share of the object's own height and come down when the words would not fit it; Fit is the largest size that does), **Weight** (Regular or Bold; Bold), **Align** (Left or Center; Left; not shown Beside, which is always left; Center also centers the Arranged strip), **No words** (Blank or Tag only; Tag only). **Underneath**: **Show what comes next** (on); while it is on, **Shows** the next slide or the next group (the next group), **Its lyrics** (off) and **Dimmed** (Less or More; Less). Switch it off and those three are not shown. **Song title** (off), the presentation's name in the corner. Its own Size, Weight and Align replace the Look section's type controls; the text color still applies |
@@ -942,7 +973,7 @@ chooses which; with one, it is not shown.
 | **Image** | A file, or a URL |
 | **Video** | **Feed**, **Fit**, **Show feed name**, **When the feed is offline**: see [Video](#video) |
 
-On Home, the settings a tile supports (a clock's seconds, a status tile's hide
+On Home, the settings a tile supports (a clock's seconds, how a date reads, a status tile's hide
 and fill switches, a scores tile's game and the like) are also on its
 right-click menu; see [Home tiles and wall widgets](#home-tiles-and-wall-widgets).
 Home's own cards (Needs attention, Readiness, Next service, Screens online and the rest) carry no

@@ -39,6 +39,7 @@ const REFUSED: [what: string, body: Record<string, unknown>, status: number, set
   ["a rotation of 45", { rotation: 45 }, 400],
   ["a text size of 999", { textSize: 999 }, 400],
   ["a video mode that does not exist", { videoMode: "4k-nope" }, 400],
+  ["a video quality that does not exist", { videoQuality: "1080p" }, 400],
   ["a message group that does not exist", { groups: ["g-00000000"] }, 400],
   ["groups that are not a list", { groups: "stage" }, 400],
   ["a link another screen holds", { slug: "foyer" }, 400, addLobby],

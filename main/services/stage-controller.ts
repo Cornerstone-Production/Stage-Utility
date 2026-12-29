@@ -130,6 +130,7 @@ import { recheckServerId } from "./kiosk-responder.js";
 import { DEFAULT_BAPTISM_AUTO_START, readBaptismAutoStart } from "./baptism-autostart.js";
 import { sameDuplicateCheck } from "./kiosk-duplicate-check.js";
 import { clampTextSize, isStorableTextSize, MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../types/text-size.js";
+import { isVideoQuality, VIDEO_QUALITIES } from "../types/video.js";
 import { DEFAULT_VIDEO_MODE, isRotation, isVideoMode, ROTATIONS, VIDEO_MODES } from "../types/output-format.js";
 import { armInterval, cleared } from "./timers.js";
 
@@ -299,6 +300,7 @@ export interface OutputPatch {
   textSize?: unknown;
   rotation?: unknown;
   videoMode?: unknown;
+  videoQuality?: unknown;
   slug?: string;
 }
 
@@ -5653,7 +5655,7 @@ export class StageController {
    * screen holds, a group or view deleted meanwhile, the view's kind against
    * `expectSurface`) is judged in the write's turn, before anything is assigned.
    * Each field that changes logs its own line. A field already set that way
-   * (text size, rotation, video mode) writes nothing, and a patch of only those
+   * (text size, rotation, video mode, video quality) writes nothing, and a patch of only those
    * writes nothing at all.
    */
   async patchOutput(id: string, fields: OutputPatch): Promise<StageState> {
@@ -5762,6 +5764,16 @@ export class StageController {
       steps.push({
         build: (current) => ((current.videoMode ?? DEFAULT_VIDEO_MODE) === videoMode ? null : { videoMode }),
         log: () => `[stage-controller] setOutputVideoMode output=${scrub(id)} → ${scrub(videoMode)}`,
+      });
+    }
+    const { videoQuality } = fields;
+    if (sent("videoQuality")) {
+      if (!isVideoQuality(videoQuality)) {
+        throw new Error(`outputs:setVideoQuality — videoQuality must be one of ${VIDEO_QUALITIES.join(", ")}`);
+      }
+      steps.push({
+        build: (current) => ((current.videoQuality ?? "auto") === videoQuality ? null : { videoQuality }),
+        log: () => `[stage-controller] setOutputVideoQuality output=${scrub(id)} → ${scrub(videoQuality)}`,
       });
     }
     if (fields.slug !== undefined) {
@@ -7462,6 +7474,7 @@ export class StageController {
         locked: output.locked ?? false,
         hideTopBar: output.hideTopBar ?? false,
         allowHls: output.allowHls ?? true,
+        videoQuality: output.videoQuality ?? "auto",
         groups: output.groups ?? [],
         textSize: output.textSize ?? null,
       };

@@ -17,6 +17,7 @@
 
 import { ownEntry } from "@main/types/extern-keyed";
 import { viewIsConsole } from "@main/types/views";
+import type { VideoQuality } from "@main/types/video";
 import { capabilityLive, contextForOutput } from "./render-context";
 
 /**
@@ -95,10 +96,13 @@ export interface ScreenInput {
   previewOutputId: string | null;
 }
 
-/** The screen a kiosk page IS: its id and the message groups it is in. */
+/** The screen a kiosk page IS: its id, the message groups it is in and its Video quality. */
 export interface OwnScreen {
   outputId: string;
   groups: readonly string[];
+  /** Which stream its Video widgets play. A tile of another screen keeps the
+   *  quality of the screen it is drawn on: that is the device decoding it. */
+  videoQuality: VideoQuality;
   /**
    * True only for a tile of a screen on a producer wall: a monitor of that screen,
    * not the screen. A Messages widget in one shows the screen's messages but never
@@ -124,10 +128,8 @@ export function ownScreen(
   input: Pick<ScreenInput, "state" | "displayId" | "previewViewId">,
 ): OwnScreen | null {
   if (input.previewViewId) return null;
-  return {
-    outputId: input.displayId,
-    groups: ownEntry(input.state?.resolvedByOutput, input.displayId)?.groups ?? [],
-  };
+  const own = ownEntry(input.state?.resolvedByOutput, input.displayId);
+  return { outputId: input.displayId, groups: own?.groups ?? [], videoQuality: own?.videoQuality ?? "auto" };
 }
 
 export function resolveScreen(input: ScreenInput): StageScreen {

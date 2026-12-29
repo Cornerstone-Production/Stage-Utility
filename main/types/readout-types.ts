@@ -23,6 +23,7 @@ import { externKeyed } from "./extern-keyed.js";
 export const IDIOM_TYPES = new Set<LayoutObjectType>([
   "clock",
   "countdown-timer",
+  "date",
   "service-pacing",
   "pp-timer",
   "slide-progress",

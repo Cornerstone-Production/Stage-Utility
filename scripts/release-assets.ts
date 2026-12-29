@@ -46,8 +46,9 @@ export const ARCHIVE_PLATFORMS = [
 export function expectedAssets({ version, helper, arches }: { version: string; helper: boolean; arches: string[] }): string[] {
   const archives = ARCHIVE_PLATFORMS.map((p) => `stage-utility-${version}-${p}.tar.gz`);
   const zips = helper ? arches.map((a) => `StageUtilityOutput-${a}.zip`) : [];
-  // release-commit.txt is the manifest a git install checks before it moves to the tag.
-  return [...archives, "kiosk-windows.ps1.sig", "release-commit.txt", "release-commit.txt.sig", ...zips.flatMap((z) => [z, `${z}.sig`])].sort();
+  // release-commit.txt is the manifest a git install checks before it moves to the tag;
+  // web-build.tar.gz the pages it then takes, named by web-build.txt.
+  return [...archives, "kiosk-windows.ps1.sig", "release-commit.txt", "release-commit.txt.sig", "web-build.tar.gz", "web-build.txt", "web-build.txt.sig", ...zips.flatMap((z) => [z, `${z}.sig`])].sort();
 }
 
 /** The expected assets the release does not have. */
@@ -66,8 +67,11 @@ export function missingLine(version: string, missing: string[]): string | null {
 export function jobsFor(missing: string[]): string[] {
   const jobs = new Set<string>();
   for (const name of missing) {
+    // web-build.txt is signed only over an archive: with none, the archives job makes all
+    // three, since `sign` runs again after it.
+    if (name.startsWith("web-build.txt") && missing.includes("web-build.tar.gz")) continue;
     // The manifest is attached only with a whole signature set, so it is missing when they are.
-    if (name.endsWith(".sig") || name === "release-commit.txt") jobs.add("sign");
+    if (name.endsWith(".sig") || name === "release-commit.txt" || name === "web-build.txt") jobs.add("sign");
     else if (name.endsWith(".zip")) jobs.add("helper");
     else jobs.add("archives");
   }

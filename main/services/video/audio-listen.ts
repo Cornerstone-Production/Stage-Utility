@@ -5,7 +5,7 @@
 // feed's `-listen` path holds the same video plus Opus. MediaMTX runs the
 // command on demand (runOnDemand): one ffmpeg per listened feed.
 //
-// The encoder refuses a second RTSP reader, so `convert` reads the relay's copy,
+// The encoder refuses a second RTSP reader of one stream, so `convert` reads the relay's copy,
 // never the encoder. Pure; video-service.ts supplies relay and ffmpeg facts.
 
 import type { AudioConversion, FeedAudioStatus } from "../../types/video.js";

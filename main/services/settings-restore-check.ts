@@ -16,6 +16,7 @@
 // renames one that has, and says so).
 
 import { isRotation, isVideoMode } from "../types/output-format.js";
+import { isVideoQuality } from "../types/video.js";
 import { isUpdateMode } from "../types/state.js";
 import { isStorableTextSize } from "../types/text-size.js";
 import { isDisplayKind } from "../types/views.js";
@@ -254,6 +255,7 @@ const outputs: KeyCheck = (v, k, keptAsIs) => {
     if (o.textSize !== undefined && !isStorableTextSize(o.textSize)) refuse(`${what}'s text size is not one a screen takes`);
     if (o.rotation !== undefined && !isRotation(o.rotation)) refuse(`${what}'s rotation is not one a screen takes`);
     if (o.videoMode !== undefined && !isVideoMode(o.videoMode)) refuse(`${what}'s video mode is not one a screen takes`);
+    if (o.videoQuality !== undefined && !isVideoQuality(o.videoQuality)) refuse(`${what}'s video quality is not one a screen takes`);
     const { slug: _slug, ...rest } = o;
     return slug ? { ...rest, name, slug } : { ...rest, name };
   });

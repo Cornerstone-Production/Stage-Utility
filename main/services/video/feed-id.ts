@@ -11,9 +11,19 @@ const MAX_ID_LENGTH = 40;
  *  claim `cam-listen`. */
 export const LISTEN_SUFFIX = "-listen";
 export const isReservedFeedId = (id: string): boolean => id.endsWith(LISTEN_SUFFIX);
-/** The feed a relay path serves: the owner of a `-listen` path, else the path
- *  itself. Whether that feed exists is for the caller to check. */
-export const feedOwnerOf = (path: string): string => (isReservedFeedId(path) ? path.slice(0, -LISTEN_SUFFIX.length) : path);
+
+/** The relay path of a feed's 720p address. `_` is in no feed id, so no feed can
+ *  claim one and nothing needs reserving. */
+const SUBSTREAM_SUFFIX = "_720p";
+export const substreamPathName = (id: string): string => `${id}${SUBSTREAM_SUFFIX}`;
+export const isSubstreamPath = (path: string): boolean => path.endsWith(SUBSTREAM_SUFFIX);
+
+/** The feed a relay path serves: the owner of a `-listen` or `_720p` path, else the
+ *  path itself. Whether that feed exists is for the caller to check. */
+export function feedOwnerOf(path: string): string {
+  const suffix = [LISTEN_SUFFIX, SUBSTREAM_SUFFIX].find((s) => path.endsWith(s));
+  return suffix === undefined ? path : path.slice(0, -suffix.length);
+}
 
 /** The secrets-store slot holding a feed's one password: a pull feed's camera
  *  password or a push feed's publish password. Here rather than in

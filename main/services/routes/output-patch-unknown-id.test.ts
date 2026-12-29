@@ -29,6 +29,7 @@ const FIELDS: [name: string, body: Record<string, unknown>][] = [
   ["textSize", { textSize: 150 }],
   ["rotation", { rotation: 90 }],
   ["videoMode", { videoMode: "1080p50" }],
+  ["videoQuality", { videoQuality: "720p" }],
 ];
 
 describe("PATCH /api/outputs/:id — an unknown id, for every boolean flag and for name", () => {

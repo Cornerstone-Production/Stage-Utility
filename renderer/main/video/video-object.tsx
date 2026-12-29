@@ -13,14 +13,15 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { BrandLogo } from "../../components/brand-logo";
 import { ErrorBoundary } from "../../components/ui/error-boundary-view";
 import { logToServer } from "../../lib/client-log";
-import type { RelayStatus } from "@main/types/video";
+import type { RelayStatus, VideoQuality } from "@main/types/video";
 import { currentSlug, isPreviewSlug } from "../preview-url";
 import { usePreviewHidden } from "../preview-messages";
 import { ListenControl } from "./listen-control";
 import { claimListen, listenPathOf, listenView, releaseListen, useListenOwner } from "./listen";
 import { registerPlayback } from "./playback-reports";
+import { useDrawnHeight } from "./use-drawn-height";
+import { useFeedPicture } from "./use-feed-picture";
 import { useOnScreen } from "./use-on-screen";
-import { useVideoSession } from "./use-video-session";
 import { useVideoState } from "./use-video-state";
 
 const HIDDEN_TEARDOWN_MS = 3000;
@@ -55,6 +56,7 @@ export function VideoObject({
   appLogo,
   appLogoMonochrome,
   allowHls,
+  quality,
   listen = false,
 }: {
   o: LayoutObject;
@@ -63,6 +65,8 @@ export function VideoObject({
   appLogoMonochrome: boolean;
   /** This screen's own "Use HLS on this screen" switch. */
   allowHls: boolean;
+  /** This screen's own Video quality; "auto" off a screen. */
+  quality: VideoQuality;
   /** Offer a Listen button. Only the operator's own views say yes. */
   listen?: boolean;
 }) {
@@ -73,7 +77,7 @@ export function VideoObject({
     // and a verdict about the PREVIOUS feed's WebRTC support, or a pending
     // backoff timer, can never carry onto the next feed either.
     <ErrorBoundary tag="video" key={config.feedId ?? "none"} fallback={<CantPlayBody name="This feed" />}>
-      <VideoObjectBody objectId={o.id} config={config} appLogo={appLogo} appLogoMonochrome={appLogoMonochrome} allowHls={allowHls} listen={listen} />
+      <VideoObjectBody objectId={o.id} config={config} appLogo={appLogo} appLogoMonochrome={appLogoMonochrome} allowHls={allowHls} quality={quality} listen={listen} />
     </ErrorBoundary>
   );
 }
@@ -84,6 +88,7 @@ function VideoObjectBody({
   appLogo,
   appLogoMonochrome,
   allowHls,
+  quality,
   listen,
 }: {
   objectId: string;
@@ -91,6 +96,7 @@ function VideoObjectBody({
   appLogo: string | null;
   appLogoMonochrome: boolean;
   allowHls: boolean;
+  quality: VideoQuality;
   listen: boolean;
 }) {
   const state = useVideoState();
@@ -110,6 +116,8 @@ function VideoObjectBody({
   // doc for why the session effect needs to see the element APPEAR, not just
   // read a ref that mutated silently underneath it.
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
+  const [subVideoEl, setSubVideoEl] = useState<HTMLVideoElement | null>(null);
+  const tileHeight = useDrawnHeight(containerRef);
 
   const [previewPaused, setPreviewPaused] = useState(isPreviewRoute);
   // A preview on the kept Screens page while the operator is elsewhere: off screen,
@@ -146,11 +154,14 @@ function VideoObjectBody({
   }, [wanted, active, feedListenPath, listenId]);
   useEffect(() => () => releaseListen(listenId), [listenId]);
 
-  const { phase, embedUrl, latency, sample, listen: listenOutcome } = useVideoSession({
+  const { phase, embedUrl, latency, sample, stream, fullPhase, listen: listenOutcome } = useFeedPicture({
     active,
     feed,
     feedDeleted,
     video: videoEl,
+    subVideo: subVideoEl,
+    quality,
+    tileHeight,
     allowHls,
     relayRunning: state?.relay.state === "running",
     onLog,
@@ -159,7 +170,7 @@ function VideoObjectBody({
   });
   // A listening session that dropped is not a feed gone offline: the control says the audio is retrying, and the cover reads Connecting.
   const coverPhase = listenPath !== null && phase === "offline" && feed?.status.state !== "offline" ? "connecting" : phase;
-  const view = offersListen && !previewPaused ? listenView({ audio, wanted, phase, outcome: listenOutcome, failure: failureStands ? failure.reason : null }) : null;
+  const view = offersListen && !previewPaused ? listenView({ audio, wanted, phase: listenPath === null ? phase : fullPhase, outcome: listenOutcome, failure: failureStands ? failure.reason : null }) : null;
 
   const name = feed?.name ?? "This feed";
   const isEmbed = embedUrl !== null;
@@ -171,20 +182,15 @@ function VideoObjectBody({
   // external feed's picture — never an embed, whose playback Stage Utility
   // cannot measure at all, and not merely while attempting to connect: a
   // widget stuck retrying is not "playing" for the presence heartbeat's
-  // purposes. `active` (not just `showingPicture`) is needed too: going off
-  // screen tears the attempt down (its sampler stops with it) but leaves
-  // `phase` sitting on its last value rather than resetting it, since
-  // nothing needs that reset for what's ON screen — the video element itself
-  // is what shows the stale cover getting torn down, and this widget has no
-  // picture to report once inactive regardless of what `phase` still reads.
+  // purposes. Off screen the session stops and its phase reads "connecting".
   // Keyed on the widget instance — neither the feed nor the layout object id
   // — so two widgets playing the same feed report separately, and so do an
   // embed tile and its expanded copy, which draw one object id twice.
   const instanceKey = useId();
   useEffect(() => {
-    if (!active || isEmbed || !showingPicture) return undefined;
+    if (isEmbed || !showingPicture) return undefined;
     return registerPlayback(instanceKey, sample);
-  }, [instanceKey, active, isEmbed, showingPicture, sample]);
+  }, [instanceKey, isEmbed, showingPicture, sample]);
 
   if (!config.feedId) {
     return (
@@ -198,24 +204,30 @@ function VideoObjectBody({
     <div
       ref={containerRef}
       data-video-object={objectId}
-      className="relative w-full h-full bg-black overflow-hidden"
+      className="relative isolate w-full h-full bg-black overflow-hidden"
       style={{ containerType: "inline-size" }}
     >
       {previewPaused ? (
         <PreviewPausedBody name={name} onPlay={() => setPreviewPaused(false)} />
       ) : (
         <>
-          {!isEmbed && (
-            <video
-              ref={setVideoEl}
-              muted
-              playsInline
-              autoPlay
-              disablePictureInPicture
-              className="absolute inset-0 w-full h-full"
-              style={{ objectFit: config.fit ?? "contain" }}
-            />
-          )}
+          {/* The full stream's picture, and a 720p address's beside it. The one not
+              in front goes BEHIND it, painted and covered: hidden, a browser may
+              stop drawing it, and its first frame is what brings it forward. */}
+          {!isEmbed &&
+            (["full", ...(feed?.substream ? (["720p"] as const) : [])] as const).map((s) => (
+              <video
+                key={s}
+                ref={s === "full" ? setVideoEl : setSubVideoEl}
+                data-stream={s}
+                muted
+                playsInline
+                autoPlay
+                disablePictureInPicture
+                className="absolute inset-0 w-full h-full"
+                style={{ objectFit: config.fit ?? "contain", zIndex: s === stream ? undefined : -1 }}
+              />
+            ))}
           {isEmbed && (
             <iframe
               src={embedUrl}

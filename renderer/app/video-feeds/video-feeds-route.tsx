@@ -120,6 +120,8 @@ export function VideoFeedsRoute() {
       appLogo={null}
       appLogoMonochrome={false}
       relayRunning={state.relay.state === "running"}
+      probe={probe}
+      probeReceivedAt={probeReceivedAt}
       onSaved={(feed) => {
         setCreatingNew(false);
         setSelectedId(feed.id);

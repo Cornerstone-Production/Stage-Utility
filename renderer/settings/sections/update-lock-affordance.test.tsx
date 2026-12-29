@@ -287,6 +287,19 @@ describe("update lock affordance", () => {
     }
   });
 
+  test("an update says what it is doing, and pages that came built are not said to be building", async () => {
+    for (const [over, words] of [
+      [{ step: "pull" }, "Downloading update…20%"],
+      [{ step: "pull", pages: true }, "Downloading the built app…35%"],
+      [{ step: "install" }, "Installing dependencies…50%"],
+      [{ step: "build" }, "Building the app…78%"],
+    ] as const) {
+      await mount({ phase: "updating", ...over });
+      assert.ok(pageText().includes(words), `${words} is not in: ${pageText()}`);
+      cleanup();
+    }
+  });
+
   test("mid-update, the one control nothing else disables is still guarded", async () => {
     // The hole an earlier version of this fix left open. Tying the guarded look
     // to `!updating` was safe for the three controls that `updating` disables —

@@ -143,16 +143,19 @@ A pull or push feed's own picture never travels over the event stream above:
 each screen pulls its own copy straight from the relay, at about **6 Mbit/s
 per screen per feed** (typical 1080p30 H.264, over WebRTC or HLS). Two screens
 playing the same feed cost two copies of that traffic, not one shared between
-them.
+them. A tile playing a feed's [720p
+address](../integrations/video-feeds.md#a-720p-address) costs that stream's own
+rate instead, usually 2 to 3 Mbit/s.
 
 - **A pull feed's source is fetched only while something is watching it** — a
   Video widget on screen, or the editor's own preview. With nobody watching,
-  there is no connection to the source at all, whatever the switch says.
+  there is no connection to the source at all, whatever the switch says. Its 720p
+  address is a second source, fetched only while a tile plays it.
 - **The relay's own status poll runs only while something watches**
   `video:state` — the Video feeds page open, or a Video widget on screen
   anywhere. With nobody watching, the server asks the relay nothing.
 - **Pulled cameras are checked only while the Video feeds page is open** — one
-  RTSP `DESCRIBE` or HLS playlist GET per pulled camera every 15 seconds, never
+  RTSP `DESCRIBE` or HLS playlist GET per pulled address every 15 seconds, never
   a stream. A client that names `video:probe` in its channel filter is what
   starts it; a display connecting, another page, or a client with no filter
   (curl, Home Assistant) does not. With the page closed the server sends the

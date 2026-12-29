@@ -1,7 +1,8 @@
-// PATCH /api/outputs/:id's `rotation` and `videoMode`, driven through the real
+// PATCH /api/outputs/:id's `rotation`, `videoMode` and `videoQuality`, driven through the real
 // handler and the real controller, and read back from the file on disk.
 //
-// Both are for the Mac output helper, which reads them from `GET /api/outputs`.
+// The first two are for the Mac output helper, which reads them from
+// `GET /api/outputs`; the screen's own page reads the third.
 // What matters is that a value the route accepts is the value that
 // is stored and survives a restart, and that a value it refuses leaves the
 // screen exactly as it was: a 400 that had already half-applied would send a
@@ -109,4 +110,35 @@ describe("PATCH /api/outputs/:id — videoMode", () => {
       { videoMode: "1080p50", rotation: 270 },
     );
   });
+});
+
+describe("PATCH /api/outputs/:id — videoQuality", () => {
+  const resolved = () => stageController.getState().resolvedByOutput.wall?.videoQuality;
+
+  it("is Auto until one is set, and setting Auto then stores nothing", async () => {
+    assert.equal(resolved(), "auto");
+    assert.equal((await patch({ videoQuality: "auto" })).status, 200);
+    assert.equal(wall()?.videoQuality, undefined);
+  });
+
+  for (const videoQuality of ["720p", "full", "auto"]) {
+    it(`accepts ${videoQuality}, hands it to the screen's page and writes it to disk`, async () => {
+      // Start from somewhere else, so Auto is a change and not a no-op.
+      await patch({ videoQuality: videoQuality === "full" ? "720p" : "full" });
+      const r = await patch({ videoQuality });
+      assert.equal(r.status, 200);
+      assert.equal(resolved(), videoQuality);
+      assert.equal((await storedWall())?.videoQuality, videoQuality, "the quality was not persisted");
+    });
+  }
+
+  for (const bad of ["1080p", "AUTO", "", 720, null]) {
+    it(`refuses ${JSON.stringify(bad)} with a 400 and changes nothing`, async () => {
+      await patch({ videoQuality: "720p" });
+      const r = await patch({ videoQuality: bad });
+      assert.equal(r.status, 400);
+      assert.match((r.json as { error: string }).error, /videoQuality must be one of auto, full, 720p/);
+      assert.equal((await storedWall())?.videoQuality, "720p");
+    });
+  }
 });

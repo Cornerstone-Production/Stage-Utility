@@ -24,8 +24,10 @@ export type EmbedPlayer = (typeof EMBED_PLAYERS)[number];
 /** Where a feed's picture comes from. Passwords are never here: they live in
  *  secretsStore under `video:<feedId>`, so a config snapshot never carries one. */
 export type VideoSource =
-  /** The relay fetches it, only while something watches. `url` has no userinfo. */
-  | { kind: "pull"; url: string; username: string }
+  /** The relay fetches it, only while something watches. `url` has no userinfo.
+   *  `substreamUrl` is the device's smaller second stream, on the same scheme and
+   *  host, so the one login is only ever sent to the device it was entered for. */
+  | { kind: "pull"; url: string; username: string; substreamUrl?: string }
   /** The device connects to the relay with the feed's password. */
   | { kind: "push"; protocol: PushProtocol }
   /** The platform's own iframe player. `ref` is a channel id, video id or Resi URL. */
@@ -105,6 +107,9 @@ export interface FeedStatus {
   lastSeenAt?: number | null;
 }
 
+/** Whether the relay is carrying this stream now. */
+export const isStreaming = (s: FeedStatus): boolean => s.state === "live" || s.state === "delayed";
+
 /** How long the relay holds a reader of a `-listen` path while its ffmpeg starts
  *  publishing (runOnDemandStartTimeout). Shared because the browser's handshake
  *  timeout for a listening session (use-video-session.ts) must outlast it: the
@@ -161,6 +166,35 @@ export interface VideoFeedView {
   audioConversion?: AudioConversion;
   audioSourceUrl?: string;
   audio?: FeedAudioStatus;
+  /** Only for a pull feed with a 720p address: where a screen plays it, and that
+   *  stream's own state. `status` above is the main stream's alone. */
+  substream?: { play: Extract<FeedPlay, { via: "relay" }>; status: FeedStatus };
+}
+
+/** What the relay says about a feed as a whole. One shown only at 720p has its own
+ *  stream standing by, and is live all the same. */
+export function feedStatus(feed: Pick<VideoFeedView, "status" | "substream">): FeedStatus {
+  return feed.substream && !isStreaming(feed.status) && isStreaming(feed.substream.status) ? feed.substream.status : feed.status;
+}
+
+/** Which of a feed's streams a screen plays: its own, or its 720p address's. */
+export type FeedStream = "full" | "720p";
+
+/** A screen's Video quality. "auto" plays 720p on small tiles and where the screen dropped too many frames. */
+export const VIDEO_QUALITIES = ["auto", "full", "720p"] as const;
+export type VideoQuality = (typeof VIDEO_QUALITIES)[number];
+export function isVideoQuality(v: unknown): v is VideoQuality {
+  return (VIDEO_QUALITIES as readonly unknown[]).includes(v);
+}
+
+/** Which stream a screen is on and why, for a feed with a 720p address. All
+ *  absent for any other feed, and from a page older than the fields. */
+export interface StreamInUse {
+  stream?: FeedStream;
+  /** It plays 720p because it dropped too many frames of the full stream. */
+  moved?: boolean;
+  /** It would play 720p, but that stream does not play here, so it plays the full one. */
+  substreamDown?: boolean;
 }
 
 /**
@@ -173,7 +207,7 @@ export interface VideoFeedView {
  * interval: null when the browser could not measure it, absent on HLS or an
  * older page (the server reads absent as null).
  */
-export interface VideoPlaybackReport {
+export interface VideoPlaybackReport extends StreamInUse {
   feedId: string;
   via: "webrtc" | "hls";
   decoded: number;
@@ -185,7 +219,7 @@ export interface VideoPlaybackReport {
 }
 
 /** One (output, feed) pair's playback health over the last rolling minute, computed server-side (playback-health.ts) and carried in VideoState.screens. One entry per pair, never per widget instance. */
-export interface ScreenVideoHealth {
+export interface ScreenVideoHealth extends StreamInUse {
   outputId: string;
   feedId: string;
   via: "webrtc" | "hls";
@@ -291,7 +325,8 @@ export interface VideoProbeEntry {
   busy?: true;
 }
 
-/** The `video:probe` channel: results by feed id. Only pulled feeds appear. */
+/** The `video:probe` channel: results by feed id, and a 720p address's by its
+ *  relay path (substreamPathName). Only pulled feeds appear. */
 export interface VideoProbeState {
   feeds: Record<string, VideoProbeEntry>;
   /** The server's clock when this snapshot was made, ms since epoch. With each
@@ -322,7 +357,7 @@ export type ImportFeedStatus = "new" | "same" | "differs" | "invalid";
  *  means the file sets one, which replaces this server's: it carries no values
  *  and is never compared with the stored one. */
 export interface FeedDifference {
-  field: "name" | "kind" | "url" | "username" | "protocol" | "player" | "ref" | "password" | "audioConversion" | "audioSourceUrl";
+  field: "name" | "kind" | "url" | "substreamUrl" | "username" | "protocol" | "player" | "ref" | "password" | "audioConversion" | "audioSourceUrl";
   here?: string;
   file?: string;
 }

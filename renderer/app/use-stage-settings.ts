@@ -18,6 +18,7 @@
 import { useState } from "react";
 import { screenName, type CreateScreenInput, type ViewSurface } from "@main/types/views";
 import type { Rotation, VideoMode } from "@main/types/output-format";
+import type { VideoQuality } from "@main/types/video";
 import type { UnreadBoard } from "@main/types/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { invoke as ipc, lockedReasons, type ApiError, type IpcChannel } from "../lib/api";
@@ -586,6 +587,11 @@ export function useStageSettings(pinnedViewId?: string) {
     await setOutputField("outputs:setAllowHls", id, { allowHls }, "Failed to update the display's HLS setting");
   }
 
+  /** Which stream one display's Video widgets play, for feeds with a 720p address. */
+  async function handleSetOutputVideoQuality(id: string, videoQuality: VideoQuality) {
+    await setOutputField("outputs:setVideoQuality", id, { videoQuality }, "Failed to change the screen's video quality");
+  }
+
   /** Put one screen in message groups. The chips under the card's name follow. */
   async function handleSetOutputGroups(id: string, groups: string[]) {
     await setOutputField("outputs:setGroups", id, { groups }, "Failed to update the screen's groups");
@@ -706,6 +712,7 @@ export function useStageSettings(pinnedViewId?: string) {
     handleSetOutputLocked,
     handleSetOutputHideTopBar,
     handleSetOutputAllowHls,
+    handleSetOutputVideoQuality,
     handleSetOutputGroups,
     handleSetOutputTextSize,
     handleSetOutputRotation,
