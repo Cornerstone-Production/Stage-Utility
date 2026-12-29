@@ -302,13 +302,12 @@ const BASES: Base[] = [
     use: "t.mock.timers.enable({ apis: [\"Date\"], now }), which moves `new Date()` too and is put back when the test ends",
     word: "Date",
     byHandIn: replacesClock,
-    byHand: [
-      "main/services/archive/rebuild-baptism-roundtrip.test.ts",
-      "main/services/calendar-broadcaster.test.ts",
-      "main/services/messages-service.test.ts",
-      "renderer/main/stage-view-presence.test.tsx",
-    ],
-    exceptions: {},
+    byHand: [],
+    exceptions: {
+      "main/services/archive/rebuild-baptism-roundtrip.test.ts": "its clock is later on every reading, and the mocked one stands still between ticks",
+      "main/services/messages-service.test.ts": "it sets the wall clock back while the timers run on, and the mocked timers run on the mocked clock",
+      "renderer/main/stage-view-presence.test.tsx": "it moves the wall clock without the timers, and the mocked timers run on the mocked clock",
+    },
   },
   {
     name: "a program a script runs",
