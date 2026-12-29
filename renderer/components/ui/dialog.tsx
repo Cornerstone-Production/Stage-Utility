@@ -41,43 +41,76 @@ export const DialogOverlay = React.forwardRef<
 ));
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
+/**
+ * Closing a dialog gives keyboard focus back to what had it when the dialog opened.
+ *
+ * Radix gives it to the dialog's own Trigger only, so one opened by plain state left
+ * focus on the page body. Nothing to do when the opener has gone (a menu's item):
+ * Radix's own answer stands. A caller that prevents the default keeps focus as it left it.
+ */
+function useReturnFocus(callers?: (e: Event) => void) {
+  const opener = React.useRef<Element | null>(null);
+  return {
+    marker: <Opener openerRef={opener} />,
+    onCloseAutoFocus: (e: Event) => {
+      callers?.(e);
+      if (e.defaultPrevented || !(opener.current instanceof HTMLElement) || !opener.current.isConnected || opener.current === document.body) return;
+      e.preventDefault();
+      opener.current.focus();
+    },
+  };
+}
+
+/** Drawn inside the dialog, so it first renders as the dialog opens: before a field's
+ *  `autoFocus` takes focus, which Radix's onOpenAutoFocus is too late for. */
+function Opener({ openerRef }: { openerRef: React.RefObject<Element | null> }) {
+  const [opener] = React.useState(() => document.activeElement);
+  React.useLayoutEffect(() => { openerRef.current = opener; }, [openerRef, opener]);
+  return null;
+}
+
 export const DialogContent = React.forwardRef<
   React.ComponentRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
->(({ className, children, ...props }, ref) => (
-  <DialogPortal>
-    <DialogOverlay />
-    <DialogPrimitive.Content
-      ref={ref}
-      className={cn(
-        "fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2",
-        "w-full max-w-lg rounded-xl border border-line-strong bg-bg p-6 shadow-xl",
-        "data-[state=open]:animate-in data-[state=closed]:animate-out",
-        "data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
-        "data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
-        className,
-      )}
-      {...props}
-    >
-      {children}
-      {/* The drawn X is 16px and stays so. Its hit area is a ::before, so neither the focus ring nor the layout moves: the
-          button's own box plus 12px up and 12px right, a 28px square that reaches into the dialog's padding and never
-          toward the content. Not `touch-target`: that area is centred and 44px, so it would also reach 14-22px left and
-          down of the X, over whatever sits under it (the Companion button picker's Refresh, the Enable switch in an
-          integration's header), and a tap on the corner of those would close the dialog instead. */}
-      <DialogPrimitive.Close
-        aria-label="Close"
+>(({ className, children, onCloseAutoFocus, ...props }, ref) => {
+  const focus = useReturnFocus(onCloseAutoFocus);
+  return (
+    <DialogPortal>
+      <DialogOverlay />
+      <DialogPrimitive.Content
+        ref={ref}
         className={cn(
-          "absolute right-4 top-4 rounded-sm opacity-70 hover:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
-          "before:absolute before:bottom-0 before:left-0 before:-right-3 before:-top-3",
+          "fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2",
+          "w-full max-w-lg rounded-xl border border-line-strong bg-bg p-6 shadow-xl",
+          "data-[state=open]:animate-in data-[state=closed]:animate-out",
+          "data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
+          "data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
+          className,
         )}
+        {...props}
+        onCloseAutoFocus={focus.onCloseAutoFocus}
       >
-        <XIcon className="size-4" />
-        <span className="sr-only">Close</span>
-      </DialogPrimitive.Close>
-    </DialogPrimitive.Content>
-  </DialogPortal>
-));
+        {focus.marker}
+        {children}
+        {/* The drawn X is 16px and stays so. Its hit area is a ::before, so neither the focus ring nor the layout moves: the
+            button's own box plus 12px up and 12px right, a 28px square that reaches into the dialog's padding and never
+            toward the content. Not `touch-target`: that area is centred and 44px, so it would also reach 14-22px left and
+            down of the X, over whatever sits under it (the Companion button picker's Refresh, the Enable switch in an
+            integration's header), and a tap on the corner of those would close the dialog instead. */}
+        <DialogPrimitive.Close
+          aria-label="Close"
+          className={cn(
+            "absolute right-4 top-4 rounded-sm opacity-70 hover:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
+            "before:absolute before:bottom-0 before:left-0 before:-right-3 before:-top-3",
+          )}
+        >
+          <XIcon className="size-4" />
+          <span className="sr-only">Close</span>
+        </DialogPrimitive.Close>
+      </DialogPrimitive.Content>
+    </DialogPortal>
+  );
+});
 DialogContent.displayName = DialogPrimitive.Content.displayName;
 
 export function DialogHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
@@ -169,6 +202,7 @@ export function Dialog({
   const isOpen = isControlled ? open : internalOpen;
   const setOpen = isControlled ? (onOpenChange ?? (() => {})) : setInternalOpen;
 
+  const focus = useReturnFocus();
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<string | null>(null);
   // A message about one attempt does not outlive the dialog it was shown in.
@@ -216,6 +250,7 @@ export function Dialog({
         <DialogOverlay />
         <DialogPrimitive.Content
           onKeyDown={confirmOnEnter}
+          onCloseAutoFocus={focus.onCloseAutoFocus}
           className={cn(
             "fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2",
             "w-full max-w-sm rounded-xl border border-line-strong bg-bg p-6 shadow-xl",
@@ -224,6 +259,7 @@ export function Dialog({
             "data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
           )}
         >
+          {focus.marker}
           <DialogPrimitive.Title className="text-subheadline font-semibold text-fg mb-1">
             {title}
           </DialogPrimitive.Title>

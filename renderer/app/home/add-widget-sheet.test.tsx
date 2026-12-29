@@ -4,8 +4,8 @@
 // and calls onClose, as does Escape; a size button calls onAdd with that widget and size; the
 // search box narrows the list. These hold across moving the sheet onto the shared dialog kit.
 //
-// Focus goes back to the opener on close, by the X, Escape or a widget added. The sheet is opened by
-// plain state, so Radix has no Trigger to return it to and `opener` names the button instead.
+// Focus going back to the Add widget button on close is the shared dialog's (dialog-focus.test.tsx),
+// and is driven through Home itself in home-route-saves.test.tsx.
 //
 // NOT unit-tested here, because jsdom loads no stylesheet and measures nothing: where the X sits,
 // its hover tile and its size. Driven in a browser.
@@ -94,44 +94,5 @@ describe("AddWidgetSheet", () => {
     await act(async () => fireEvent.click(opener));
     const search = await eventually(() => screen.getByPlaceholderText("Search widgets…"));
     await eventually(() => assert.ok(document.activeElement === search, "focus is on the search box"));
-  });
-
-  describe("focus on close", () => {
-    function Harness() {
-      const [open, setOpen] = React.useState(false);
-      const opener = React.useRef<HTMLButtonElement | null>(null);
-      return React.createElement(
-        React.Fragment,
-        null,
-        React.createElement("button", { ref: opener, onClick: () => setOpen(true) }, "Open"),
-        React.createElement(AddWidgetSheet, { open, opener, onClose: () => setOpen(false), onAdd: () => setOpen(false) }),
-      );
-    }
-    async function opened() {
-      render(React.createElement(Harness));
-      const opener = screen.getByRole("button", { name: "Open" });
-      opener.focus();
-      await act(async () => fireEvent.click(opener));
-      await eventually(() => assert.ok(screen.getByPlaceholderText("Search widgets…")));
-    }
-    const onOpener = () => document.activeElement === screen.getByRole("button", { name: "Open" });
-
-    test("the X returns focus to the button that opened it", async () => {
-      await opened();
-      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close" })));
-      await eventually(() => assert.equal(onOpener(), true, "focus is on the opener, not the page"));
-    });
-
-    test("Escape returns focus to the button that opened it", async () => {
-      await opened();
-      await act(async () => fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" }));
-      await eventually(() => assert.equal(onOpener(), true, "focus is on the opener, not the page"));
-    });
-
-    test("adding a widget returns focus to the button that opened it", async () => {
-      await opened();
-      await act(async () => fireEvent.click(screen.getAllByRole("button", { name: /^Add .* as /i })[0]!));
-      await eventually(() => assert.equal(onOpener(), true, "focus is on the opener, not the page"));
-    });
   });
 });
