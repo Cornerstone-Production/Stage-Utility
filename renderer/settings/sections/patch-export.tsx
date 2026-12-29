@@ -2,6 +2,9 @@ import { DropdownMenu } from "radix-ui";
 import { DownloadIcon } from "lucide-react";
 
 import { Button, MENU_ITEM, menuContent } from "../../components/ui";
+import { fetchDownload } from "../../lib/api";
+import { downloadBlob } from "../../lib/download";
+import { reportFailure } from "../../lib/report-failure";
 
 /** Why the export is unavailable while there are unsaved edits. */
 export const EXPORT_BLOCKED = "Save your changes first — the export comes from the saved sheet";
@@ -35,9 +38,10 @@ export function exportUrl(
  * while there are unsaved edits: handing back a document that differs from the
  * screen is the one failure a patch sheet cannot afford, and it would be silent.
  *
- * Each format is a plain link rather than a fetch — the browser then handles the
- * file and honours the Content-Disposition filename, which a blob round-trip
- * would discard.
+ * Each format is fetched, not navigated to, and saved under the filename the
+ * server's Content-Disposition gives: a refusal (patch.json cannot be read, a sheet
+ * that is gone) is a toast with the server's reason, where a link would replace
+ * the page with the route's JSON.
  */
 export function ExportMenu({
   sheetId,
@@ -51,6 +55,14 @@ export function ExportMenu({
   dirty: boolean;
 }) {
   const blocked = dirty ? EXPORT_BLOCKED : undefined;
+  const download = async (format: "csv" | "xlsx") => {
+    try {
+      const { filename, blob } = await fetchDownload(exportUrl(format, sheetId, variantId, plan), `patch.${format}`);
+      downloadBlob(filename, blob);
+    } catch (e) {
+      reportFailure("patch", "export the patch", e);
+    }
+  };
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
@@ -62,12 +74,8 @@ export function ExportMenu({
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content align="end" sideOffset={4} className={menuContent()}>
-          <DropdownMenu.Item asChild>
-            <a href={exportUrl("csv", sheetId, variantId, plan)} className={MENU_ITEM}>Export CSV</a>
-          </DropdownMenu.Item>
-          <DropdownMenu.Item asChild>
-            <a href={exportUrl("xlsx", sheetId, variantId, plan)} className={MENU_ITEM}>Export Excel</a>
-          </DropdownMenu.Item>
+          <DropdownMenu.Item className={MENU_ITEM} onSelect={() => void download("csv")}>Export CSV</DropdownMenu.Item>
+          <DropdownMenu.Item className={MENU_ITEM} onSelect={() => void download("xlsx")}>Export Excel</DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
