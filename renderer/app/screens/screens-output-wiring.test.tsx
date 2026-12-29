@@ -151,6 +151,7 @@ async function openSettings(screenName: string): Promise<void> {
 }
 
 const panel = () => within(screen.getByRole("complementary", { name: "Settings" }));
+const qualityButton = (name: string) => within(panel().getByRole("group", { name: "Video quality" })).getByRole("button", { name });
 const rotation = () => within(panel().getByRole("group", { name: "Rotation" }));
 
 describe("Rotation and Format, from the panel to the card", () => {
@@ -167,6 +168,14 @@ describe("Rotation and Format, from the panel to the card", () => {
     assert.equal(panel().queryByRole("combobox", { name: "Format" }) !== null, false, "a display offers a video mode");
     await click(rotation().getByRole("button", { name: "180°" }));
     assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-2", body: { rotation: 180 } }]);
+  });
+
+  test("a Video quality PATCHes videoQuality, and the panel then reads it", async () => {
+    await mountScreens();
+    await openSettings("Main stage left");
+    await click(qualityButton("720p"));
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-1", body: { videoQuality: "720p" } }]);
+    assert.equal(qualityButton("720p").getAttribute("aria-pressed"), "true");
   });
 
   test("a Format PATCHes videoMode, and the card's strip then reads that mode", async () => {

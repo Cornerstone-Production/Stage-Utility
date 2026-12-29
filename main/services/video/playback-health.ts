@@ -3,7 +3,7 @@
 // browser): independent flags. video-service.ts is the one caller; it reads snapshot() into a cached
 // VideoState.screens only when record() or the expiry timer says something changed.
 
-import type { ScreenVideoHealth, VideoPlaybackReport } from "../../types/video.js";
+import type { ScreenVideoHealth, StreamInUse, VideoPlaybackReport } from "../../types/video.js";
 
 /** How far back samples are summed, and how long a stale pair stays in snapshot() before it reads as gone. */
 export const WINDOW_MS = 60_000;
@@ -137,6 +137,8 @@ interface StruggleEpisode {
 
 interface Pair {
   via: "webrtc" | "hls";
+  /** Which stream the last report was playing, and why — see StreamInUse. */
+  inUse: StreamInUse;
   width: number;
   height: number;
   /** This pair's last report — see ScreenVideoHealth's own comment. */
@@ -197,6 +199,20 @@ export function pairKey(outputId: string, feedId: string): string {
   return `${outputId}\u0000${feedId}`;
 }
 
+/** The StreamInUse of a report, with nothing else and no key it did not carry. */
+function streamInUseOf(r: StreamInUse): StreamInUse {
+  return { ...(r.stream && { stream: r.stream }), ...(r.moved && { moved: true }), ...(r.substreamDown && { substreamDown: true }) };
+}
+
+function sameInUse(a: StreamInUse, b: StreamInUse): boolean {
+  return a.stream === b.stream && a.moved === b.moved && a.substreamDown === b.substreamDown;
+}
+
+/** Two widgets of one feed on one screen: at full size if either is, and a move or a failure on either is said. */
+function foldInUse(a: StreamInUse, b: StreamInUse): StreamInUse {
+  return streamInUseOf({ stream: a.stream === "full" || b.stream === "full" ? "full" : (a.stream ?? b.stream), moved: a.moved || b.moved, substreamDown: a.substreamDown || b.substreamDown });
+}
+
 export class PlaybackHealth {
   /** outputId -> feedId -> pair state. Maps, never plain objects: both ids arrive on an unauthenticated LAN POST
    *  (property injection). Nested so one screen's pairs prune without scanning the rest. */
@@ -241,7 +257,7 @@ export class PlaybackHealth {
 
     // Two widgets on one screen can report the same feed: folded into one pair (the last report's via/width/height wins).
     // The receive-delay figure folds as a MAX: the worse view is the one to act on.
-    const merged = new Map<string, { via: "webrtc" | "hls"; width: number; height: number; decoded: number; dropped: number; stalls: number; jitterBufferMs: number | null }>();
+    const merged = new Map<string, { via: "webrtc" | "hls"; width: number; height: number; decoded: number; dropped: number; stalls: number; jitterBufferMs: number | null; inUse: StreamInUse }>();
     for (const r of reports) {
       const acc = merged.get(r.feedId);
       if (acc) {
@@ -252,6 +268,7 @@ export class PlaybackHealth {
         acc.width = r.width;
         acc.height = r.height;
         acc.jitterBufferMs = maxOrNull(acc.jitterBufferMs, r.jitterBufferMs ?? null);
+        acc.inUse = foldInUse(acc.inUse, r);
       } else {
         merged.set(r.feedId, {
           via: r.via,
@@ -261,6 +278,7 @@ export class PlaybackHealth {
           dropped: r.dropped,
           stalls: r.stalls,
           jitterBufferMs: r.jitterBufferMs ?? null,
+          inUse: streamInUseOf(r),
         });
       }
     }
@@ -305,10 +323,10 @@ export class PlaybackHealth {
         () => this.nextEpisodeId++,
       );
 
-      byFeed.set(feedId, { via: r.via, width: r.width, height: r.height, reportedAt: now, samples, struggle: struggle.next, lag: lag.next });
+      byFeed.set(feedId, { via: r.via, inUse: r.inUse, width: r.width, height: r.height, reportedAt: now, samples, struggle: struggle.next, lag: lag.next });
 
-      // A pair appearing, a flag flipping or a held peak moving is a change; the live window moving alone is not.
-      if (!existing || struggle.changed || lag.changed) changed = true;
+      // A pair appearing, a flag flipping, a held peak moving or a change of stream is a change; the live window moving alone is not.
+      if (!existing || struggle.changed || lag.changed || !sameInUse(existing.inUse, r.inUse)) changed = true;
     }
     return changed;
   }
@@ -355,6 +373,7 @@ export class PlaybackHealth {
           outputId,
           feedId,
           via: pair.via,
+          ...pair.inUse,
           struggling,
           droppedInWindow: totals.dropped,
           decodedInWindow: totals.decoded,
@@ -434,6 +453,8 @@ export function parseVideoReports(body: unknown): VideoPlaybackReport[] | null {
     if (![r.width, r.height].every(isDimension)) return null;
     const jitterBufferMs = lagFigure(r.jitterBufferMs);
     if (jitterBufferMs === undefined) return null;
+    if (r.stream !== undefined && r.stream !== "full" && r.stream !== "720p") return null;
+    if (![r.moved, r.substreamDown].every((f) => f === undefined || typeof f === "boolean")) return null;
     out.push({
       feedId: r.feedId,
       via: r.via,
@@ -443,6 +464,7 @@ export function parseVideoReports(body: unknown): VideoPlaybackReport[] | null {
       width: r.width as number,
       height: r.height as number,
       jitterBufferMs,
+      ...streamInUseOf(r as StreamInUse),
     });
   }
   return out;

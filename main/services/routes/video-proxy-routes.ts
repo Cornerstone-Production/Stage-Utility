@@ -115,7 +115,7 @@ function forwardToUpstream(
   feedId: string,
   kind: "whep" | "whip" | "hls",
 ): Promise<void> {
-  // A `-listen` path's failures fold into its feed's own log run, which removeFeed() drops.
+  // A `-listen` path's failures fold into its feed's own log run; removeFeed() drops every run of a feed.
   const outageId = target.owner;
   return new Promise((resolve) => {
     const { req, res, method } = c;

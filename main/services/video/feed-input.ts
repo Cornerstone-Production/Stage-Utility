@@ -63,6 +63,30 @@ export function passphraseProblem(passphrase: string): string | null {
   return null;
 }
 
+/** A pull feed's 720p address, held to the main one's rules. Same scheme and host
+ *  as `main`, so the feed's one login never goes to another device or in the clear. */
+function parseSubstreamUrl(raw: unknown, main: URL): { ok: true; url?: string } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true };
+  if (typeof raw !== "string") return { ok: false, error: "The 720p address must be text." };
+  const address = raw.trim();
+  if (address === "") return { ok: true };
+  if (address.length > MAX_URL_LENGTH) return { ok: false, error: `The 720p address must be at most ${MAX_URL_LENGTH} characters.` };
+  if (!URL.canParse(address)) return { ok: false, error: "The 720p address is invalid." };
+  const url = new URL(address);
+  if (hasUserinfo(url)) return { ok: false, error: "Put the username and password in their own fields, not the 720p address." };
+  if (carriesPassphrase(url)) return { ok: false, error: "Put the SRT passphrase in the Password field, not the 720p address." };
+  if (url.protocol !== main.protocol || url.hostname.toLowerCase() !== main.hostname.toLowerCase()) {
+    return { ok: false, error: `The 720p address must be on the same device as the main one, so it starts with ${main.protocol}//${main.hostname}.` };
+  }
+  if (url.href === main.href) return { ok: false, error: "The 720p address is the same as the main one." };
+  return { ok: true, url: address };
+}
+
+/** The address is stored and broadcast; the Password field never is. Key match is case-insensitive. */
+function carriesPassphrase(url: URL): boolean {
+  return url.protocol === "srt:" && [...url.searchParams.keys()].some((key) => key.toLowerCase() === "passphrase");
+}
+
 /**
  * `keptPassword` is the password already stored for the feed being edited,
  * which an input that carries none leaves in place. An SRT address takes the
@@ -172,10 +196,12 @@ export function parseFeedInput(
       return { ok: false, error: "Put the username and password in their own fields, not the address." };
     }
 
-    // The address is stored and broadcast; the Password field never is. Key match is case-insensitive.
-    if (url.protocol === "srt:" && [...url.searchParams.keys()].some((key) => key.toLowerCase() === "passphrase")) {
+    if (carriesPassphrase(url)) {
       return { ok: false, error: "Put the SRT passphrase in the Password field, not the address." };
     }
+
+    const substream = parseSubstreamUrl(source.substreamUrl, url);
+    if (!substream.ok) return substream;
 
     const username = typeof source.username === "string" ? source.username.trim() : "";
     if (username.length > 100) {
@@ -207,6 +233,7 @@ export function parseFeedInput(
         kind: "pull",
         url: address,
         username,
+        ...(substream.url === undefined ? {} : { substreamUrl: substream.url }),
       },
       ...audioFields,
     };

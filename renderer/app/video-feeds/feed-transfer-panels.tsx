@@ -244,6 +244,7 @@ const FIELD_LABEL: Record<FeedDifference["field"], string> = {
   name: "name",
   kind: "source",
   url: "address",
+  substreamUrl: "720p address",
   username: "username",
   protocol: "protocol",
   player: "player",

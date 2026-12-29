@@ -814,6 +814,10 @@ feed name** draws the feed's name over the picture. **When the feed is
 offline** picks what shows in its place: a message, your Branding logo, or
 nothing at all.
 
+A feed with a [720p address](../integrations/video-feeds.md#a-720p-address) plays
+that smaller stream on a tile drawn 720 pixels tall or less, and on a screen that
+drops too many frames, unless the screen's **Video quality** says otherwise.
+
 A YouTube or Resi feed plays in the platform's own player. A feed pointed at
 another WebRTC or HLS address plays over HLS when the address ends in `.m3u8`,
 or over WebRTC otherwise. Stage Utility cannot see whether either kind's

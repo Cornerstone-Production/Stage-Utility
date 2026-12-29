@@ -68,3 +68,10 @@ test("an export from before the RTSP port existed keeps this server's RTSP port 
   // Taken from the file's own port when it has one.
   assert.equal(assertVideoBundle({ kind: "stage-utility-video-feeds", version: 1, feeds: [], ports: { ...six, rtsp: 9554 } }, here).ports?.rtsp, 9554);
 });
+
+test("a 720p address comes with an imported feed and is named when it differs", async () => {
+  const source = { kind: "pull" as const, url: "rtsp://192.0.2.10/s", username: "", substreamUrl: "rtsp://192.0.2.10/s2" };
+  const [plan] = await planImport(bundleOf([{ id: "cam", name: "Cam", source }]), [HERE_RTSP], async () => undefined, KINDS);
+  assert.deepEqual(plan.preview.differences, [{ field: "substreamUrl", here: "", file: "rtsp://192.0.2.10/s2" }]);
+  assert.deepEqual(plan.parsed?.source, source);
+});

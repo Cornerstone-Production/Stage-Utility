@@ -696,6 +696,7 @@ export type IpcChannel =
   | "outputs:setSlug"
   | "outputs:setTextSize"
   | "outputs:setVideoMode"
+  | "outputs:setVideoQuality"
   | "outputs:setView"
   | "patch:get"
   | "patch:parseXlsx"
@@ -1695,6 +1696,9 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
 
     case "outputs:setVideoMode":
       return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { videoMode: p.videoMode });
+
+    case "outputs:setVideoQuality":
+      return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { videoQuality: p.videoQuality });
 
     case "outputs:setAllowHls":
       return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { allowHls: p.allowHls });

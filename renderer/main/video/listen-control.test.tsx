@@ -202,7 +202,7 @@ async function renderFeeds(
       "div",
       null,
       ...feeds.map((f, i) =>
-        React.createElement(VideoObject, { key: f.id, ...makeObject(f.id, `obj-${i}`), appLogo: null, appLogoMonochrome: false, allowHls: true, listen: opts.listen ?? true }),
+        React.createElement(VideoObject, { key: f.id, ...makeObject(f.id, `obj-${i}`), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto", listen: opts.listen ?? true }),
       ),
     ),
   );
