@@ -108,7 +108,7 @@ The two-tier structure:
 | `--su-focus` | focus ring (= brand accent) |
 | `--su-field` | input / control fill |
 | `--su-fill` / `-hover` / `-active` | interaction fill (ghost / filled) |
-| `--su-live-9` / `-11` | **live / on-pace** (green) |
+| `--su-live-9` / `-11` | **live / on-pace** (green); the text step is `--green-11` in light, `--live-11` in dark and on a kiosk surface |
 | `--su-danger-9` / `-11` | **over / error** (red) |
 | `--su-warn-9` / `-11` | **caution** (amber) — over-time, warnings. NOT unsaved: see below |
 | `--su-ok-*`, `--su-info-*` | success / informational |

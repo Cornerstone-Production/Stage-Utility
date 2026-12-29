@@ -24,7 +24,7 @@ import { QUIET_LINK } from "../../lib/link-classes";
 function relayPill(relay: RelayStatus): { label: string; tint: string; dot: string } {
   switch (relay.state) {
     case "running":
-      return { label: "Relay running", tint: "bg-live-9/12 text-green-11 [.dark_&]:text-live-11", dot: "bg-live-9" };
+      return { label: "Relay running", tint: "bg-live-9/12 text-live-11", dot: "bg-live-9" };
     case "starting":
       return { label: "Relay starting", tint: "bg-accent/12 text-accent", dot: "bg-current" };
     case "downloading":
