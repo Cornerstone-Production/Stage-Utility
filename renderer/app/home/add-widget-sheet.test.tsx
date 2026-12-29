@@ -4,8 +4,8 @@
 // and calls onClose, as does Escape; a size button calls onAdd with that widget and size; the
 // search box narrows the list. These hold across moving the sheet onto the shared dialog kit.
 //
-// Focus does NOT return to the opener on close: driven in a browser, it lands on the body, before
-// and after the sheet moved onto the shared dialog. That is not pinned here.
+// Focus going back to the Add widget button on close is the shared dialog's (dialog-focus.test.tsx),
+// and is driven through Home itself in home-route-saves.test.tsx.
 //
 // NOT unit-tested here, because jsdom loads no stylesheet and measures nothing: where the X sits,
 // its hover tile and its size. Driven in a browser.
