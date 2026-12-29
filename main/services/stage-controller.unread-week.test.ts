@@ -465,13 +465,13 @@ describe("plans that read again, hours later, with a new service live", () => {
     await assertRecorded();
   });
 
-  it("does when it has run past its planned end, and the next refresh leaves it", async (t) => {
+  // Left on in Planning Center Live, a morning plan would otherwise be taken over the
+  // service running now, and kept.
+  it("passes over a plan past its planned end, live or not", async (t) => {
     await outage(t, "2026-11-15T21:30:00Z");
     listsDown = second!.down = false;
     await seconds(t, 65);
-    await assertRecorded();
-    await stageController.refresh(false);
-    assert.equal(planId(), id);
+    assert.equal(planId(), NEXT.id);
   });
 
   it("with only another type readable follows that one's, and moves to it at the next refresh after its own reads", async (t) => {

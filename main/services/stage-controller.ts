@@ -2932,10 +2932,7 @@ export class StageController {
           if ((await this.planEnd(type.id, p.id, acct))?.over) {
             // Never the followed plan while Planning Center reports it live: a
             // service running long is not finished, whatever its planned end.
-            // Nor, with none followed, one running long: the service begun while the plans
-            // could not be read.
-            const followed = p.id === this.state.planId && type.id === this.state.serviceTypeId;
-            const liveNow = followed ? this.followedPlanLive() : !this.state.planId && (await this.runsNow(type.id, p.id, acct));
+            const liveNow = p.id === this.state.planId && type.id === this.state.serviceTypeId && this.followedPlanLive();
             if (!liveNow) continue; // finished plan still lingering in filter=future — skip it
           }
           nearest = p; // service still upcoming / within grace, or end unknown
@@ -3033,7 +3030,10 @@ export class StageController {
     const bySoonest = [...answered].sort((a, b) => (a.plan.sortDate ?? "\uffff").localeCompare(b.plan.sortDate ?? "\uffff"));
     for (const c of bySoonest) {
       try {
-        if (await this.runsNow(c.type.id, c.plan.id, acct)) return { candidate: c, why: "" };
+        const live = await pcoLive.getLive(c.type.id, c.plan.id, acct);
+        // What a recorder would start on: in an item, and near now. Stepping
+        // through next week's plan in Planning Center Live is not a service.
+        if (serviceRunning(live) && shouldRecordLive(live, false)) return { candidate: c, why: "" };
       } catch (err) {
         // No reading is no positive information: the plan holds, and the line
         // that says so names what could not be read.
@@ -3042,13 +3042,6 @@ export class StageController {
     }
     const tail = unread.length > 0 ? `; live state unread for ${unread.join("; ")}` : "";
     return { candidate: null, why: `auto mode moves only to a plan another type reports live${tail}` };
-  }
-
-  /** Whether Planning Center reports a plan live as a recorder would start on it: in an
-   *  item, and near now. Stepping through next week's plan is not a service. */
-  private async runsNow(serviceTypeId: string, planId: string, acct: PcoAccount): Promise<boolean> {
-    const live = await pcoLive.getLive(serviceTypeId, planId, acct);
-    return serviceRunning(live) && shouldRecordLive(live, false);
   }
 
   /** followedPlanOver, said when it decides not to keep the plan. */
