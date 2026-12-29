@@ -138,6 +138,8 @@ export interface FixtureSource extends PublishSource {
   data: {
     landing: string[];
     layouts: ServiceCueLayout[];
+    /** Every service type Planning Center lists. */
+    types: ServiceTypeDTO[];
     state: StageState;
     /** The zone the app's clocks run in, which is not the state's own `timezone` while that is null. */
     timeZone: string;
@@ -167,6 +169,7 @@ export function fixtureSource(): FixtureSource {
     // baked into any source file, and these are invented ones that would only look like one.
     landing: TYPES.filter((t) => t.name !== "Hidden").map((t) => t.id),
     layouts: LAYOUTS,
+    types: TYPES,
     state: fixtureState(),
     timeZone: "America/Chicago",
     live: LIVE,
@@ -193,7 +196,7 @@ export function fixtureSource(): FixtureSource {
     spl: () => data.spl,
     serviceTypes: async () => {
       calls.serviceTypes++;
-      return TYPES;
+      return data.types;
     },
     upcoming: async (): Promise<UpcomingPlansDTO> => {
       calls.upcoming++;

@@ -26,10 +26,12 @@ const ROLES = [{ id: "r1", name: "Audio", members: ["Audio"] }];
 /** Every request the page made, but the lines it sent to /log. */
 const asked = (net: ReturnType<typeof fakeNetwork>) => net.requests.filter((r) => r.path !== "/api/log/client");
 
-function server(t: TestContext, setup: { landing: string[]; failRoles?: boolean; categories502?: boolean }) {
+function server(t: TestContext, setup: { landing: string[]; failRoles?: boolean; categories502?: boolean; types?: string[] }) {
   return fakeNetwork(
     {
       "GET /api/servicecue/config": { serviceTypeIds: setup.landing },
+      // Every ticked type is listed unless a test says which are.
+      "GET /api/service-types": () => (setup.types ?? setup.landing).map((id) => ({ id, name: id })),
       "GET /api/servicecue/roles": () => {
         if (setup.failRoles) throw new TypeError("fetch failed");
         return ROLES;
@@ -130,4 +132,12 @@ test("Planning Center answering 502 for the categories leaves it unknown and log
   const p = await probe({ pcoConfigured: true, planId: "p1" });
   await eventually(() => assert.ok(net.logs.some((l) => l.tag === "home" && /note categories/.test(l.message)), JSON.stringify(net.logs)));
   assert.equal(p.box.input?.known, false, "a failed read said it knew, with nothing uncovered");
+});
+
+test("a ticked type Planning Center no longer lists is not asked for, and the others are still known", async (t) => {
+  const net = server(t, { landing: ["wk", "gone"], types: ["wk"] });
+  const p = await probe({ pcoConfigured: true, planId: "p1" });
+  await eventually(() => assert.equal(p.box.input?.known, true));
+  assert.deepEqual(p.box.input?.landingTypeIds, ["wk"]);
+  assert.deepEqual(net.sent("GET /api/servicecue/note-categories?serviceTypeId").map((r) => r.query.get("serviceTypeId")), ["wk"]);
 });

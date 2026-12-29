@@ -6,7 +6,7 @@
 // change when an operator edits them, which means leaving Home and coming back, and
 // Planning Center's categories change about as often as its plans do. Nothing is read
 // without Planning Center, and the categories are read only for a landing type that is
-// ticked. A read that fails leaves the source unknown, says so in /log, and is tried
+// ticked and that Planning Center still lists. A read that fails leaves the source unknown, says so in /log, and is tried
 // again on the next plan change or visit; it never reads as "no uncovered categories".
 
 import { useEffect, useState } from "react";
@@ -15,6 +15,7 @@ import type { CategoryRole } from "@main/types/servicecue-roles";
 import type { ServiceCueConfig } from "@main/types/pco";
 import { invoke } from "../../../lib/api";
 import { useFailedReads } from "../../../lib/use-failed-reads";
+import { goneTypes } from "../../../settings/sections/pco-options";
 import type { NoteCategoryInput } from "./types";
 
 const UNKNOWN: NoteCategoryInput = { known: false, roles: [], landingTypeIds: [], catsByType: new Map() };
@@ -31,13 +32,17 @@ export function useNoteCategories(args: { pcoConfigured: boolean; planId: string
     void (async () => {
       try {
         const config = await invoke<ServiceCueConfig>("servicecue:getConfig");
-        const landingTypeIds = config.serviceTypeIds ?? [];
+        const ticked = config.serviceTypeIds ?? [];
         // Nothing ticked: nothing to ask Planning Center about.
-        if (landingTypeIds.length === 0) {
-          if (!cancelled) setAnswer({ known: true, roles: [], landingTypeIds, catsByType: new Map() });
+        if (ticked.length === 0) {
+          if (!cancelled) setAnswer({ known: true, roles: [], landingTypeIds: [], catsByType: new Map() });
           clear("note-categories");
           return;
         }
+        // A ticked type Planning Center no longer lists has no categories to ask for: asking fails, and that
+        // would leave the other types' unknown too.
+        const gone = new Set(goneTypes(ticked, await invoke<ServiceTypeDTO[]>("stage:listServiceTypes")).map((t) => t.id));
+        const landingTypeIds = ticked.filter((id) => !gone.has(id));
         const [roles, cats] = await Promise.all([
           invoke<CategoryRole[]>("servicecue:listRoles"),
           Promise.all(landingTypeIds.map(async (id) => [id, await invoke<string[]>("servicecue:noteCategories", { serviceTypeId: id })] as const)),

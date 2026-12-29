@@ -11,8 +11,9 @@ import { describe, it } from "node:test";
 import { FIXED_DOC_KEYS } from "../types/servicecue-publish.js";
 import { recordConsole } from "./fixtures/console-record.js";
 import { FakeReceiver, waitFor } from "./fixtures/publish-receiver.js";
-import { fixtureSource, fixtureState, PLANS } from "./fixtures/publish-source.js";
-import { framesOf, freezeClock, harness, installPublisherHooks, lastPut, MANUAL, passTime, publishAll, sleep, TOKEN } from "./fixtures/publisher-harness.js";
+import { fixtureSource, fixtureState, PLANS, TYPES } from "./fixtures/publish-source.js";
+import { framesOf, freezeClock, harness, installPublisherHooks, lastPut, MANUAL, passTime, publishAll, sleep, TOKEN, type Harness } from "./fixtures/publisher-harness.js";
+import { PcoNotFoundError } from "./pco-http.js";
 import { ServiceCuePublisher } from "./servicecue-publisher.js";
 import { backoffMs } from "./timers.js";
 import type { ServiceCueConfig, ServiceCueLayout } from "../types/stage.js";
@@ -360,6 +361,111 @@ describe("when Planning Center is read", () => {
     h.source.data.landing = ["100"];
     h.pub.nudge();
     await waitFor(() => !h.page.docs.has("rundown-200"), "the type taken off the landing page to leave it", 3000);
+  });
+});
+
+describe("a ticked type that has gone from Planning Center", () => {
+  const GONE = "404";
+  const GONE_LINE = /^\[publish\] service type 404 is ticked on the landing page and is no longer in Planning Center/;
+  /** `GONE` ticked beside the two that are there, its own read answering `answer`. */
+  const tickGone = (h: Harness, answer: () => Error = () => new PcoNotFoundError("PCO API error 404: Not Found")) => {
+    h.source.data.landing = ["100", GONE, "200"];
+    const read = h.source.rundown;
+    h.source.rundown = async (typeId, planId) => {
+      if (typeId === GONE) {
+        h.source.calls.rundown.push({ typeId, planId, at: performance.now() });
+        throw answer();
+      }
+      return read(typeId, planId);
+    };
+    return read;
+  };
+  const goneReads = (h: Harness) => h.source.calls.rundown.filter((c) => c.typeId === GONE).length;
+
+  it("is not Planning Center failing: no source problem, said once, and not asked for again", async (t) => {
+    const said = recordConsole(t);
+    const h = await harness();
+    tickGone(h);
+    await publishAll(h);
+    await h.pub.runCycle();
+    await h.pub.runCycle();
+    assert.equal(h.pub.status().sourceProblem, null);
+    assert.equal(said.text().filter((l) => GONE_LINE.test(l)).length, 1, JSON.stringify(said.text()));
+    assert.equal(said.text().some((l) => /could not read/.test(l)), false, JSON.stringify(said.text()));
+    assert.equal(goneReads(h), 1);
+  });
+
+  it("changes nothing of what is published but its own id in the landing page settings", async () => {
+    const without = await harness();
+    await publishAll(without);
+    const withGone = await harness();
+    tickGone(withGone);
+    await publishAll(withGone);
+    const held = (h: Harness) => [...h.page.docs].filter(([key]) => key !== "servicecue-config").sort(([a], [b]) => a.localeCompare(b));
+    assert.ok(held(without).length > 5);
+    assert.deepEqual(held(withGone), held(without));
+    assert.deepEqual(withGone.page.manifests().at(-1), without.page.manifests().at(-1));
+    assert.equal(withGone.page.docs.get("servicecue-config"), JSON.stringify({ serviceTypeIds: ["100", GONE, "200"] }));
+  });
+
+  for (const [what, message] of [["no answer", "fetch failed"], ["401", "PCO auth failed"], ["403", "PCO API error 403"], ["429", "PCO API error 429"], ["503", "PCO API error 503"]] as const) {
+    it(`is still a failed read when it is ${what} and not a 404`, async (t) => {
+      const said = recordConsole(t);
+      const h = await harness();
+      tickGone(h, () => new Error(message));
+      await publishAll(h);
+      assert.deepEqual(h.pub.status().sourceProblem, { message });
+      assert.equal(said.text().some((l) => GONE_LINE.test(l)), false);
+    });
+  }
+
+  it("is still a failed read when Planning Center lists the type, or its list could not be read", async () => {
+    const h = await harness();
+    h.source.data.types = [...TYPES, { id: GONE, name: "Listed" }];
+    tickGone(h);
+    await publishAll(h);
+    assert.deepEqual(h.pub.status().sourceProblem, { message: "PCO API error 404: Not Found" });
+    const unread = await harness();
+    tickGone(unread);
+    unread.source.serviceTypes = async () => {
+      throw new Error("PCO API error 503");
+    };
+    await publishAll(unread);
+    assert.deepEqual(unread.pub.status().sourceProblem, { message: "PCO API error 503" });
+    await unread.pub.runCycle();
+    assert.equal(goneReads(unread), 2, "a type was taken as gone with no list to say so");
+  });
+
+  it("that goes while it is published keeps what the page holds, and its plans' failures are not shown", async () => {
+    const h = await harness({ failRetryMs: 0 });
+    // A second plan in the type's switcher, whose read has already failed when the type goes.
+    h.source.data.plans = [...PLANS, { ...PLANS.find((p) => p.planId === "2001")!, planId: "2002" }];
+    h.source.data.failPlan = "2002";
+    await publishAll(h);
+    assert.deepEqual(h.pub.status().sourceProblem, { message: "Planning Center returned 503" });
+    const before = h.page.docs.get("rundown-200");
+    assert.ok(before);
+    h.source.data.types = TYPES.filter((t) => t.id !== "200");
+    const read = h.source.rundown;
+    h.source.rundown = async (typeId, planId) => {
+      if (typeId === "200") throw new PcoNotFoundError("PCO API error 404: Not Found");
+      return read(typeId, planId);
+    };
+    await h.pub.runCycle();
+    assert.equal(h.pub.status().sourceProblem, null);
+    await h.pub.trickle();
+    assert.equal(h.pub.status().sourceProblem, null);
+    assert.equal(h.page.docs.get("rundown-200"), before);
+  });
+
+  it("is read again once Planning Center lists it", async () => {
+    const h = await harness();
+    const read = tickGone(h);
+    await publishAll(h);
+    h.source.rundown = read;
+    h.source.data.types = [...TYPES, { id: GONE, name: "Back" }];
+    await h.pub.runCycle();
+    assert.ok(h.page.docs.has(`rundown-${GONE}`));
   });
 });
 

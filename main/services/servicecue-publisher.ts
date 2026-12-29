@@ -83,6 +83,7 @@ import type {
 } from "../types/stage.js";
 import type { CategoryRole } from "../types/servicecue-roles.js";
 import type { DropResult, PublishProblem, PublisherStatus, SourceProblem } from "../types/servicecue-publish-status.js";
+import { PcoNotFoundError } from "./pco-http.js";
 import { WriteQueue } from "./write-queue.js";
 import { armTimeout, backoffMs, cleared, clearedInterval } from "./timers.js";
 import { FIXED_DOC_KEYS, FRAME_DOCS, PUBLISH_UPCOMING_DAYS, assetContentType, isFrameChannel, rundownKey, type FrameChannel, type PublicState } from "../types/servicecue-publish.js";
@@ -256,6 +257,8 @@ class Run {
   havePlans = false;
   /** The landing types the last plan list could not read in full. */
   incompleteTypes: string[] = [];
+  /** Landing types that have gone from Planning Center: not in its list, and their own read answered 404. Not asked for again until the list has them. */
+  readonly goneTypes = new Set<string>();
   /** Each Planning Center read that failed the last time it ran, by the document it is for, with why. */
   readonly sourceFailures = new Map<string, string>();
   lastPcoAt = 0;
@@ -843,6 +846,9 @@ export class ServiceCuePublisher {
       run.counts.types = shown.length;
       await this.put(run, "service-types", JSON.stringify(shown));
     }
+    /** In the list just read. A list that could not be read says nothing about what has gone. */
+    const listed = (id: string) => !types.ok || types.value.some((t) => t.id === id);
+    if (types.ok) for (const id of [...run.goneTypes]) if (listed(id) || !ids.includes(id)) run.goneTypes.delete(id);
     // The app serving its last list with the reason it could not refresh it is a failed read: its complaint is not for the page, and the last good list stays.
     const upcoming = await this.pcoRead(run, "plans-upcoming", "the plan list", () => source.upcoming(PUBLISH_UPCOMING_DAYS), (list) => list.unavailable);
     if (upcoming.ok) {
@@ -860,10 +866,19 @@ export class ServiceCuePublisher {
     for (const id of ids) {
       if (!this.alive(run) || !this.pcoClear(run)) return;
       const typeKey = rundownKey(id);
-      if (typeKey === null) continue;
+      if (typeKey === null || run.goneTypes.has(id)) continue;
+      // A 404 for a type the list does not have is an answer, not a failed read: it has gone. Any other failure is one.
+      const rundown = () => source.rundown(id, null).catch((err: unknown) => {
+        if (err instanceof PcoNotFoundError && !listed(id)) return null;
+        throw err;
+      });
       // Not read yet this run, the page is not told to keep the copy it has: it may be a plan the switcher does not offer.
-      const r = await this.pcoRead(run, typeKey, `the rundown for service type ${id}`, () => source.rundown(id, null), undefined, run.typeRundown.has(id));
+      const r = await this.pcoRead(run, typeKey, `the rundown for service type ${id}`, rundown, undefined, run.typeRundown.has(id));
       if (!r.ok) continue;
+      if (r.value === null) {
+        this.typeGone(run, id);
+        continue;
+      }
       const planId = r.value.planId;
       // A type opens on its nearest plan, which can be past the switcher's window. A type with no plan opens on an empty rundown: nothing to keep back.
       if (planId !== null && !this.publishes(run, id, planId)) {
@@ -882,6 +897,16 @@ export class ServiceCuePublisher {
         await this.put(run, planKey, JSON.stringify(r.value));
       }
     }
+  }
+
+  /** A landing type has gone from Planning Center: said once, and what failed for its plans is no longer a failure to show. What the page holds for it stays as it was. */
+  private typeGone(run: Run, id: string): void {
+    run.goneTypes.add(id);
+    for (const plan of this.plansOf(run)) {
+      const key = plan.serviceTypeId === id ? rundownKey(id, plan.planId) : null;
+      if (key !== null) this.sourceRead(run, key);
+    }
+    console.warn(`[publish] service type ${scrub(id)} is ticked on the landing page and is no longer in Planning Center; it is not read again until Planning Center lists it`);
   }
 
   /** The plans the page is offered: the ones it has been given, of the types still on the landing page. */
@@ -935,7 +960,7 @@ export class ServiceCuePublisher {
     for (const plan of this.plansOf(run)) {
       if (!this.alive(run)) return;
       const key = rundownKey(plan.serviceTypeId, plan.planId);
-      if (key === null || run.currentKeys.has(key) || (run.nextDue.get(key) ?? 0) > Date.now()) continue;
+      if (key === null || run.goneTypes.has(plan.serviceTypeId) || run.currentKeys.has(key) || (run.nextDue.get(key) ?? 0) > Date.now()) continue;
       if (!this.pcoClear(run)) return;
       const r = await this.pcoRead(run, key, `the rundown for plan ${plan.planId}`, () => this.deps.source.rundown(plan.serviceTypeId, plan.planId));
       run.nextDue.set(key, Date.now() + (r.ok ? this.slowEveryMs() : this.timings.failRetryMs));

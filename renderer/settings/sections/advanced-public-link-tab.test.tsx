@@ -27,6 +27,8 @@ const teardown = installRenderDom();
 
 const { render, screen, fireEvent } = await appProviders();
 const React = await import("react");
+const { RouterContextProvider } = await import("@tanstack/react-router");
+const { routerAt } = await import("../../test-fixtures/router.js");
 const { AdvancedSection } = await import("./advanced-section.js");
 const { ADVANCED_TABS } = await import("./advanced-settings.js");
 
@@ -48,11 +50,11 @@ const HOST_NAMES = "GET /api/security/host-names";
 const ORIGIN = "https://servicecue.example-account.example";
 
 /** The server's publish settings, which a write changes as the real route does. `refuse` are the reads that fail,
- *  `hostNames` what the page's host names read answers. */
-function publishServer(t: TestContext, refuse: readonly ("layouts" | "config")[] = [], hostNames: unknown = idleReads(HOST_NAMES)[HOST_NAMES]) {
+ *  `hostNames` what the page's host names read answers, `ticked` the landing page's service types. */
+function publishServer(t: TestContext, refuse: readonly ("layouts" | "config")[] = [], hostNames: unknown = idleReads(HOST_NAMES)[HOST_NAMES], ticked: string[] = ["sun"]) {
   let dto = { enabled: false, url: "", token: "", status: { enabled: false, state: "off", lastSentAt: null, lastError: null, sourceProblem: null, counts: { types: 0, plans: 0, layouts: 0 }, now: 0 }, deploy: { state: "off" } };
   const saves: Record<string, unknown>[] = [];
-  const server = serviceCueSettingsServer({ layouts: LAYOUTS, shown: ["sun"], types: TYPES });
+  const server = serviceCueSettingsServer({ layouts: LAYOUTS, shown: ticked, types: TYPES });
   const net = fakeNetwork(
     {
       ...server.routes,
@@ -80,16 +82,16 @@ function publishServer(t: TestContext, refuse: readonly ("layouts" | "config")[]
   return { saves, net };
 }
 
+/** With a router, as in the app: a note on the card can carry an in-app link. */
 function mount(tab: string, onTabChange?: (t: string) => void) {
-  render(
-    React.createElement(AdvancedSection, {
-      tab,
-      onTabChange,
-      stageState: { pcoConfigured: true } as never,
-      updateStatus: null,
-      handlers: {} as unknown as SectionHandlers,
-    }),
-  );
+  const section = React.createElement(AdvancedSection, {
+    tab,
+    onTabChange,
+    stageState: { pcoConfigured: true } as never,
+    updateStatus: null,
+    handlers: {} as unknown as SectionHandlers,
+  });
+  render(React.createElement(RouterContextProvider, { router: routerAt("/settings/advanced", "/settings/advanced", "/servicecue/presets"), children: section } as never));
 }
 
 const sw = () => screen.getByRole("switch", { name: "Publish ServiceCue to the web" }) as HTMLButtonElement;
@@ -123,6 +125,18 @@ test("what the public sees names the landing page's types and the layouts, read 
   const region = () => (screen.getByRole("region", { name: "Public link" }).textContent ?? "");
   await waitFor(() => assert.ok(region().includes("Sunday Morning · follows Landing page"), region()));
   assert.ok(region().includes("Audio, Lighting, All columns · every ServiceCue layout"), region());
+});
+
+test("a ticked type Planning Center no longer lists is named, and is not among what the public sees", async (t) => {
+  publishServer(t, [], undefined, ["99", "sun"]);
+  mount("public-link");
+  await waitFor(() => assert.ok(sw()));
+  fireEvent.change(screen.getByLabelText(/^Page address/), { target: { value: ORIGIN } });
+  fireEvent.change(screen.getByLabelText(/^Publishing token/), { target: { value: "t".repeat(40) } });
+  fireEvent.click(sw());
+  const region = () => (screen.getByRole("region", { name: "Public link" }).textContent ?? "");
+  await waitFor(() => assert.ok(region().includes("Ticked on the landing page: 99 (not in Planning Center)."), region()));
+  assert.ok(region().includes("Sunday Morning · follows Landing page"), region());
 });
 
 test("the switch still publishes when the page's host names cannot be read", async (t) => {
