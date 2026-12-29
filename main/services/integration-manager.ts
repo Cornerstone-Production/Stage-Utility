@@ -15,6 +15,8 @@ import { addBroadcastListener, broadcast } from "./broadcaster.js";
 import { DEFAULT_COMPANION_PORT, companionApi } from "./companion-api.js";
 import { obsService } from "./obs-service.js";
 import { resiService } from "./resi-service.js";
+import { parseWatch } from "./resi-watch.js";
+import type { ResiInventoryDTO, ResiWatch } from "../types/resi.js";
 import { youtubeService, configComplete, type YouTubeConfig, type YouTubeMode } from "./youtube-service.js";
 import { pvpService } from "./pvp-service.js";
 import { reaperService } from "./reaper-service.js";
@@ -1551,12 +1553,19 @@ class IntegrationManager {
     });
   }
 
+  /** Every encoder and decoder on the saved Resi account, for the settings picker. Works while Resi is switched off. */
+  async getResiInventory(): Promise<ResiInventoryDTO> {
+    const { username, password } = await this.getResiConfig();
+    if (!username || !password) throw new Error("Enter and save the Resi email and password first");
+    return resiService.inventory(username, password);
+  }
+
   /** Start/stop the Resi encoder-status poll to match enabled + configured state. */
   private async applyResi(): Promise<void> {
     await this.applyService("resi", resiService, async () => {
-      const { username, password, encoderIds } = await this.getResiConfig();
+      const { username, password, watch } = await this.getResiConfig();
       return username && password
-        ? { connecting: "Signing in to Resi", start: () => resiService.configure(username, password, encoderIds) }
+        ? { connecting: "Signing in to Resi", start: () => resiService.configure(username, password, watch) }
         : null;
     });
   }
@@ -1619,15 +1628,13 @@ class IntegrationManager {
    * value shipped once and could not fail a stub, because a stub accepts any
    * password; the real API answers 401.
    */
-  private async getResiConfig(): Promise<{ username: string; password: string; encoderIds: string[] }> {
+  private async getResiConfig(): Promise<{ username: string; password: string; watch: ResiWatch }> {
     const cfg = this.states.get("resi")?.config ?? {};
     const secrets = await secretsStore.getSecrets("resi");
     return {
       username: String(cfg.username ?? "").trim(),
       password: secrets.password ?? "",
-      // Comma or whitespace separated, because it is a text field an operator
-      // pastes ids into, not a picker.
-      encoderIds: String(cfg.encoderIds ?? "").split(/[\s,]+/).filter(Boolean),
+      watch: parseWatch(cfg),
     };
   }
 

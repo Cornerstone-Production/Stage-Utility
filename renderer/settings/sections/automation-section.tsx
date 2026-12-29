@@ -723,14 +723,14 @@ export function AutomationSection({
   // Runtime option sources, so a param declaring optionsFrom resolves to real
   // things. One record over the closed set main/types/automation.ts declares —
   // see automation-option-sources.ts for why it is a whole module.
-  const optionSources = useOptionSources();
+  const configuredIntegrations = useConfiguredIntegrations();
+  const optionSources = useOptionSources({ resi: configuredIntegrations?.has("resi") });
 
   // Which app state sources there is anything to read. An integration that is
   // not set up has no state, so offering it would be offering a binding that
   // reads unknown forever — the source's own integration id is the question,
   // and `configured` (not "connected") is the right half of it: a REAPER that
   // is set up and currently unreachable is still the right thing to bind to.
-  const configuredIntegrations = useConfiguredIntegrations();
   const appSources = useMemo(
     () =>
       [...APP_STATE_SOURCES]

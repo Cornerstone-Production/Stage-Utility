@@ -18,6 +18,7 @@ import { TestResult, useConnectionTest, type TestOutcome } from "./test-result";
 import { CaptionColorsPanel } from "./caption-colors-panel";
 import { YouTubeConnectRow } from "./youtube-connect-row";
 import { SenSourceScopePicker } from "./sensource-scope-picker";
+import { ResiDevicesPanel } from "./resi-devices-panel";
 import { RossTslFeedsPanel } from "./ross-tsl-feeds-panel";
 import { ProPresenterInstancesPanel } from "./propresenter-instances-panel";
 import { ConnectionBadge } from "./connection-badge";
@@ -480,6 +481,7 @@ export function IntegrationDialog({
 
   /** Save, and say whether it landed. The caller decides what to do next — a
    *  failed save must not be followed by a close. */
+  const queryClient = useQueryClient();
   async function handleSave(): Promise<boolean> {
     setIsSaving(true);
     try {
@@ -506,6 +508,8 @@ export function IntegrationDialog({
       // The saved settings are not the ones the last Test ran against, and a Test still
       // running was started against the old ones.
       connectionTest.invalidate();
+      // Nor the ones its device list was read, or refused, with.
+      if (descriptor.id === "resi") void queryClient.invalidateQueries({ queryKey: ["resi:inventory"] });
       // A password left unchanged that comes back empty was cleared by the
       // server because the address moved: see dropped-credentials.ts.
       const dropped = droppedCredentialNotice(`${descriptor.label} settings saved`, descriptor.configSchema, pristine, config, next.config);
@@ -756,6 +760,9 @@ export function IntegrationDialog({
 
       {descriptor.id === "sensource" && (
         <SenSourceScopePicker state={state} onStateChange={onStateChange} />
+      )}
+      {descriptor.id === "resi" && (
+        <ResiDevicesPanel state={state} onStateChange={onStateChange} />
       )}
       {descriptor.id === "ross-tsl" && (
         <RossTslFeedsPanel state={state} onStateChange={onStateChange} />

@@ -9,6 +9,7 @@ import { scrub, scrubCause } from "../scrub.js";
 import { stageController } from "../stage-controller.js";
 import { integrationManager } from "../integration-manager.js";
 import { obsService } from "../obs-service.js";
+import { resiDevices } from "../resi-devices.js";
 import { resiService } from "../resi-service.js";
 import { youtubeService } from "../youtube-service.js";
 import { pvpService } from "../pvp-service.js";
@@ -111,6 +112,20 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "GET" && pathname === "/api/resi/status") {
       json(res, resiService.getLatest());
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/resi/devices") {
+      json(res, resiDevices.getLatest());
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/resi/inventory") {
+      try {
+        json(res, await integrationManager.getResiInventory());
+      } catch (err) {
+        error(res, errorMessage(err), 502);
+      }
       return;
     }
 

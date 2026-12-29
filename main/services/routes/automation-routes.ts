@@ -28,6 +28,7 @@ import { planOwnedPress, rewriteOf, type DraftButton, type OwnedPressRequest } f
 import { ruleNameProblem, type OwnedBy, type Rule } from "../../types/automation.js";
 import { bearerOf, cueTokens, isSameOriginBrowser, refusalReason } from "../cue-tokens.js";
 import { propresenterManager } from "../propresenter-service.js";
+import { resiService } from "../resi-service.js";
 import { isCooldown } from "../rule-steps.js";
 import { scrub } from "../scrub.js";
 import { stageController } from "../stage-controller.js";
@@ -352,6 +353,11 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
   // layout object names an instance.
   if (method === "GET" && pathname === "/api/automation/propresenter-instances") {
     json(res, { items: propresenterManager.listInstances().map((i) => ({ value: i.id, label: i.name })) });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/api/automation/resi-encoders") {
+    json(res, { items: resiService.encoderOptions() });
     return;
   }
 

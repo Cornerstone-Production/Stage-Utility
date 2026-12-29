@@ -324,12 +324,6 @@ export const INTEGRATION_DESCRIPTOR_FIXTURE: IntegrationDescriptor[] = [
         "key": "password",
         "label": "Resi Password",
         "type": "password"
-      },
-      {
-        "key": "encoderIds",
-        "label": "Encoders to watch",
-        "type": "text",
-        "placeholder": "leave blank for all"
       }
     ]
   },

@@ -45,6 +45,7 @@ export const TRIGGER_CHANNEL_GROUPS: Readonly<Record<string, TriggerGroup>> = {
   "obs:status": "Recording and streaming",
   "reaper:status": "Recording and streaming",
   "resi:status": "Recording and streaming",
+  "resi:devices": "Recording and streaming",
   "youtube:status": "Recording and streaming",
   "people:count": "People",
   "spl:metrics": "Sound",

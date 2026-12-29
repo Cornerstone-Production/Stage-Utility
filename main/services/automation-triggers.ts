@@ -10,6 +10,7 @@
 // entry below, so a didFire here may assume `prev` is a real snapshot; asserted for
 // every trigger in automation-triggers.test.ts.
 
+import type { ResiDevice, ResiDevicesDTO, ResiProblem } from "../types/resi.js";
 import type { ParamDef, TriggerDef } from "../types/automation.js";
 import { findItemByTitle } from "./automation-pco-items.js";
 import { PREFERRED_METRICS } from "./spl-recorder.js";
@@ -619,6 +620,33 @@ const DISPLAY_NAME: ParamDef = {
 };
 
 /**
+ * An encoder's problem started. `since` names the occurrence, so one that outlasts
+ * an outage does not fire again, and one that began during it does. A snapshot with
+ * no devices is the first since a restart, or since anything read them, and an encoder
+ * may have been unwatched until now: a problem already there then was not seen to start.
+ */
+function resiProblemTrigger(id: string, label: string, problem: ResiProblem["kind"], help: string): TriggerDef {
+  return def({
+    id,
+    label,
+    channel: "resi:devices",
+    help,
+    params: [{ key: "encoder", label: "Encoder", type: "enum", optional: true, optionsFrom: "resi-encoders", help: "Leave blank for any." }],
+    didFire: (prev, next, p) => {
+      const before = (prev as ResiDevicesDTO).devices;
+      if (!before) return false;
+      const sinceIn = (d: ResiDevice) => d.problems.find((x) => x.kind === problem)?.since;
+      return ((next as ResiDevicesDTO).devices ?? []).some((d) => {
+        if (d.kind !== "encoder" || (p.encoder && p.encoder !== d.id)) return false;
+        const old = before.find((x) => x.kind === "encoder" && x.id === d.id);
+        const since = sinceIn(d);
+        return old !== undefined && since !== undefined && since !== sinceIn(old);
+      });
+    },
+  });
+}
+
+/**
  * The channel of a trigger that only ever fires because somebody CALLED it.
  *
  * Nothing broadcasts this, and nothing may. A rule triggered by `call.by-name`
@@ -740,6 +768,18 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
   }),
 
   ...streamTriggers("resi", "resi:status", "Resi"),
+  "resi.input-lost": resiProblemTrigger(
+    "resi.input-lost",
+    "Resi loses its input",
+    "no-input",
+    "Fires when an encoder that is live has no input signal. Resi being out of reach does not count.",
+  ),
+  "resi.audio-lost": resiProblemTrigger(
+    "resi.audio-lost",
+    "Resi loses audio channels",
+    "missing-audio",
+    "Fires when a live stream carries fewer audio channels than it did earlier in the same broadcast. Silence on a channel does not count.",
+  ),
   ...streamTriggers("youtube", "youtube:status", "YouTube"),
 
   /**
