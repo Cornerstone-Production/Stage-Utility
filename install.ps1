@@ -255,7 +255,7 @@ function Stop-Server {
   $pending = "the new build is installed and waits for a restart from Settings"
   if ($env:STAGE_UPDATE_RESTART_PENDING) {
     try { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") | Set-Content -Path $env:STAGE_UPDATE_RESTART_PENDING -Encoding ascii -ErrorAction Stop } catch {
-      $pending = "the new build is installed, but the restart-pending marker at $($env:STAGE_UPDATE_RESTART_PENDING) could not be written, so the app will not show that a restart is waiting"
+      $pending = "the new build is installed, but the restart-pending marker at $($env:STAGE_UPDATE_RESTART_PENDING) could not be written, so the app offers the restart in Settings only after a few minutes"
     }
   }
   return @($false, "$why; $pending")
@@ -450,7 +450,7 @@ try {
       if ($env:STAGE_UPDATE_RESTART_PENDING) {
         # The marker is how the app learns a restart is pending; log a failure, carry on.
         try { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") | Set-Content $env:STAGE_UPDATE_RESTART_PENDING -ErrorAction Stop } catch {
-          Log-Update "could not write the restart-pending marker at $($env:STAGE_UPDATE_RESTART_PENDING); the app will not show that a restart is waiting"
+          Log-Update "could not write the restart-pending marker at $($env:STAGE_UPDATE_RESTART_PENDING); the app offers the restart in Settings only after a few minutes"
         }
       }
       Write-UpdateResult $true ""
