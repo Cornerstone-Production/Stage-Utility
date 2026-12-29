@@ -113,7 +113,9 @@ function logRefused(url: PcoUrl, status: 403 | 404, line: string): void {
   }
   refusedUrls.add(key);
   const d = refused.fail(key, String(status), Date.now());
-  if (d.log) console[status === 404 ? "log" : "warn"](`[pco] ${scrub(line, Infinity)}${scrub(d.note)}`);
+  if (!d.log) return;
+  if (status === 404) console.log(`[pco] ${scrub(line, Infinity)}${scrub(d.note)}`);
+  else console.warn(`[pco] ${scrub(line, Infinity)}; the connected Planning Center account may not read it${scrub(d.note)}`);
 }
 
 /** A URL that answered 404 or 403 and now reads: say so once, and end its outage. */
