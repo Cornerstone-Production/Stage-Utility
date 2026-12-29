@@ -669,7 +669,7 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
   }
 
   // The last entry for this run wins, as in overlaidTimeline.
-  const forRun = (tl.itemTimeEdits ?? []).filter((e) => e.itemId === itemId && e.sequence === sequence);
+  const forRun = (tl.itemTimeEdits ?? []).filter((e) => e?.itemId === itemId && e.sequence === sequence);
   const prior = forRun[forRun.length - 1];
   // Stored as toISOString spells it: an override restating the recorded time is no edit (overlaidTimeline).
   const sent = (label: string, v: string | null | undefined): string | undefined => {
@@ -697,7 +697,7 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
 
   // After every refusal above, so a refused edit changes nothing; before the record is touched. See editServiceWindow.
   forgetForEdit("edited", serviceKey);
-  const rest = (tl.itemTimeEdits ?? []).filter((e) => !(e.itemId === itemId && e.sequence === sequence));
+  const rest = (tl.itemTimeEdits ?? []).filter((e) => !(e?.itemId === itemId && e.sequence === sequence));
   const cleared = startedAt === undefined && endedAt === undefined;
   if (!cleared) {
     const edit: ServiceItemTimeEdit = { itemId, sequence, editedAt: new Date().toISOString() };
