@@ -27,6 +27,7 @@ import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from 
 import { LayoutConflictError, stageController, ViewScreensChangedError, ViewShownError, type OutputPatch } from "../stage-controller.js";
 import { isSelectionList } from "../../types/calendar.js";
 import { calendarBroadcaster } from "../calendar-broadcaster.js";
+import { choiceList } from "../automation-param-validation.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
 import { answerScreenWriteFailure, readCreateScreenBody, refuseMode } from "./screen-write.js";
 
@@ -46,9 +47,6 @@ function sendBundle(res: RouteCtx["res"], bundle: ViewBundle, filename: string):
   });
   res.end(JSON.stringify(bundle, null, 2));
 }
-
-/** `?screens=a,b`: the ids it names, none when it is absent. */
-const idList = (url: URL, key: string): string[] => (url.searchParams.get(key) ?? "").split(",").map((id) => id.trim()).filter((id) => id !== "");
 
 /** An import's `include`: undefined when absent, and a refusal when it is not two lists. */
 function readInclude(v: unknown): BundleInclude | undefined {
@@ -287,7 +285,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
 
     // GET /api/outputs/export?screens=a,b&views=c,d — any mix of them as one file.
     if (method === "GET" && pathname === "/api/outputs/export") {
-      const bundle = await buildSelectionBundle(idList(url, "screens"), idList(url, "views"));
+      const bundle = await buildSelectionBundle(choiceList(url.searchParams.get("screens")), choiceList(url.searchParams.get("views")));
       sendBundle(res, bundle, datedExportFilename(bundle.screens ? "stage-utility-screens" : "stage-utility-views", "", new Date()));
       return;
     }
