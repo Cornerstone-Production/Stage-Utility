@@ -99,7 +99,7 @@ shows none if it has none. It asks again every minute,
 whatever the interval, until the plan is chosen or held and its roster is read. Two
 `[stage-controller]` lines say so: `the first Planning Center refresh failed; trying
 again every minute until one succeeds: <why>`, then `Planning Center refreshed, <n>
-min after the first refresh failed`.
+min after the retries began`.
 
 ### Which plan the screens follow
 
@@ -147,7 +147,8 @@ says so once per plan: `[stage-controller] auto rollover waits: plan <id> ended
 A read that fails does not move the plan:
 
 - When no type can be read, or the types that answered have no plans while one
-  failed, the plan stays and the refresh is logged as failed.
+  failed, the plan stays and the refresh is logged as failed. A plan already over
+  does not stay, below.
 - When the followed plan's own service type cannot be read and another type
   answers with a plan, the plan still stays. It moves only to a plan another type
   reports live now: in one of its items in Planning Center Live, with its service
@@ -165,10 +166,25 @@ A read that fails does not move the plan:
   recovers.
 - None of this keeps a plan whose service ended more than an hour ago: that one
   moves on as if every type had answered (`[plans] the followed plan … is over`).
+  With no other plan found, the screens follow none, and the refresh has still
+  failed: `no upcoming plans found` is logged only once every type has answered. A
+  scan that ends with no plan followed and no such answer is tried again every
+  minute, whatever the refresh interval (`[stage-controller] no plan is followed, as
+  the scan for one did not finish; trying again every minute until one does`, then
+  `Planning Center refreshed, <n> min after the retries began`), until a plan
+  is found or every type answers. A plan picked by hand meanwhile stays, and
+  switching to **Manual** ends it. A service type picked by hand whose plans cannot
+  be read, or **Next plan** finding none, does not: the retry then follows the
+  nearest plan of every allowed type.
   A rollover that cannot move anywhere is tried again after a minute, then after
   waits that double up to 15 minutes (`[stage-controller] auto rollover — still on
   plan …`), and on the next tick once Planning Center's live state answers again
   (`[pco] live state known again`).
+- A service that began while the plans could not be read is followed once they read
+  again, by the usual rule of the nearest plan. When only other types read, the nearest
+  of their plans is followed, and the live one at the next refresh after its own reads.
+  One already more than an hour past its planned end is passed over, live or not, as on
+  any scan with no plan followed: pick it by hand.
 
 In **Manual** plan mode the Plan page's picker lists the selected service type's
 plans from the last 30 days, marked *past*, then every upcoming one, and any of
