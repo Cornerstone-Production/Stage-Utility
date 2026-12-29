@@ -39,6 +39,22 @@ describe("the router under test", () => {
   });
 });
 
+test("the bare EventTarget is the page's, as in a browser, so its methods take a page element", () => {
+  let heard = 0;
+  document.body.addEventListener("probe", () => heard++, { once: true });
+  EventTarget.prototype.dispatchEvent.call(document.body, new CustomEvent("probe"));
+  assert.equal(heard, 1);
+});
+
+test("the teardown puts back every global it found", () => {
+  const before = Object.getOwnPropertyDescriptors(globalThis) as Record<string, PropertyDescriptor>;
+  installDom()();
+  const now = Object.getOwnPropertyDescriptors(globalThis) as Record<string, PropertyDescriptor>;
+  // Names only: a failing comparison of the globals themselves prints whole pages.
+  const changed = [...new Set([...Object.keys(before), ...Object.keys(now)])].filter((k) => !Object.is(before[k]?.value, now[k]?.value) || before[k]?.get !== now[k]?.get);
+  assert.deepEqual(changed, []);
+});
+
 describe("eventually", () => {
   test("waits for something that arrives after the first look", async () => {
     const { render, cleanup } = await import("@testing-library/react");

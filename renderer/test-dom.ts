@@ -86,6 +86,9 @@ const EXPOSED = [
   // dropdown throws "NodeFilter is not defined" from inside Radix on mount —
   // again pointing nowhere near the missing global.
   "NodeFilter",
+  // Radix calls the bare EventTarget's dispatchEvent on a page element, and Node's
+  // refuses one that is not its own ("Value of this must be of type EventTarget").
+  "EventTarget",
   "Event",
   "KeyboardEvent",
   "MouseEvent",
