@@ -1754,6 +1754,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
             heading UNDER the header is the scrolling pane's own scroll padding,
             measured from this header (shell.tsx). */}
         <SectionCard id="history-rundown" title="Rundown">
+        {unreadableItemsNote(detail)}
         {/* The app's type scale, not the table's own: 10px uppercase headers
             over 13px rows, every number mono and tabular so the columns line up
             down the page. */}
@@ -2412,6 +2413,12 @@ function ExportPopover({
   );
 }
 
+/** Said on the card whose record it is about: every figure there leaves these items out. */
+function unreadableItemsNote(record: ServiceTimeline | ServiceSplHistory | null) {
+  const n = record?.unreadableItems?.length ?? 0;
+  return n > 0 && <ErrorNote>{plural(n, "item")} could not be read. {n === 1 ? "It is" : "They are"} kept in the file.</ErrorNote>;
+}
+
 /**
  * The Sound card, identical in the full detail view and in the arrival-only
  * view — the two callers passed the same three props to the same markup
@@ -2440,6 +2447,7 @@ function SoundSection({
   const plotted = usePlot(spl, plot);
   return (
     <SectionCard id="history-sound" title="Sound" titleDetail={plotted?.metric}>
+      {unreadableItemsNote(spl)}
       {spl ? (
         <SplDetail
           // KEYED BY THE RECORD. The section fetches the raw series on

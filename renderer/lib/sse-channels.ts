@@ -44,6 +44,7 @@ export const HYDRATED_CHANNELS = [
   // it is already at, not sit blank until somebody happens to score again.
   "scores:status",
   "resi:status",
+  "resi:devices",
   "youtube:status",
   "update:status",
   "osc:feedback",

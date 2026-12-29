@@ -1,8 +1,9 @@
 // Shared disk-cache pruning. The photo + attachment caches are content-addressed
 // and never overwrite, so without pruning they grow without bound — a real
 // concern on a Raspberry Pi running for months. This evicts by age first, then
-// enforces a total-size cap (oldest-first) as a backstop. Pruned files are
-// re-fetched on demand, so eviction is always safe.
+// enforces a total-size cap (oldest-first) as a backstop. Pruned cache files are
+// re-fetched on demand, so eviction is always safe. The Resi history, which cannot be
+// fetched again, is pruned here by age alone, with no cap.
 
 import * as fs from "fs/promises";
 import * as path from "path";

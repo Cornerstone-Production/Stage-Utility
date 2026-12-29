@@ -20,6 +20,8 @@ export interface HlsSession {
    *  say what it is, and a guess that sits short of it would jump every
    *  cooldown, holding the picture each time. */
   catchUp: () => number | null;
+  /** Channels in the sound being played, as the playlist declares them. Null when it does not. */
+  audioChannels: () => number | null;
 }
 
 /** How far past its target latency a feed may fall before it jumps back to
@@ -54,11 +56,13 @@ export function __setHlsLoaderForTests(load: (() => Promise<HlsModule>) | null):
  *  own `error` event, which the widget already listens for directly.
  *  `signal`: the attempt this belongs to has ended. Checked after the import,
  *  since a newer attempt may own the element by then: nothing is built and the
- *  promise rejects with an AbortError. */
+ *  promise rejects with an AbortError.
+ *  `audioChannels`: take the sound with this many channels when the playlist has
+ *  more than one. */
 export async function startHls(
   url: string,
   video: HTMLVideoElement,
-  opts?: { onFatal?: (why: string) => void; signal?: AbortSignal },
+  opts?: { onFatal?: (why: string) => void; signal?: AbortSignal; audioChannels?: number },
 ): Promise<HlsSession> {
   if (!mseAvailable()) {
     video.src = url;
@@ -69,11 +73,12 @@ export async function startHls(
         return r.length ? Math.max(0, r.end(r.length - 1) - video.currentTime) : null;
       },
       catchUp: () => null,
+      audioChannels: () => null,
     };
   }
   const { default: Hls } = await loadHls();
   if (opts?.signal?.aborted) throw new DOMException("the attempt ended while hls.js loaded", "AbortError");
-  const hls = new Hls({ lowLatencyMode: true, backBufferLength: 10, maxLiveSyncPlaybackRate: MAX_LIVE_SYNC_RATE });
+  const hls = new Hls({ lowLatencyMode: true, backBufferLength: 10, maxLiveSyncPlaybackRate: MAX_LIVE_SYNC_RATE, ...(opts?.audioChannels ? { audioPreference: { channels: String(opts.audioChannels) } } : {}) });
   const onFatal = opts?.onFatal;
   if (onFatal) {
     hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -87,6 +92,7 @@ export async function startHls(
   return {
     stop() { hls.destroy(); },
     latencySeconds,
+    audioChannels: () => Number.parseInt(hls.audioTracks[hls.audioTrack]?.channels ?? "", 10) || null,
     catchUp() {
       // Paused, the gap grows by design and a jump would only spend the
       // cooldown before play resumes and needs it.

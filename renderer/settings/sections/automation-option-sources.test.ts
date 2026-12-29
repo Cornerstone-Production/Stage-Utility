@@ -60,6 +60,7 @@ const EXPECTED_SOURCES = [
   "plan-items",
   "propresenter-instances",
   "propresenter-macros",
+  "resi-encoders",
   "rosstalk-commands",
   "rosstalk-targets",
   "service-types",
@@ -70,7 +71,7 @@ describe("runtime option sources", () => {
     assert.deepEqual([...OPTION_SOURCE_KEYS].sort(), sourcesTheRegistriesAskFor());
   });
 
-  test("nine sources, exactly", () => {
+  test("every source, exactly", () => {
     // An exact set, not a bare count. Change this list only alongside a source
     // that a registry param really names.
     assert.deepEqual(

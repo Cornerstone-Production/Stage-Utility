@@ -92,8 +92,14 @@ export interface ServiceOccurrence {
   endedAt: string | null;
 }
 
+/** What a stored record's `items` list held that is not an object, and where. Set by
+ *  the store as it reads one, never in the file: there it stays in `items`. */
+export interface UnreadableItems {
+  unreadableItems?: { at: number; entry: unknown }[];
+}
+
 /** SPL recording for one service occurrence, keyed by serviceKey. */
-export interface ServiceSplHistory extends ServiceOccurrence {
+export interface ServiceSplHistory extends ServiceOccurrence, UnreadableItems {
   /** Which Smaart meter the levels were recorded from. */
   meterId: string | null;
   /** Legacy "primary" metric key (first preferred) — for back-compat display. */
@@ -226,7 +232,7 @@ export interface ServiceItemTimeEdit {
  *  Live independent of Smaart/SPL. Keyed like the SPL + attendance records, so the
  *  three line up per service occurrence. Late-start and per-item overrun are
  *  derived from these fields (not stored). */
-export interface ServiceTimeline extends ServiceOccurrence {
+export interface ServiceTimeline extends ServiceOccurrence, UnreadableItems {
   /** An operator reset of the pacing readout: items that started before this
    *  instant do not count toward pacing, and the live item's baseline moves
    *  forward to it. Never set by the recorder — only POST

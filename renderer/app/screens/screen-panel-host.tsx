@@ -15,7 +15,7 @@ import { toast } from "../../components/ui";
 import { invoke } from "../../lib/api";
 import { useMessageGroups } from "../../main/use-message-groups";
 import { reloadStageState } from "../../main/use-stage-state";
-import { useDisplayPresence } from "./use-display-presence";
+import { useDisplayPresenceStatus } from "../../main/use-display-presence";
 import { refreshDevices } from "./use-devices";
 import { appBaseUrl } from "../../lib/app-base-url";
 
@@ -55,7 +55,7 @@ export function ScreenPanelHost({
   const outputs = stageState.outputs ?? [];
   // The same list the cards' pickers use: Home left out, by name.
   const views = screenPickerViews(stageState.views ?? []);
-  const connected = useDisplayPresence();
+  const { onlineOutputIds } = useDisplayPresenceStatus();
   const messageGroups = useMessageGroups();
 
   async function create(input: Parameters<ScreenPanelActions["onCreate"]>[0], device: PanelDevice | null): Promise<CreateScreenOutcome> {
@@ -121,7 +121,7 @@ export function ScreenPanelHost({
         outputs={outputs}
         views={views}
         baseUrl={appBaseUrl(stageState.publicUrl)}
-        online={target?.kind === "edit" && connected.has(target.outputId)}
+        online={target?.kind === "edit" && onlineOutputIds.includes(target.outputId)}
         messageGroups={messageGroups}
         actions={actions}
         onClose={onClose}

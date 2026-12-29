@@ -190,7 +190,8 @@ A read that fails does not move the plan:
 In **Manual** plan mode the Plan page's picker lists the selected service type's
 plans from the last 30 days, marked *past*, then every upcoming one, and any of
 them can be chosen. Auto mode never chooses a past plan, so switching to Auto
-moves off one.
+moves off one. A list of service types or plans that cannot be read says so, with
+the reason and **Retry**.
 
 The **Pre-service countdown** option picks what the countdown counts to: *Plan
 start* (matches PCO's green timer, service time minus pre-service items above a

@@ -15,7 +15,7 @@ import { secretsMatch } from "./secret-compare.js";
 
 import type { AutomationSettings, ConditionCtx, OwnedBy, Rule } from "../types/automation.js";
 import type { PcoLiveDTO } from "../types/stage.js";
-import { addBroadcastListener, addChannelDemandSource, broadcast } from "./broadcaster.js";
+import { addBroadcastListener, addChannelDemandSource, broadcast, subscriptionsChanged } from "./broadcaster.js";
 import { runAction } from "./action-invoke.js";
 import { missingSentence, readFingerprint } from "./companion-fingerprint.js";
 import { AUTOMATION_CONDITIONS, firstFailingCondition, serviceQuietness } from "./automation-conditions.js";
@@ -538,6 +538,8 @@ class AutomationEngine {
   private rulesChanged(): void {
     this.saidBroken.clear();
     broadcast("automation:rules", { rules: this.listRules() });
+    // The rules are demand too: a poll that only runs for one starts now, not at its next slow turn.
+    subscriptionsChanged();
     cueStates.invalidate();
     // The cues manifest is a different audience — a Home Assistant integration
     // that is not a browser and does not read `automation:rules`. It watches a

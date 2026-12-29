@@ -48,11 +48,12 @@ const PAYLOAD = {
   health: [],
 };
 
-async function mount(t: TestContext, payload: unknown, onSetUpNew: (d: unknown) => void = () => {}) {
+async function mount(t: TestContext, payload: unknown, onSetUpNew: (d: unknown) => void = () => {}, connected: string[] = []) {
   const net = fakeNetwork(
     {
       // The listing as the server sends it, with what a payload here leaves out.
       "GET /api/devices": { updates: [], updatesListeningFor: null, ...(payload as object) },
+      "GET /api/displays/presence": { connected, rev: 1, lastSeen: [] },
       // The page holds a scan open while it is on screen, and claims on the operator's word.
       "POST /api/devices/scan": { scanning: true },
       "POST /api/devices/claim": { ok: true, displaced: null, outputId: "display-2" },
@@ -87,6 +88,11 @@ test("an output already set up says which screen, and the mode it sends", async 
   await mount(t, PAYLOAD);
   assert.ok(screen.getByText(/Set up as .Main stage left. · 1080p50/), "the dimmed row did not name its screen and mode");
   assert.ok(screen.getByText("Offline"), "no page is showing it");
+});
+
+test("an output whose screen has a page open reads Showing, with nothing pushed", async (t) => {
+  await mount(t, PAYLOAD, undefined, ["display-1"]);
+  assert.ok(screen.getByText("Showing"));
 });
 
 test("says what each waiting output is", async (t) => {

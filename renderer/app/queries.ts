@@ -13,8 +13,20 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { invoke as ipc } from "../lib/api";
+import { logReadFailure } from "../lib/client-log";
 import { STAGE_STATE_KEY } from "../main/use-stage-state";
 import type { WirelessChannel } from "../settings/types";
+
+/** A list read that puts its own failure on /log, once per failure however many
+ *  components draw the list, and still rejects so the query holds the error. */
+async function loggedRead<T>(what: string, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (err) {
+    logReadFailure("settings", what, err);
+    throw err;
+  }
+}
 
 export const QUERY_KEYS = {
   /** Kept by the stage-state store (main/use-stage-state.ts), which reads and
@@ -42,7 +54,7 @@ export const QUERY_KEYS = {
 export function useServiceTypes(stageState: StageState | undefined) {
   return useQuery({
     queryKey: QUERY_KEYS.serviceTypes,
-    queryFn: () => ipc<ServiceTypeDTO[]>("stage:listServiceTypes"),
+    queryFn: () => loggedRead("the service types", () => ipc<ServiceTypeDTO[]>("stage:listServiceTypes")),
     enabled: !!stageState?.pcoConfigured,
   });
 }
@@ -54,9 +66,9 @@ export function usePlans(stageState: StageState | undefined) {
     queryKey: QUERY_KEYS.plans(serviceTypeId),
     queryFn: () =>
       serviceTypeId
-        ? ipc<PlanDTO[]>("stage:listPlans", { serviceTypeId })
+        ? loggedRead("the plans", () => ipc<PlanDTO[]>("stage:listPlans", { serviceTypeId }))
         : Promise.resolve([]),
-    enabled: !!serviceTypeId,
+    enabled: !!stageState?.pcoConfigured && !!serviceTypeId,
   });
 }
 
@@ -104,7 +116,7 @@ export function useLayoutTemplates() {
 export function useSlotPresets() {
   return useQuery({
     queryKey: QUERY_KEYS.slotPresets,
-    queryFn: () => ipc<SlotPreset[]>("presets:list"),
+    queryFn: () => loggedRead("the saved layouts", () => ipc<SlotPreset[]>("presets:list")),
   });
 }
 

@@ -23,6 +23,9 @@ export class FakeHls {
    *  liveSyncPosition null (no playlist yet) means catchUp never jumps. */
   targetLatency: number | null = 1.5;
   liveSyncPosition: number | null = null;
+  /** The playlist's sounds, and which one is playing. */
+  audioTracks: { channels?: string }[] = [];
+  audioTrack = 0;
   readonly config: Record<string, unknown>;
   private listeners: Listener[] = [];
   constructor(config: Record<string, unknown> = {}) {

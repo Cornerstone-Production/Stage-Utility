@@ -2,7 +2,7 @@
 // End at the latest moment the occurrence's records show the service running.
 // See repairOldBootCloses for records left half-closed by an earlier boot repair.
 
-import type { ServiceAttendance, ServiceSplHistory, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
+import type { ServiceAttendance, ServiceSplHistory, ServiceTimeline } from "../types/stage.js";
 import { attendanceStore } from "./attendance-store.js";
 import { errorMessage } from "./errors.js";
 import { historyRepairsStore } from "./history-repairs-store.js";
@@ -19,12 +19,6 @@ interface OpenRecord {
   items?: { startedAt?: string; endedAt?: string | null }[];
 }
 
-/** The items of a stored record, as far as they can be read: an imported or
- *  hand-edited file need not carry an array of objects. */
-function itemsOf<I>(rec: { items?: unknown }): I[] {
-  return Array.isArray(rec.items) ? (rec.items.filter((it) => it != null && typeof it === "object") as I[]) : [];
-}
-
 /** Best "end" for an orphan from its own stamps = the latest timestamp it holds
  *  (last sample / item), falling back to when it started — never a boot-time
  *  "now" that could be days later than the real end. */
@@ -35,7 +29,7 @@ function latestOwnMs(rec: OpenRecord): number {
     const p = s ? Date.parse(s.t) : NaN;
     if (Number.isFinite(p) && p > best) best = p;
   }
-  for (const it of itemsOf<{ startedAt?: string; endedAt?: string | null }>(rec)) {
+  for (const it of rec.items ?? []) {
     for (const v of [it.endedAt, it.startedAt]) {
       const p = v ? Date.parse(v) : NaN;
       if (Number.isFinite(p) && p > best) best = p;
@@ -158,7 +152,7 @@ export async function repairBootCloseGaps(only?: ReadonlySet<string>): Promise<G
 
   for (const rec of await splHistoryStore.list()) {
     if (rec.endedAt == null || !wanted(rec.serviceKey)) continue;
-    const gap = itemsOf<ServiceSplHistory["items"][number]>(rec).filter((it) => it.endedAt == null);
+    const gap = rec.items.filter((it) => it.endedAt == null);
     if (gap.length === 0) continue;
     if (gap.length > 1) {
       leave(rec.serviceKey, `${gap.length} items with no end, more than the one any close leaves`);
@@ -173,7 +167,7 @@ export async function repairBootCloseGaps(only?: ReadonlySet<string>): Promise<G
 
   for (const rec of await serviceTimelineStore.list()) {
     if (rec.endedAt == null || !wanted(rec.serviceKey)) continue;
-    const items = itemsOf<ServiceTimelineItem>(rec);
+    const { items } = rec;
     const unmeasured = items.filter(
       (it) => it.endedAt == null || (it.actualDurationSec == null && Number.isFinite(Date.parse(it.startedAt))),
     );
@@ -325,15 +319,15 @@ export async function closeOpenRecords(
   }
   for (const rec of await openRecords(splHistoryStore, (await splHistoryStore.list()).filter((r) => wanted(r.serviceKey)))) {
     const end = endFor(rec, witness);
-    stampItemEnds(itemsOf(rec), end.iso);
+    stampItemEnds(rec.items, end.iso);
     rec.endedAt = end.iso;
     await save("spl", (r) => splHistoryStore.upsert(r), rec, end);
   }
   for (const rec of await openRecords(serviceTimelineStore, (await serviceTimelineStore.list()).filter((r) => wanted(r.serviceKey)))) {
     const end = endFor(rec, witness);
     if (end.measured) {
-      closeTimelineItems(itemsOf(rec), end.iso);
-    } else if (stampItemEnds(itemsOf(rec), end.iso) > 0) {
+      closeTimelineItems(rec.items, end.iso);
+    } else if (stampItemEnds(rec.items, end.iso) > 0) {
       // Nothing saw the last item run past its own start, so its length is
       // unknown, and stays null rather than reading as a two-second item.
       console.log(

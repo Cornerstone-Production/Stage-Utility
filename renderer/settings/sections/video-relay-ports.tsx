@@ -15,7 +15,8 @@ import { plural } from "@main/services/plural";
 import { feedStatus, isStreaming, type VideoPorts, type VideoState } from "@main/types/video";
 
 import { invoke } from "../../lib/api";
-import { useVideoState } from "../../main/video/use-video-state";
+import { useVideoStatus } from "../../main/video/use-video-state";
+import { listLoadState } from "../../components/integration-row-list";
 import { Button, ErrorNote, Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, NumberInput, confirm } from "../../components/ui";
 import { settingText } from "./advanced-settings";
 
@@ -76,12 +77,14 @@ function liveFeedCount(state: VideoState): number {
 }
 
 export function VideoRelayPortsPanel() {
-  const state = useVideoState();
+  const { value: state, failed, error, retry } = useVideoStatus();
   if (!state?.ports) {
+    // A failed read says so, with Retry; a read still in flight is the spinner.
+    const read = listLoadState({ loading: !failed, error: failed ? error : null, hasRows: false, onRetry: retry, noun: "the video relay ports" });
     return (
       // No data-setting-id: the id marks the real form, so a test that counts drawn
       // rows cannot be satisfied by this placeholder.
-      <p className="px-4 py-3 text-caption1 text-fg-muted">Loading…</p>
+      <div className="px-4">{read}</div>
     );
   }
   return <VideoRelayPortsForm initialPorts={state.ports} liveFeeds={liveFeedCount(state)} />;

@@ -10,7 +10,7 @@ import { invoke } from "../../lib/api";
 import { errorMessage } from "@main/services/errors";
 import { useNameDraft } from "../../lib/use-name-draft";
 import { screensShowing, viewCanBeControlSurface, viewShownInSidebar, viewSurface, type ViewSurface } from "@main/types/views";
-import { SURFACE_COPY } from "../screen-role-confirm";
+import { SURFACE_COPY, surfaceCopy } from "../screen-role-confirm";
 import { ChoiceCard, DangerButton, NameInput, OutlineButton, PanelFooter, Section, SidebarRow } from "./screen-panel-parts";
 import type { PanelTarget, ScreenPanelActions } from "./screen-settings-panel";
 import { logFailure } from "../../lib/report-failure";
@@ -54,7 +54,7 @@ export function ViewBody({ view, outputs, actions }: { view: View; outputs: Outp
           <div role="group" aria-label="What this view is" className="grid grid-cols-2 gap-2">
             <ChoiceCard
               title="Wall view"
-              hint={SURFACE_COPY.display.card}
+              hint={surfaceCopy({ kind: view.kind, surface: "display" }).card}
               pressed={surface === "display"}
               onChoose={() => choose("display")}
             />
@@ -96,7 +96,7 @@ export function ViewBody({ view, outputs, actions }: { view: View; outputs: Outp
                 ))}
               </div>
               <p className="mt-1.5 text-caption1 text-fg-subtle">
-                {surface === "console" ? "Buttons work on each of these." : "Read-only on each of these."} Click one to jump to it.
+                {surfaceCopy(view).shownOn} Click one to jump to it.
               </p>
             </>
           ) : (

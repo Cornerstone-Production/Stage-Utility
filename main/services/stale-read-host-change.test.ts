@@ -130,7 +130,7 @@ test("Resi: a sign-in for the replaced account does not leave its token behind",
   await settle();
 
   assert.equal(
-    (resiService as unknown as { token: string | null }).token,
+    (resiService as unknown as { client: { token: string | null } }).client.token,
     "new-token",
     "the replaced account's token was cached for the new one",
   );
@@ -311,7 +311,7 @@ async function twoResiAccounts(t: TestContext, holdAt: string, fail = false, bef
   return {
     reports,
     latest: () => resiService.getLatest(),
-    peek: resiService as unknown as { customerId: string | null; events: unknown[]; token: string | null },
+    peek: (resiService as unknown as { client: { customerId: string | null; events: unknown[]; token: string | null } }).client,
   };
 }
 
@@ -326,7 +326,7 @@ test("Resi: a status read of the replaced account goes no further, so it cannot 
   // account's list (read with the old token) out of the new account's cache.
   const { resiService } = await import("./resi-service.js");
   const { peek } = await twoResiAccounts(t, "/encoders/status", false, () => {
-    (resiService as unknown as { eventsFetchedAt: number }).eventsFetchedAt = 0;
+    (resiService as unknown as { client: { eventsFetchedAt: number } }).client.eventsFetchedAt = 0;
   });
   assert.deepEqual(peek.events, [{ account: "new" }], "the replaced account's broadcast list was cached for the new one");
 });

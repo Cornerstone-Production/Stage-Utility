@@ -85,8 +85,9 @@ function stubVideoState(state: VideoState): void {
   currentVideoState = state;
 }
 let groupsReadFails = false;
-const idle = idleReads("GET /api/messages");
+const idle = idleReads("GET /api/displays/presence", "GET /api/messages");
 const net = fakeNetwork({
+  ...idle,
   "GET /api/devices": { scanning: false, seen: [], matches: {}, bound: [] },
   "GET /api/messages": () => {
     if (groupsReadFails) throw new TypeError("Failed to fetch");
@@ -266,7 +267,7 @@ test("a feed with a 720p address: the card says what plays, why it is the full f
     state.feeds[0]!.substream = { play: { via: "relay", whep: "/video/program_720p/whep", hls: "/video/program_720p/index.m3u8" }, status: { state: "standby" } };
     stubVideoState(state);
     const { container } = await mountInAct(render,
-      React.createElement(OutputsSection, { stageState: stageStateWith([output]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
+      React.createElement(OutputsSection, { serviceTypesRead: undefined, stageState: stageStateWith([output]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
     );
     await eventually(() => assert.ok(screen.getByText(/Struggling with Program \(IMAG\)\./)));
     return container.textContent!;
@@ -305,7 +306,7 @@ test("OutputsSection shows the struggling feed's box, correctly naming it from v
     ]),
   );
   await mountInAct(render, 
-    React.createElement(OutputsSection, { stageState: stageStateWith([OUTPUT]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
+    React.createElement(OutputsSection, { serviceTypesRead: undefined, stageState: stageStateWith([OUTPUT]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
   );
 
   await eventually(() => assert.ok(screen.getByText(/Struggling with Program \(IMAG\)\./)));
@@ -321,7 +322,7 @@ test("OutputsSection still draws the screen and its struggle box when the messag
     ]),
   );
   await mountInAct(render,
-    React.createElement(OutputsSection, { stageState: stageStateWith([OUTPUT]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
+    React.createElement(OutputsSection, { serviceTypesRead: undefined, stageState: stageStateWith([OUTPUT]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
   );
 
   await eventually(() => assert.ok(screen.getByText(/Struggling with Program \(IMAG\)\./)));
@@ -344,7 +345,7 @@ test("OutputsSection builds the box from the pair's episode, not its live window
     ]),
   );
   await mountInAct(render, 
-    React.createElement(OutputsSection, { stageState: stageStateWith([OUTPUT]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
+    React.createElement(OutputsSection, { serviceTypesRead: undefined, stageState: stageStateWith([OUTPUT]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
   );
 
   await eventually(() => assert.ok(screen.getByText(/Struggling with Program \(IMAG\)\./)));
@@ -366,7 +367,7 @@ test("OutputsSection routes each screen's own struggles to its own card — a se
     ]),
   );
   await mountInAct(render, 
-    React.createElement(OutputsSection, { stageState: stageStateWith([OUTPUT, OTHER]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
+    React.createElement(OutputsSection, { serviceTypesRead: undefined, stageState: stageStateWith([OUTPUT, OTHER]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
   );
 
   await eventually(() => assert.ok(screen.getByText(/Struggling with Program \(IMAG\)\./)));
@@ -388,7 +389,7 @@ test("OutputsSection routes each screen's own struggles to its own card — a se
 test("OutputsSection shows no struggle box for any screen before video:state has hydrated struggling data", async () => {
   stubVideoState(videoState([]));
   await mountInAct(render, 
-    React.createElement(OutputsSection, { stageState: stageStateWith([OUTPUT]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
+    React.createElement(OutputsSection, { serviceTypesRead: undefined, stageState: stageStateWith([OUTPUT]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
   );
   await eventually(() => assert.ok(screen.getByText("Nothing assigned"))); // the unrouted-screen placeholder — proof the card mounted
   assert.equal(screen.queryByText(/Struggling with/) === null, true);
@@ -406,7 +407,7 @@ test("OutputsSection builds the lagging box from the pair's EPISODE — the wors
     ]),
   );
   await mountInAct(render, 
-    React.createElement(OutputsSection, { stageState: stageStateWith([OUTPUT, OTHER]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
+    React.createElement(OutputsSection, { serviceTypesRead: undefined, stageState: stageStateWith([OUTPUT, OTHER]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
   );
 
   await eventually(() => assert.ok(screen.getByText("Holding 3.2 s of Program (IMAG) in its own buffer.")));
@@ -476,7 +477,7 @@ test("a view-not-on-a-screen card's preview runs edge to edge the same way", asy
   const view = { id: "v9", name: "Orphan board", kind: "slots" } as unknown as NonNullable<Parameters<typeof OutputsSection>[0]["stageState"]["views"]>[number];
   const state = { outputs: [], views: [view], iconColors: {}, publicUrl: "" } as unknown as Parameters<typeof OutputsSection>[0]["stageState"];
   const { container } = render(
-    React.createElement(OutputsSection, { stageState: state, handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {}, onEditLayout: () => {} }),
+    React.createElement(OutputsSection, { serviceTypesRead: undefined, stageState: state, handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {}, onEditLayout: () => {} }),
   );
   await eventually(() => assert.ok(container.querySelector("iframe"), "the preview never mounted"));
   assertBleeds(container.querySelector("iframe")!, "unassigned view card");

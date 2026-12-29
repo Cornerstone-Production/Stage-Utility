@@ -8,6 +8,7 @@
 // The failure is logged under the panel's tag.
 
 import { useEffect, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { Loader2Icon, PlusIcon, XCircleIcon } from "lucide-react";
 
 import { errorMessage } from "@main/services/errors";
@@ -41,6 +42,18 @@ export function listLoadState(o: { loading: boolean; error: unknown; hasRows: bo
   }
   return null;
 }
+
+/** listLoadState's arguments (all but the noun) for a list that is a query: loading
+ *  while a read is in flight, rows once ANY answer has landed, empty included, so a
+ *  refresh that fails leaves what is on screen. A query that is switched off keeps the
+ *  error it last had, so a caller whose query can be disabled hands this nothing while
+ *  it is, and says what it says for "not set up". */
+export function queryReadState(q: Pick<UseQueryResult<unknown>, "isFetching" | "error" | "data" | "refetch">) {
+  return { loading: q.isFetching, error: q.error, hasRows: q.data !== undefined, onRetry: (): void => void q.refetch() };
+}
+
+/** What a list's read is doing, for a component that is handed the list. */
+export type ListRead = ReturnType<typeof queryReadState>;
 
 /** Puts a failed list read on /log, once per failure: `could not load {noun}`. */
 export function useLogLoadFailure(tag: string, noun: string, error: unknown): void {

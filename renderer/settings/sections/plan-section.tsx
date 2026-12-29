@@ -22,14 +22,17 @@ import { ChecklistSources } from "./checklist-sources";
 import { ExportPlanDialog } from "./export-plan-dialog";
 import { useSentValue } from "../../lib/use-sent-pair";
 import { nextAllowedTypes } from "./plan-allowed-types";
+import { listLoadState } from "../../components/integration-row-list";
 
 export function PlanSection({
   stageState,
   serviceTypes,
+  serviceTypesRead,
   plans,
+  plansRead,
   isRefreshing,
   handlers,
-}: Pick<SectionProps, "stageState" | "serviceTypes" | "plans" | "isRefreshing" | "handlers">) {
+}: Pick<SectionProps, "stageState" | "serviceTypes" | "serviceTypesRead" | "plans" | "plansRead" | "isRefreshing" | "handlers">) {
   const [exporting, setExporting] = useState(false);
   const allowed = stageState.allowedServiceTypeIds ?? [];
   // The list the last toggle sent, until the state's own list changes: two quick
@@ -37,6 +40,10 @@ export function PlanSection({
   const sentAllowed = useSentValue(stageState.allowedServiceTypeIds);
   const visibleServiceTypes =
     allowed.length === 0 ? serviceTypes : serviceTypes.filter((st) => allowed.includes(st.id));
+  // A list that is unread, or that failed, is not an empty one: each picker says so
+  // in place of "No types found" / "No plans found".
+  const typesUnread = serviceTypesRead && listLoadState({ ...serviceTypesRead, noun: "the service types" });
+  const plansUnread = plansRead && listLoadState({ ...plansRead, noun: "the plans" });
 
   // Toggle which service types are "active" — the ones auto plan mode follows and
   // the manual picker is limited to. An empty allowed-list means "all active".
@@ -84,24 +91,26 @@ export function PlanSection({
               <FieldContent>
                 <FieldLabel>Service type</FieldLabel>
               </FieldContent>
-              <Select
-                value={stageState.serviceTypeId ?? ""}
-                onValueChange={handlers.handleServiceTypeChange}
-                disabled={visibleServiceTypes.length === 0}
-              >
-                <SelectTrigger className="w-full sm:w-52">
-                  <SelectValue
-                    placeholder={visibleServiceTypes.length === 0 ? "No types found" : "Select…"}
-                  />
-                </SelectTrigger>
-                <SelectContent>
-                  {visibleServiceTypes.map((st) => (
-                    <SelectItem key={st.id} value={st.id}>
-                      {st.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              {typesUnread ?? (
+                <Select
+                  value={stageState.serviceTypeId ?? ""}
+                  onValueChange={handlers.handleServiceTypeChange}
+                  disabled={visibleServiceTypes.length === 0}
+                >
+                  <SelectTrigger className="w-full sm:w-52">
+                    <SelectValue
+                      placeholder={visibleServiceTypes.length === 0 ? "No types found" : "Select…"}
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {visibleServiceTypes.map((st) => (
+                      <SelectItem key={st.id} value={st.id}>
+                        {st.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </Field>
           )}
 
@@ -112,26 +121,28 @@ export function PlanSection({
                 <FieldLabel>Plan</FieldLabel>
                 <FieldDescription>Upcoming services, plus the last 30 days.</FieldDescription>
               </FieldContent>
-              <Select
-                value={stageState.planId ?? ""}
-                onValueChange={handlers.handlePlanChange}
-                disabled={plans.length === 0}
-              >
-                <SelectTrigger className="w-full sm:w-52">
-                  <SelectValue placeholder={plans.length === 0 ? "No plans found" : "Select plan…"} />
-                </SelectTrigger>
-                <SelectContent>
-                  {plans.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.title}
-                      {p.dates ? ` — ${p.dates}` : ""}
-                      {/* Flagged by the server, which built the list — last Sunday
-                          and next Sunday would otherwise read identically. */}
-                      {p.past && <span className="text-fg-subtle"> · past</span>}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              {plansUnread ?? (
+                <Select
+                  value={stageState.planId ?? ""}
+                  onValueChange={handlers.handlePlanChange}
+                  disabled={plans.length === 0}
+                >
+                  <SelectTrigger className="w-full sm:w-52">
+                    <SelectValue placeholder={plans.length === 0 ? "No plans found" : "Select plan…"} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {plans.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.title}
+                        {p.dates ? ` — ${p.dates}` : ""}
+                        {/* Flagged by the server, which built the list — last Sunday
+                            and next Sunday would otherwise read identically. */}
+                        {p.past && <span className="text-fg-subtle"> · past</span>}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </Field>
           )}
 

@@ -9,6 +9,8 @@ import { scrub, scrubCause } from "../scrub.js";
 import { stageController } from "../stage-controller.js";
 import { integrationManager } from "../integration-manager.js";
 import { obsService } from "../obs-service.js";
+import { resiDevices } from "../resi-devices.js";
+import { RESI_HISTORY_DAYS, resiHistory } from "../resi-history-store.js";
 import { resiService } from "../resi-service.js";
 import { youtubeService } from "../youtube-service.js";
 import { pvpService } from "../pvp-service.js";
@@ -111,6 +113,43 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "GET" && pathname === "/api/resi/status") {
       json(res, resiService.getLatest());
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/resi/devices") {
+      json(res, resiDevices.getLatest());
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/resi/history") {
+      const minutes = c.url.searchParams.has("minutes") ? queryNumber(c.url, "minutes") : 15;
+      const most = RESI_HISTORY_DAYS * 24 * 60;
+      if (minutes === null || !Number.isInteger(minutes) || minutes < 1 || minutes > most) {
+        error(res, `minutes must be a whole number from 1 to ${most}`);
+        return;
+      }
+      json(res, await resiHistory.read(minutes));
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/resi/playback") {
+      const kind = c.url.searchParams.get("kind");
+      if (kind !== "encoder" && kind !== "decoder") {
+        error(res, 'kind must be "encoder" or "decoder"');
+        return;
+      }
+      const at = resiDevices.playback(kind, c.url.searchParams.get("id") ?? "");
+      if (at) json(res, at);
+      else error(res, "No running stream was found for this device", 404);
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/resi/inventory") {
+      try {
+        json(res, await integrationManager.getResiInventory());
+      } catch (err) {
+        error(res, errorMessage(err), 502);
+      }
       return;
     }
 

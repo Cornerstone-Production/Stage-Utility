@@ -782,6 +782,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |
 | `main/services/item-counted.ts` | Does this recorded item count toward the service timers? (an operator's setting wins; unset leaves buffer and pre-service items out; the History page and a History merge read it) | `isCountedItem`, `isBufferItem`, `isPreServiceItem` |
 | `main/services/kept-entries.ts` | Which entries of a stored list its store keeps aside, and naming them (the store's line, a backup's line, a restore's reply; `restoreKept` in `restore-check.ts` restores them as they are) | `idProblem`, `unreadIn`, `describeKept` |
+| `main/services/keyed-record-store.ts` | One file per recorded service; a stored record as its readers get it (`asRead`: an `items` entry that is not an object set aside in `unreadableItems`) and as its file and a backup hold it (`asStored`) | `KeyedRecordStore` |
 | `main/services/live-service-gate.ts` | Is a service running, or is Live on an item? Did one start or stop? Is a start near? Should a recorder record? | `serviceRunning`, `inLiveItem`, `serviceStarted`, `serviceStopped`, `nearStart` with `countdownStartMs`, `shouldRecordLive`; `asPcoLive` for a pco:live channel payload |
 | `main/services/parse-json.ts` | Parsing JSON from a file or an answer: the failure says where, never what | `parseJson`, `parseJsonResponse` (in place of `res.json()`) |
 | `main/services/pco-http.ts` | A request to Planning Center: its auth header, version pin, concurrency gate, rate limit and retry. The one transport for Services, Live, People and Calendar | `pcoHttp` |
@@ -804,6 +805,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/slot-shape.ts` | Is a stored slot, or an entry of presets.json, one a reader can use? (what is not is skipped, said once, and kept in the file) | `readableSlots`, `readablePresets`, `isSavedLayout` |
 | `main/services/slug.ts` | Text to a slug | `slugText` |
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
+| `main/services/timecode.ts` | A device's `HH:MM:SS.mmm` as milliseconds | `timecodeToMs` |
 | `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry; whether a promise settles within a time | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs`, `settles` |
 | `main/services/uid.ts` | A new id in the browser (the renderer imports it as `@main/services/uid`) | `uid` |
 | `main/services/video/bundle-feeds.ts` | What an import does with each video feed in a file of views: used, added under which id and name, or left to the feed here (the review and the import both ask it) | `planBundleFeeds`, `toBundleFeed` |

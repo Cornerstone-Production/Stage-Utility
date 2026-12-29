@@ -106,6 +106,7 @@ const fake = fakeNetwork({
   [`POST ${RESI}/api/v3/auth/token`]: resi({ access_token: "FAKE-token-0001", expires_in: 3600 }),
   [`GET ${RESI}/api_v2.svc/users/me`]: resi({ customerId: "cust-1" }),
   [`GET ${RESI}/api/v3/customers/cust-1/encoders/status?wide`]: resi([]),
+  [`GET ${RESI}/api/v3/customers/cust-1/venuedecoders`]: resi([]),
 });
 
 afterEach(() => {
@@ -186,7 +187,7 @@ describe("Resi, a cloud integration with its fetch stubbed", () => {
     const during = urls().length;
     await quiet();
     assert.equal(urls().length, during, "a poll started after the Test");
-    assert.equal(during, 3, `the Test asked ${JSON.stringify(urls())}`);
+    assert.equal(during, 4, `the Test asked ${JSON.stringify(urls())}`);
   });
 
   it("switched off, a refusal is answered and the row reads the error with its full message", async () => {

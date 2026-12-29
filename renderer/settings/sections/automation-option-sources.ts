@@ -95,6 +95,8 @@ export interface OptionSourceAnswers {
    *  that predates the field, and the notice is simply not shown then — the
    *  renderer must keep working against the older answer. */
   propresenterMacros?: { items?: Option[]; unreachable?: string[] };
+  /** The watched encoders. */
+  resiEncoders?: { items?: Option[] };
   serviceTypes?: { id: string; name: string }[];
   /** Whether Planning Center has credentials at all. `undefined` while stage
    *  state is still in flight, which is NOT the same as false: reading it as
@@ -134,6 +136,7 @@ export function buildOptionSources(a: OptionSourceAnswers): OptionSources {
       options: list(a.propresenterMacros?.items),
       notice: macrosNotice(list(a.propresenterMacros?.unreachable)),
     },
+    "resi-encoders": { options: list(a.resiEncoders?.items) },
     // The VALUE is Planning Center's service-type id, which is what
     // `service.type-is` compares `ctx.serviceTypeId` against. Ids are stable in
     // PCO, unlike a plan item's, so one picked today still means this service
@@ -199,17 +202,19 @@ export const OPTION_SOURCE_KEYS = Object.keys(buildOptionSources({})) as OptionS
  */
 const OPTION_SOURCE_STALE_MS = 30_000;
 
-/** One option-source read: the query key is the channel, in all six. A plain
- *  function that calls the hook, so the six calls keep their order. */
-function useSourceQuery<T>(channel: IpcChannel) {
+/** One option-source read: the query key is the channel, in every one. A plain
+ *  function that calls the hook, so the calls keep their order. */
+function useSourceQuery<T>(channel: IpcChannel, enabled = true) {
   return useQuery({
     queryKey: [channel],
     queryFn: () => invoke<T>(channel),
     staleTime: OPTION_SOURCE_STALE_MS,
+    enabled,
   });
 }
 
-export function useOptionSources(): OptionSources {
+/** `resi`: whether Resi is set up, on a page that shows triggers. Only triggers name an encoder. */
+export function useOptionSources({ resi = false }: { resi?: boolean } = {}): OptionSources {
   const { data: rosstalkTargets } = useSourceQuery<{ targets: { id: string; name: string }[] }>("rosstalk:targets");
   const { data: rosstalkCommands } = useSourceQuery<{ id: string; label: string }[]>("rosstalk:commands");
   // Local config, so this costs no network — the same shape as rosstalk-targets
@@ -220,6 +225,7 @@ export function useOptionSources(): OptionSources {
   const { data: propresenterMacros } = useSourceQuery<{ items: Option[]; unreachable?: string[] }>(
     "automation:propresenter-macros",
   );
+  const { data: resiEncoders } = useSourceQuery<{ items: Option[] }>("automation:resi-encoders", resi);
   // Local config, no network. Settings -> Messages invalidates this key when it
   // saves; a group added from another window reaches the list once the 30 seconds
   // pass.
@@ -241,6 +247,7 @@ export function useOptionSources(): OptionSources {
         planItems,
         propresenterInstances,
         propresenterMacros,
+        resiEncoders,
         serviceTypes,
         outputs,
         pcoConfigured,
@@ -254,6 +261,7 @@ export function useOptionSources(): OptionSources {
       planItems,
       propresenterInstances,
       propresenterMacros,
+      resiEncoders,
       serviceTypes,
       outputs,
       pcoConfigured,

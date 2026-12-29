@@ -51,15 +51,12 @@ export function withDefaults<T extends object>(rows: readonly T[], defaults: Par
   });
 }
 
-/** What a buffered repeater panel is told about itself. */
-interface RepeaterRowsOptions<T extends object> {
-  /** The integration the rows belong to, and the config key they are stored under. */
+/** What a panel that buffers one config key behind its own Save is told about itself. */
+interface PanelSaveOptions {
+  /** The integration the value belongs to, and the config key it is stored under. */
   integrationId: string;
   configKey: string;
-  state: IntegrationState;
   onStateChange: (next: IntegrationState) => void;
-  /** Optional fields the editor always shows; see withDefaults. */
-  defaults?: Partial<T>;
   /** The id the panel reports its unsaved buffer under. */
   unsavedId: string;
   /** The success toast ("TSL feeds saved."). */
@@ -69,32 +66,26 @@ interface RepeaterRowsOptions<T extends object> {
   failedWhat: string;
 }
 
+interface RepeaterRowsOptions<T extends object> extends PanelSaveOptions {
+  state: IntegrationState;
+  /** Optional fields the editor always shows; see withDefaults. */
+  defaults?: Partial<T>;
+}
+
 /**
- * The buffer, the row edits, the Save and the unsaved-work report of a repeater
- * panel that holds its rows behind a Save button: the Ross TSL feeds and the extra
- * ProPresenter instances. What differs between them is the row, its editor and its
- * nouns, and those stay in the panels.
+ * The Save and the unsaved-work report of a panel that holds one config key.
  *
  * `save` says whether it landed, because a false must not be followed by a close.
- * The rows live here and not in the dialog's form, and the key is not in the
- * descriptor's configSchema, so the dialog cannot see them: the panel reports the
- * buffer upward through useReportUnsavedWork or Escape throws a half-built row away.
+ * The value lives in the panel and not in the dialog's form, and the key is not in the
+ * descriptor's configSchema, so the dialog cannot see it: the panel reports the
+ * buffer upward through useReportUnsavedWork or Escape throws the edit away.
  */
-export function useRepeaterRows<T extends { id: string }>(o: RepeaterRowsOptions<T>) {
-  const saved = o.state.config[o.configKey];
-  const initial = withDefaults(Array.isArray(saved) ? (saved as T[]) : [], o.defaults ?? {});
-  const [rows, setRows] = useState<T[]>(initial);
+export function usePanelSave(o: PanelSaveOptions, value: unknown, dirty: boolean) {
   const [saving, setSaving] = useState(false);
-
-  const update = (idx: number, patch: Partial<T>) => setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
-  const remove = (idx: number) => setRows((prev) => prev.filter((_, i) => i !== idx));
-  /** `make` sees the rows so far, to number or name the new one. */
-  const add = (make: (prev: readonly T[]) => T) => setRows((prev) => [...prev, make(prev)]);
-
   async function save(): Promise<boolean> {
     setSaving(true);
     try {
-      await applyReplyUnlessPushed("integrations:state-changed", () => invoke<IntegrationState>("integrations:setConfig", { id: o.integrationId, config: { [o.configKey]: rows } }), o.onStateChange);
+      await applyReplyUnlessPushed("integrations:state-changed", () => invoke<IntegrationState>("integrations:setConfig", { id: o.integrationId, config: { [o.configKey]: value } }), o.onStateChange);
       toast.success(o.savedToast);
       return true;
     } catch (err) {
@@ -104,7 +95,24 @@ export function useRepeaterRows<T extends { id: string }>(o: RepeaterRowsOptions
       setSaving(false);
     }
   }
+  useReportUnsavedWork(o.unsavedId, dirty, save);
+  return { save, saving };
+}
 
-  useReportUnsavedWork(o.unsavedId, !sameRows(rows, initial), save);
-  return { rows, update, remove, add, save, saving };
+/**
+ * The buffer and the row edits of a repeater panel, over usePanelSave: the Ross TSL
+ * feeds and the extra ProPresenter instances. What differs between them is the row,
+ * its editor and its nouns, and those stay in the panels.
+ */
+export function useRepeaterRows<T extends { id: string }>(o: RepeaterRowsOptions<T>) {
+  const saved = o.state.config[o.configKey];
+  const initial = withDefaults(Array.isArray(saved) ? (saved as T[]) : [], o.defaults ?? {});
+  const [rows, setRows] = useState<T[]>(initial);
+
+  const update = (idx: number, patch: Partial<T>) => setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  const remove = (idx: number) => setRows((prev) => prev.filter((_, i) => i !== idx));
+  /** `make` sees the rows so far, to number or name the new one. */
+  const add = (make: (prev: readonly T[]) => T) => setRows((prev) => [...prev, make(prev)]);
+
+  return { rows, update, remove, add, ...usePanelSave(o, rows, !sameRows(rows, initial)) };
 }

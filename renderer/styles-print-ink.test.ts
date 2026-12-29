@@ -1,7 +1,8 @@
-// A stage plot printed from the dark app is white paper in dark ink, and a
-// variant on a type-scale class exists in the stylesheet.
+// A stage plot printed from the dark app is white paper in dark ink, live text is a
+// dark green in the light app only, and a variant on a type-scale class exists in
+// the stylesheet.
 //
-// Both were silent. `.stageplots-paper` redefined `--su-fg-soft` and
+// All were silent. `.stageplots-paper` redefined `--su-fg-soft` and
 // `--su-fg-subtle`, but the legend reads them through `text-fg-soft` and
 // `text-fg-subtle`, which resolve `--color-fg-soft: var(--su-fg-soft)` on :root,
 // where the dark theme's value wins: near-white text on white paper. And
@@ -31,7 +32,7 @@ before(async () => {
     base: BASE,
     onDependency() {},
   });
-  css = compiler.build(["text-fg-soft", "text-fg-subtle", "text-footnote", "sm:text-caption1"]);
+  css = compiler.build(["text-fg-soft", "text-fg-subtle", "text-footnote", "sm:text-caption1", "text-live-11", "text-green-11"]);
 });
 
 /** What `text-fg-soft` and the like finally read, on an element of this class under <html class>. */
@@ -52,6 +53,21 @@ describe("a printed stage plot's ink, whatever the app theme", () => {
       });
     }
   }
+});
+
+describe("live text", () => {
+  const live = (htmlClass: string, elementClass = "") => resolved(htmlClass, elementClass, "--color-live-11");
+
+  it("is the light theme's green in the light app: the pale one is 1.4:1 on white", () => {
+    assert.equal(live(""), resolved("", "", "--color-green-11"));
+    assert.notEqual(live(""), live("dark"));
+  });
+
+  it("is the pale green in the dark app, on a kiosk, and on a kiosk surface in the light app", () => {
+    for (const [where, value] of [["dark", live("dark")], ["kiosk", live("dark kiosk")], ["a kiosk surface", live("", "kiosk-surface")]]) {
+      assert.equal(value, "#86efac", where);
+    }
+  });
 });
 
 describe("a variant on a type-scale class", () => {

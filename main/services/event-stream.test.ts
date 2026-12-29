@@ -43,6 +43,7 @@ const HELLO_BURST = [
   "pvp:status",
   "scores:status",
   "resi:status",
+  "resi:devices",
   "youtube:status",
   "update:status",
   "companion:signals",
