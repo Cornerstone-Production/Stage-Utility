@@ -85,6 +85,15 @@ describe("focus after a dialog closes", () => {
     await focusIs("Elsewhere");
   });
 
+  test("a caller that prevents the default and focuses nothing is left alone", async () => {
+    let asked = 0;
+    render(<Opened kind="content" onCloseAutoFocus={(e) => { asked++; e.preventDefault(); }} />);
+    await use("Open");
+    await escape();
+    await eventually(() => assert.equal(asked, 1));
+    assert.equal(focused(), "page");
+  });
+
   test("a field the dialog's own answer opened keeps the focus it took", async () => {
     // New board: Create closes the dialog and opens the new board's name, ready to type over.
     let blurred = 0;

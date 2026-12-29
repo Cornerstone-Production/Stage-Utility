@@ -14,7 +14,8 @@ const WATCH_MS = 20_000;
 
 /** `el` and what is around it, nearest first. A dropdown menu's item goes with its menu,
  *  so the button that opened the menu, which Radix names in aria-labelledby, stands for
- *  it. (Our own ContextMenu has closed and given focus back before a dialog is drawn.) */
+ *  it. Our own ContextMenu names none: a dialog that is already mounted opens after that
+ *  menu has closed and given focus back, but one mounted as it opens finds no path. */
 function pathFrom(el: Element | null): HTMLElement[] {
   let from = el;
   for (let menu = from?.closest('[role="menu"]'); menu; menu = from?.closest('[role="menu"]')) {
