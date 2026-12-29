@@ -74,7 +74,7 @@ describe("which addresses are read", () => {
     assert.equal(manifestUrl("https://resi.media/x.mpd"), "https://resi.media/x.mpd");
   });
 
-  for (const bad of ["http://resi.media/x", "//resi.media.evil.test/x", "//evil.test/resi.media", "//user@resi.media/x", "//resi.media:8443/x", "//192.168.1.50/x", "file:///x", "/x", "", null, 4]) {
+  for (const bad of ["http://resi.media/x", "//resi.media.evil.test/x", "//evil.test/resi.media", "//user:@resi.media/x", "//resi.media:8443/x", "//192.168.1.50/x", "file:///x", "/x", "", null, 4]) {
     test(`not ${JSON.stringify(bad)}`, () => assert.equal(manifestUrl(bad), null));
   }
 });

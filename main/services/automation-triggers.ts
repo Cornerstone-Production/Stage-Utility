@@ -631,7 +631,7 @@ function resiProblemTrigger(id: string, label: string, problem: ResiProblem["kin
     label,
     channel: "resi:devices",
     help,
-    params: [{ key: "encoder", label: "Encoder", type: "string", optional: true, optionsFrom: "resi-encoders", help: "Leave blank for any." }],
+    params: [{ key: "encoder", label: "Encoder", type: "enum", optional: true, optionsFrom: "resi-encoders", help: "Leave blank for any." }],
     didFire: (prev, next, p) => {
       const before = (prev as ResiDevicesDTO).devices;
       if (!before) return false;
