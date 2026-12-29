@@ -24,6 +24,11 @@ import { pkgVersion } from "./app-version.js";
 import { MAX_CONFIG_BODY_BYTES } from "./routes/context.js";
 import { scrub } from "./scrub.js";
 import { withoutHost } from "./target-list.js";
+import { HOME_VIEW_ID } from "./home-view.js";
+import { messagingStore } from "./messaging-store.js";
+import { Refused } from "./refused.js";
+import { toBundleScreen } from "./screen-bundle.js";
+import { stageController } from "./stage-controller.js";
 import type { ViewBundle } from "../types/view-bundle.js";
 import type { View } from "../types/views.js";
 import type { ViewRefs } from "../types/view-bundle.js";
@@ -144,7 +149,8 @@ export function pickBoards(
   return out;
 }
 
-/** kind / version / stamps / who exported it — identical for both bundle kinds. */
+/** kind / version / stamps / who exported it — the same for every export; a file with
+ *  screens in it sets its own kind. */
 export async function bundleEnvelope(): Promise<Pick<ViewBundle, "kind" | "version" | "appVersion" | "createdAt" | "source">> {
   const settings = await settingsStore.load();
   return {
@@ -188,6 +194,19 @@ export function withinImportLimit(bundle: ViewBundle, limit = BUNDLE_BYTES_MAX):
   };
 }
 
+/** The sections every export of whole views holds: all but the envelope and its kind. */
+async function viewSections(parts: ViewBundleParts): Promise<Pick<ViewBundle, "views" | "sideData" | "targets" | "images" | "missingImages">> {
+  const slots = pickSlots(await slotsStore.allDefaults(), parts, null);
+  const boards = pickBoards(await slotsStore.listBoards(), parts);
+  return {
+    views: parts.views,
+    sideData: { slots, boards, notes: parts.notes, serviceCueLayouts: parts.serviceCueLayouts },
+    targets: parts.targets,
+    images: parts.images,
+    ...(parts.missingImages.length ? { missingImages: parts.missingImages } : {}),
+  };
+}
+
 export async function buildViewBundle(rootId: string): Promise<ViewBundle> {
   const all = await viewsStore.load();
   // Loudly, not an empty bundle: a file that downloads and does nothing at the
@@ -195,15 +214,38 @@ export async function buildViewBundle(rootId: string): Promise<ViewBundle> {
   if (unknownRoots(all, [rootId]).length) throw new Error(`export — unknown view ${rootId}`);
 
   const parts = await collectBundleParts(all, [rootId]);
-  const slots = pickSlots(await slotsStore.allDefaults(), parts, null);
-  const boards = pickBoards(await slotsStore.listBoards(), parts);
+  return withinImportLimit({ ...(await bundleEnvelope()), ...(await viewSections(parts)) });
+}
 
+/**
+ * Any mix of screens and views as one file: each screen with the view it shows, each view
+ * with what it embeds, everything carried once. With no screens it is a view file with
+ * `roots`, which a release that cannot import screens still reads.
+ */
+export async function buildSelectionBundle(screenIds: string[], viewIds: string[]): Promise<ViewBundle> {
+  if (screenIds.length + viewIds.length === 0) throw new Refused("export — pick at least one screen or view");
+  // Home is the operator's front page, with no geometry to put on a screen.
+  if (viewIds.includes(HOME_VIEW_ID)) throw new Refused("export — Home is the operator's front page, not a view that can be moved");
+  const all = await viewsStore.load();
+  const have = new Set(all.map((v) => v.id));
+  const outputs = new Map(stageController.getOutputs().map((o) => [o.id, o]));
+  for (const id of screenIds) if (!outputs.has(id)) throw new Refused(`export — unknown screen ${id}`, 404);
+  const [unknown] = unknownRoots(all, viewIds);
+  if (unknown !== undefined) throw new Refused(`export — unknown view ${unknown}`, 404);
+
+  await messagingStore.init();
+  const groupNames = new Map(messagingStore.get().groups.map((g) => [g.id, g.name]));
+  const screens = [...new Set(screenIds)].map((id) => {
+    const screen = toBundleScreen(outputs.get(id)!, groupNames);
+    // A screen routed to a view that is gone shows nothing, here and there.
+    return screen.viewId !== null && have.has(screen.viewId) ? screen : { ...screen, viewId: null };
+  });
+  const roots = [...new Set([...screens.flatMap((s) => s.viewId ?? []), ...viewIds])];
+  const parts = await collectBundleParts(all, roots);
   return withinImportLimit({
     ...(await bundleEnvelope()),
-    views: parts.views,
-    sideData: { slots, boards, notes: parts.notes, serviceCueLayouts: parts.serviceCueLayouts },
-    targets: parts.targets,
-    images: parts.images,
-    ...(parts.missingImages.length ? { missingImages: parts.missingImages } : {}),
+    ...(screens.length > 0 ? { kind: "stage-utility-screens", screens } : {}),
+    roots,
+    ...(await viewSections(parts)),
   });
 }

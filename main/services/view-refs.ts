@@ -66,12 +66,9 @@ export function collectRefsFrom(all: readonly View[], rootIds: readonly string[]
       }
 
       // `screen-embed` is deliberately absent from THIS expression: it
-      // references an OUTPUT, not a view, and an output is per-install — its
-      // routed view does not travel with an export at all (see
-      // docs/moving-a-view.md). Putting its outputId here would put a
-      // non-view id into a list of view ids. It is not refless, though — it
-      // goes on the rebind work list below, because a bundle carries views
-      // and never outputs.
+      // references an OUTPUT, not a view, so its outputId here would put a
+      // non-view id into a list of view ids. It goes on the rebind work list
+      // below instead.
       const embed = type === "view-embed" ? str(c.viewId) : "";
       if (embed && !seen.has(embed)) {
         seen.add(embed);
@@ -113,15 +110,14 @@ export function collectRefsFrom(all: readonly View[], rootIds: readonly string[]
       // fixed constant and is never listed at all.
       const pp = str(c.propresenterInstanceId);
       if (pp && pp !== "default") push("propresenter", pp, "ProPresenter");
-      // The screen a `screen-embed` watches. Output ids are per-install and a
-      // bundle carries no outputs, so an imported screen tile keeps the id it
-      // had: it resolves on the destination if an output there shares that id
-      // (see docs/moving-a-view.md), and renders unconfigured, not silently
-      // cleared, if none does. Named here so the import report says which
-      // objects to check, rather than the operator finding out from a wall of
+      // The screen a `screen-embed` watches. It is work only while no screen has
+      // that id: the importer points it at the copy of a screen that came in the
+      // same file, and leaves out of its report one that is here
+      // (docs/moving-a-view.md). With none it renders unconfigured, not silently
+      // cleared, and is named so the operator does not find out from a wall of
       // "That screen no longer exists" on a Sunday.
       //
-      // No output name to borrow: a bundle carries no outputs. The row reads
+      // No screen name to borrow: this walk reads views alone. The row reads
       // "Embedded screen, in <view>" with the bound id under it, which is what
       // tells two tiles on a producer wall apart.
       if (type === "screen-embed") push("output", str(c.outputId), "");

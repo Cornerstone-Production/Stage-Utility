@@ -13,6 +13,9 @@ import { freeName } from "./first-free.js";
 import { remapBundle } from "./view-remap.js";
 import { collectRefsFrom } from "./view-refs.js";
 import { runActionButtonMigration } from "./action-button-migration.js";
+import { bundleScreenProblem, carriedFields, MAX_BUNDLE_SCREENS, pruneBundle, slugOf } from "./screen-bundle.js";
+import { messagingStore } from "./messaging-store.js";
+import { plural } from "./plural.js";
 import { checkViewFields, viewsStore } from "./views-store.js";
 import { stageController } from "./stage-controller.js";
 import { settingsStore } from "./settings-store.js";
@@ -38,8 +41,9 @@ import { hasLegacyGridFields, migrateBoards, withFreshIds } from "./slot-boards.
 import { walkLayoutObjects } from "./layout-walk.js";
 import { MAX_VIEW_NAME } from "../types/views.js";
 import type { PatchFile, Slot } from "../types/stage.js";
-import type { ViewBundle, ImportReport } from "../types/view-bundle.js";
-import type { View } from "../types/views.js";
+import { clampTextSize } from "../types/text-size.js";
+import type { BundleInclude, BundleScreen, ViewBundle, ImportReport } from "../types/view-bundle.js";
+import type { Output, View } from "../types/views.js";
 import { readNotes } from "../types/notes.js";
 
 /**
@@ -53,13 +57,15 @@ import { readNotes } from "../types/notes.js";
 function assertBundle(b: unknown): asserts b is ViewBundle {
   if (!isRecord(b)) throw new Error("import — not a JSON object");
   const o = b;
-  if (o.kind !== "stage-utility-view") {
+  if (o.kind !== "stage-utility-view" && o.kind !== "stage-utility-screens") {
     // Named, because picking the config snapshot by mistake is the likely error
     // and "invalid file" would teach nobody anything.
     throw new Error(`import — this is a "${String(o.kind)}" file, not a view export`);
   }
   if (o.version !== 1) throw new Error(`import — unsupported version ${String(o.version)}`);
-  if (!Array.isArray(o.views) || o.views.length === 0) throw new Error("import — no views in the file");
+  const withScreens = o.kind === "stage-utility-screens";
+  // A file of screens that show nothing has no views to carry.
+  if (!Array.isArray(o.views) || (o.views.length === 0 && !withScreens)) throw new Error("import — no views in the file");
 
   const seenIds = new Set<string>();
   for (const raw of o.views as unknown[]) {
@@ -80,6 +86,9 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
       throw new Error(`import — view "${cutText(v.name as string, 80)}": its ${field} ${problem} (it is ${cutText(JSON.stringify(value) ?? String(value), 80)})`);
     });
   }
+
+  if (withScreens) assertScreens(o.screens, seenIds);
+  else if (o.screens !== undefined) throw new Error('import — a "stage-utility-view" file holds no screens, and this one lists some');
 
   const sd = o.sideData as Record<string, unknown> | undefined;
   if (sd != null && typeof sd !== "object") throw new Error("import — sideData is not an object");
@@ -188,6 +197,78 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
   }
 }
 
+/** A file's screens, each held to what a config restore takes and showing a view in `viewIds`. */
+function assertScreens(list: unknown, viewIds: ReadonlySet<string>): void {
+  if (!Array.isArray(list) || list.length === 0) throw new Error("import — no screens in the file");
+  if (list.length > MAX_BUNDLE_SCREENS) throw new Error(`import — the file holds ${list.length} screens; one import takes at most ${MAX_BUNDLE_SCREENS}`);
+  const seen = new Set<string>();
+  for (const [i, raw] of list.entries()) {
+    const problem = bundleScreenProblem(raw, i, viewIds);
+    if (problem) throw new Error(`import — ${problem}`);
+    const { id } = raw as BundleScreen;
+    if (seen.has(id)) throw new Error(`import — the file has two screens with id ${cutText(id, 80)}`);
+    seen.add(id);
+  }
+}
+
+/** The file cut down to what the review chose (pruneBundle). An id the file does not hold
+ *  is a caller asking for something it would not get, so it refuses. */
+function chosenFrom(bundle: ViewBundle, include: BundleInclude): ViewBundle {
+  for (const [what, wanted, held] of [["screen", include.screens, bundle.screens ?? []], ["view", include.views, bundle.views]] as const) {
+    const ids = new Set(held.map((x) => x.id));
+    const unknown = wanted.find((id) => !ids.has(id));
+    if (unknown !== undefined) throw new Error(`import — include names a ${what} that is not in the file: ${cutText(unknown, 80)}`);
+  }
+  const kept = pruneBundle(bundle, include);
+  if (kept.views.length + (kept.screens?.length ?? 0) === 0) throw new Error("import — nothing in the file was chosen");
+  return kept;
+}
+
+/**
+ * Make the file's screens under the ids already given to them, each showing the view its
+ * own became. One write: all of them or none, and none is a throw.
+ */
+async function landScreens(
+  screens: readonly BundleScreen[],
+  outputIdMap: ReadonlyMap<string, string>,
+  viewIdMap: ReadonlyMap<string, string>,
+): Promise<Pick<ImportReport, "screens" | "linksLeftOff" | "groupsMissing">> {
+  await messagingStore.init();
+  const groups = messagingStore.get().groups;
+  const known = new Set(groups.map((g) => g.name));
+  const names = new Set(stageController.getOutputs().map((o) => o.name));
+  const groupsMissing: ImportReport["groupsMissing"] = [];
+  const fileNames = new Map<string, string>();
+  const list = screens.map((screen): Output => {
+    const { id: fileId, name: fileName, slug, viewId, textSize, groups: inGroups = [], ...options } = carriedFields(screen);
+    const id = outputIdMap.get(fileId)!;
+    const name = freeName(isOneLine(fileName, MAX_VIEW_NAME) ? fileName : fitOneLine(fileName, MAX_VIEW_NAME - 16) || id, names, MAX_VIEW_NAME);
+    names.add(name);
+    fileNames.set(id, fileName);
+    for (const group of inGroups) if (!known.has(group)) groupsMissing.push({ screen: name, group });
+    const joined = groups.filter((g) => inGroups.includes(g.name)).map((g) => g.id);
+    return {
+      ...options,
+      id,
+      name,
+      viewId: viewId === null ? null : viewIdMap.get(viewId)!,
+      ...(slugOf(slug) ? { slug: slugOf(slug) } : {}),
+      ...(textSize === undefined ? {} : { textSize: clampTextSize(textSize) }),
+      ...(joined.length > 0 ? { groups: joined } : {}),
+    };
+  });
+  const { added, slugsLeftOff } = await stageController.addImportedOutputs(list);
+  const nameOf = new Map(added.map((o) => [o.id, o.name]));
+  return {
+    screens: added.map(({ id, name, slug }) => {
+      const from = fileNames.get(id)!;
+      return { id, name, ...(slug ? { slug } : {}), ...(from === name ? {} : { renamedFrom: cutText(from, 200) }) };
+    }),
+    linksLeftOff: slugsLeftOff.map(({ id, slug }) => ({ id, name: nameOf.get(id)!, slug })),
+    groupsMissing,
+  };
+}
+
 /**
  * An OSC target's subscribe interval held to OSC_SUBSCRIBE_SEC rather than
  * refused: a file exported before the range existed can hold any number, and
@@ -253,6 +334,8 @@ export interface ImportOptions {
    *  variant and its assignment, and a preset of the same id. Nothing else in a
    *  bundle can clash. Defaults to keeping what is here. */
   onClash?: "keep" | "replace";
+  /** Which of the file's screens and views to bring in. Absent brings everything. */
+  include?: BundleInclude;
 }
 
 /** Whether any view in a bundle is still in the shape from before boards: a
@@ -322,7 +405,8 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // A file exported before slot boards is moved onto them the way a boot moves
   // slots.json: one board per key, named after its view or widget, every slots
   // view and widget pointed at one. After this every file is read the same way.
-  const bundle: ViewBundle = boardsBundle({ ...raw, views: adoptLegacyViewFields(raw.views) });
+  const whole: ViewBundle = boardsBundle({ ...raw, views: adoptLegacyViewFields(raw.views) });
+  const bundle = opts.include ? chosenFrom(whole, opts.include) : whole;
 
   // Retyping. Only a plan export names a service type, so only a plan export can
   // be landed under a different one; for a view export the choice has no
@@ -344,6 +428,11 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
 
   const existing = await viewsStore.load();
 
+  // The screens' ids first: a view that embeds one of them is written pointing at it.
+  const incomingScreens = bundle.screens ?? [];
+  const screenIds = incomingScreens.length > 0 ? await stageController.allocateOutputIds(incomingScreens.length) : [];
+  const outputIdMap = new Map(incomingScreens.map((s, i) => [s.id, screenIds[i]!]));
+
   // The same permanence rule createView follows, and the third place this
   // allocation lived. Scanning the live ids alone only avoided COLLISIONS: it
   // happily handed an imported view the id of one the operator had deleted,
@@ -358,7 +447,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
       const id = next([...usedIds]);
       usedIds.add(id);
       return id;
-    });
+    }, outputIdMap);
   });
 
   // Boards get ids of their own here, like views and objects: a board id from
@@ -511,6 +600,13 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
       return null;
     }
   };
+
+  const screens = incomingScreens.length > 0
+    ? await afterViews(
+      `${incomingScreens.length === 1 ? "the screen" : "the screens"} ${incomingScreens.map((s) => `"${s.name}"`).join(", ")}`,
+      () => landScreens(incomingScreens, outputIdMap, viewIdMap),
+    )
+    : null;
 
   // Every board this import made, rows or none: a screen the file carried with
   // an empty board is still a board the operator now has.
@@ -833,12 +929,22 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // No filter over the mapped ids: assertBundle has already refused a file whose
   // roots name a view it does not contain, so every id here maps to one that
   // landed. Filtering instead is what silently emptied this list.
-  const rootIds = (bundle.roots?.length ? bundle.roots : [bundle.views[0]!.id])
+  const rootIds = (bundle.roots?.length ? bundle.roots : bundle.views.slice(0, bundle.screens ? undefined : 1).map((v) => v.id))
     .map((id) => viewIdMap.get(id) ?? id);
-  const rebind = collectRefsFrom(named, rootIds).unresolvable;
+  // An embedded screen whose screen is here plays, so it is not work.
+  const screensHere = new Set(stageController.getOutputs().map((o) => o.id));
+  const rebind = collectRefsFrom(named, rootIds).unresolvable.filter((u) => !(u.kind === "output" && screensHere.has(u.value)));
+
+  const added = [plural(screens?.screens.length ?? 0, "screen"), plural(reportViews.length, "view")].join(", ");
+  const leftOff = screens?.linksLeftOff.length ? `; left off ${screens.linksLeftOff.map((l) => `/${l.slug}`).join(", ")}` : "";
+  // Scrubbed as one string: the server's name and the links come out of the file.
+  console.log(`[view-import] ${scrub(`${bundle.source?.server ?? "a file"} (${bundle.kind}): ${added} added${leftOff}; skipped ${skipped.length}`)}`);
 
   return {
     views: reportViews,
+    screens: screens?.screens ?? [],
+    linksLeftOff: screens?.linksLeftOff ?? [],
+    groupsMissing: screens?.groupsMissing ?? [],
     targetsAdded,
     targetsKept,
     images,

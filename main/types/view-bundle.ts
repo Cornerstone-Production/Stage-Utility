@@ -4,7 +4,7 @@
 // images, targets and hardware. These types name the three outcomes — travels,
 // resolves anyway, needs rebinding — so no caller has to re-derive them.
 
-import type { View, LayoutObjectType } from "./views.js";
+import type { Output, View, LayoutObjectType } from "./views.js";
 import type { Slot, ServiceCueLayout, SlotPreset } from "./pco.js";
 import type { PatchVariant } from "./patch.js";
 import type { OscTargetConfig } from "./osc.js";
@@ -45,8 +45,28 @@ export interface ViewRefs {
   unresolvable: UnresolvableRef[];
 }
 
+/**
+ * A screen in a file: what it shows and how it is set, never what it is doing now
+ * (blackout) or the port of the machine it is on (videoMode). SCREEN_FIELDS in
+ * main/services/screen-bundle.ts decides which of a screen's fields are here.
+ */
+export interface BundleScreen
+  extends Pick<Output, "id" | "name" | "slug" | "viewId" | "hideTopBar" | "locked" | "allowHls" | "videoQuality" | "rotation" | "textSize"> {
+  /** Message groups by NAME: a group's id means nothing on another server. */
+  groups?: string[];
+}
+
+/** What to bring in from a file: the screens, and the views in their own right. A view a
+ *  chosen screen shows, or a kept view embeds, comes with it. */
+export interface BundleInclude {
+  screens: string[];
+  views: string[];
+}
+
 export interface ViewBundle {
-  kind: "stage-utility-view";
+  /** The second kind is a file with at least one screen in it: a release that cannot
+   *  import screens refuses it, where it would have dropped them from the first. */
+  kind: "stage-utility-view" | "stage-utility-screens";
   version: 1;
   appVersion: string;
   createdAt: string;
@@ -68,6 +88,8 @@ export interface ViewBundle {
   /** Ids of the top-level views. Absent on a view export, where `views[0]` is
    *  the one root and everything after it is embedded. */
   roots?: string[];
+  /** Only in a "stage-utility-screens" file. Each names a view in `views`, or none. */
+  screens?: BundleScreen[];
   views: View[];
   sideData: {
     /** board id -> serviceTypeId -> rows: the DEFAULTS of every board the
@@ -104,6 +126,12 @@ export interface ViewBundle {
 
 export interface ImportReport {
   views: { id: string; name: string; renamedFrom?: string }[];
+  screens: { id: string; name: string; slug?: string; renamedFrom?: string }[];
+  /** Friendly links the file's screens had that are in use here, or are one of the app's
+   *  own pages. The screen was made without it. */
+  linksLeftOff: { id: string; name: string; slug: string }[];
+  /** Message groups a screen was in that this server has none of, by name. */
+  groupsMissing: { screen: string; group: string }[];
   targetsAdded: { kind: "osc" | "rosstalk"; id: string; name: string }[];
   targetsKept: { kind: "osc" | "rosstalk"; id: string; name: string }[];
   images: { written: number; shared: number; failed: string[] };

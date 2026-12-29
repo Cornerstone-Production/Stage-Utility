@@ -7,7 +7,9 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("su-export-");
 
 const { viewsStore } = await import("./views-store.js");
-const { buildViewBundle } = await import("./view-export.js");
+const { buildSelectionBundle, buildViewBundle } = await import("./view-export.js");
+const { messagingStore } = await import("./messaging-store.js");
+const { stageController } = await import("./stage-controller.js");
 
 const custom = (id: string, objects: unknown[]) => ({
   id, name: id, kind: "custom", createdAt: 0,
@@ -67,5 +69,38 @@ describe("building a view bundle", () => {
     for (const word of ["password", "secret", "apikey"]) {
       assert.ok(!text.includes(word), `bundle mentions "${word}"`);
     }
+  });
+});
+
+describe("exporting a mix of screens and views", () => {
+  /** Put these screens on the controller, which is where an export reads them. */
+  const screens = (outputs: Record<string, unknown>[]) => {
+    const ctl = stageController as unknown as { state: Record<string, unknown> };
+    ctl.state = { ...ctl.state, outputs };
+  };
+
+  test("two screens on one view carry it once, and a ticked view with no screen travels", async () => {
+    screens([{ id: "display-1", name: "Left", viewId: "view-1" }, { id: "display-2", name: "Right", viewId: "view-1", blackout: true, videoMode: "1080p50" }]);
+    const b = await buildSelectionBundle(["display-1", "display-2"], ["view-3"]);
+    assert.equal(b.kind, "stage-utility-screens");
+    assert.deepEqual(b.screens, [{ id: "display-1", name: "Left", viewId: "view-1" }, { id: "display-2", name: "Right", viewId: "view-1" }]);
+    assert.deepEqual(b.roots, ["view-1", "view-3"]);
+    assert.deepEqual(b.views.map((v) => v.id), ["view-1", "view-3", "view-2"]);
+  });
+
+  test("with no screens it is a view file with roots, which an older release reads", async () => {
+    const b = await buildSelectionBundle([], ["view-3", "view-1", "view-3"]);
+    assert.equal(b.kind, "stage-utility-view");
+    assert.equal(b.screens, undefined);
+    assert.deepEqual(b.roots, ["view-3", "view-1"]);
+    assert.deepEqual(b.views.map((v) => v.id), ["view-3", "view-1", "view-2"]);
+  });
+
+  test("a screen's groups go by name, and one showing a view that is gone shows nothing", async () => {
+    const { config } = await messagingStore.replace({ version: messagingStore.get().version, groups: [{ name: "Front of house" }], quickMessages: [], quickReplies: [] });
+    screens([{ id: "display-1", name: "Left", viewId: "view-gone", groups: [config.groups[0]!.id] }]);
+    const b = await buildSelectionBundle(["display-1"], []);
+    assert.deepEqual(b.screens, [{ id: "display-1", name: "Left", viewId: null, groups: ["Front of house"] }]);
+    assert.deepEqual(b.views, []);
   });
 });
