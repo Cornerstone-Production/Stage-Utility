@@ -5,7 +5,7 @@
 import type { MultiSelectOption } from "../../components/ui";
 
 /** Appended to a stored choice Planning Center no longer offers. */
-const NOT_OFFERED = "(not in Planning Center)";
+export const NOT_OFFERED = "(not in Planning Center)";
 
 /**
  * What PCO offers, plus any stored choice it no longer does, marked.
