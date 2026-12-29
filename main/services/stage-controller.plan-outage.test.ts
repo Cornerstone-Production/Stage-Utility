@@ -336,7 +336,7 @@ describe("a followed plan that is already over", () => {
       if (typeId === "1") return [{ id: "p-held", title: "Held plan", seriesTitle: null, sortDate: "2026-11-16T00:00:00Z", dates: "Nov 16" }];
       return [];
     };
-    await stageController.selectGlobalNextPlan();
+    await assert.rejects(stageController.selectGlobalNextPlan(), /could not read the upcoming plans of 1 of 3 service types; no plan is followed/);
     assert.equal(ctl.state.planId, null, "an ended plan was kept because an unrelated type failed");
   });
 
