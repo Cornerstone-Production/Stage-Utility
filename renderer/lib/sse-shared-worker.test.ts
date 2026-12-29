@@ -122,7 +122,7 @@ function fakePort() {
   return { port, posted, all };
 }
 
-test("a live push carries no replay flag; a late subscriber's replay does", async () => {
+test("a live push carries no replay flag; a late subscriber's replay does", async (t) => {
   await import("./sse-shared-worker.js");
   // The module sets `self.onconnect` — `self` is jsdom's window (installDom
   // exposes it as its own global, distinct from bare `globalThis`).
@@ -141,13 +141,9 @@ test("a live push carries no replay flag; a late subscriber's replay does", asyn
   // The upstream EventSource delivers a genuine server push — must reach tab1
   // as a live frame, with no `replay` field. The clock is pinned so the replay
   // below can be checked for WHEN the frame arrived, not just that it did.
-  const realNow = Date.now;
-  Date.now = () => 1_700_000_000_000;
-  try {
-    FakeUpstreamEventSource.instances[0]!.push("pco:live", { mode: "item" });
-  } finally {
-    Date.now = realNow;
-  }
+  t.mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
+  FakeUpstreamEventSource.instances[0]!.push("pco:live", { mode: "item" });
+  t.mock.timers.reset();
 
   assert.equal(tab1.posted.length, 1);
   assert.equal(tab1.posted[0]!.replay, undefined, "a live push must not read as a replay");

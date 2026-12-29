@@ -346,18 +346,13 @@ describe("when the church was last heard from", () => {
     assert.equal(live.edgeTimeOf(freshness().heardAtMono!), 3_970_000);
   });
 
-  test("the visitor's own clock is used for nothing but a time to print when the edge has never given one", async () => {
-    const realNow = Date.now;
-    Date.now = () => 9_000_000_000_000; // a visitor's clock hours, days, years out
-    try {
-      assert.equal(live.edgeTimeOf(10_000), 9_000_000_000_000 - 10_000 + 10_000, "no reading from the edge yet");
-      await connected();
-      FakeSocket.last.say({ channel: "publish:heartbeat", data: { at: 4_000_000 } });
-      assert.equal(live.edgeTimeOf(perfNow), 4_000_000);
-      assert.equal(freshness().heardAtMono, perfNow, "and it never moved what was heard");
-    } finally {
-      Date.now = realNow;
-    }
+  test("the visitor's own clock is used for nothing but a time to print when the edge has never given one", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 9_000_000_000_000 }); // a visitor's clock hours, days, years out
+    assert.equal(live.edgeTimeOf(10_000), 9_000_000_000_000 - 10_000 + 10_000, "no reading from the edge yet");
+    await connected();
+    FakeSocket.last.say({ channel: "publish:heartbeat", data: { at: 4_000_000 } });
+    assert.equal(live.edgeTimeOf(perfNow), 4_000_000);
+    assert.equal(freshness().heardAtMono, perfNow, "and it never moved what was heard");
   });
 
   test("subscribers hear every change, and not a change that changed nothing", async () => {
