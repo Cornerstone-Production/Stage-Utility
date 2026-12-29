@@ -21,7 +21,7 @@
 // controlled clock rather than real timers.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, test, type TestContext } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-obs-anchor-", { home: true });
@@ -65,8 +65,6 @@ const RECORDING: ObsStatusDTO = {
   recordSampledAt: "2026-09-11T15:20:00.000Z",
 };
 
-const realNow = Date.now;
-let clock = Date.parse("2026-09-11T15:20:00.000Z");
 let said: ReturnType<typeof recordConsole>;
 /** What the service wrote at warn and log, as it stands. */
 const logs = (): string[] => said.text("warn", "log");
@@ -96,9 +94,8 @@ const hit = (durationMs: number): Promise<string | null> => {
 
 describe("the record anchor's failure log", () => {
   beforeEach((t) => {
-    clock = Date.parse("2026-09-11T15:20:00.000Z");
+    (t as TestContext).mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-09-11T15:20:00.000Z") });
     closed = 0;
-    Date.now = () => clock;
     said = recordConsole(t);
     svc.clearPoll();
     svc.adapter = adapter;
@@ -106,13 +103,12 @@ describe("the record anchor's failure log", () => {
   });
 
   afterEach(() => {
-    Date.now = realNow;
     svc.clearPoll();
     svc.adapter = null;
     obsService.stop();
   });
 
-  test("an OBS failing every other read is ONE outage, not one line per miss", async () => {
+  test("an OBS failing every other read is ONE outage, not one line per miss", async (t) => {
     // GUARD. The production shape: GetRecordStatus timing out roughly one call in
     // three. With a consecutive-failure counter every success resets it, so this
     // writes a warning AND a "recovered" line on each pair.
@@ -121,9 +117,9 @@ describe("the record anchor's failure log", () => {
       // answers in between is alive: dropping it would blank every recording
       // widget and redial every minute and a half.
       await miss("timed out", true);
-      clock += 30_000;
+      t.mock.timers.tick(30_000);
       await hit(754_000 + (i + 1) * 30_000);
-      clock += 30_000;
+      t.mock.timers.tick(30_000);
     }
 
     assert.equal(closed, 0, "a link that answered every other read was dropped as dead");
@@ -135,13 +131,13 @@ describe("the record anchor's failure log", () => {
     );
   });
 
-  test("a steady failure reminds, rather than going quiet for the rest of the service", async () => {
+  test("a steady failure reminds, rather than going quiet for the rest of the service", async (t) => {
     // GUARD, the other direction. One line and then silence is what a
     // first-failure flag gives on an OBS that is simply gone, while every display
     // keeps counting forward from an anchor that stopped being true.
     await miss("timed out");
     for (let i = 0; i < 20; i++) {
-      clock += 60_000;
+      t.mock.timers.tick(60_000);
       await miss("timed out");
     }
 
@@ -153,45 +149,45 @@ describe("the record anchor's failure log", () => {
     assert.match(failed()[1], /still failing after 16 attempts/);
   });
 
-  test("a different failure is always news, so one cannot mask the other", async () => {
+  test("a different failure is always news, so one cannot mask the other", async (t) => {
     await miss("timed out");
-    clock += 10_000;
+    t.mock.timers.tick(10_000);
     await miss("Not connected");
 
     assert.equal(failed().length, 2, "a new kind of failure was hidden behind the first");
     assert.match(failed()[1], /Not connected/);
   });
 
-  test("a recovery that HOLDS is announced once, and accounts for the run", async () => {
+  test("a recovery that HOLDS is announced once, and accounts for the run", async (t) => {
     await miss();
-    clock += 30_000;
+    t.mock.timers.tick(30_000);
     await miss();
     // Past the settle window, so this success is the end of the run rather than a
     // gap in a flapping one.
-    clock += 3 * 60_000;
+    t.mock.timers.tick(3 * 60_000);
     await hit(900_000);
 
     assert.equal(recovered().length, 1, `expected one recovery line:\n${logs().join("\n")}`);
     assert.match(recovered()[0], /after 2 failed attempts/);
   });
 
-  test("the failure is still returned to the caller, logged or not", async () => {
+  test("the failure is still returned to the caller, logged or not", async (t) => {
     // readStatus()'s contract: the callers are a timer tick and an event handler, so
     // the log is how an operator learns — but the reason still goes back, and a
     // suppressed line must not become a suppressed return value.
     assert.equal(await miss("timed out"), "timed out");
-    clock += 1000;
+    t.mock.timers.tick(1000);
     assert.equal(await miss("timed out"), "timed out", "a quiet repeat swallowed the reason");
     assert.equal(failed().length, 1, "the quiet repeat was not quiet");
   });
 
-  test("a disconnect forgets the run, so the next connection's first miss is news", async () => {
+  test("a disconnect forgets the run, so the next connection's first miss is news", async (t) => {
     await miss();
     assert.equal(failed().length, 1);
 
     svc.clearPoll(); // what a close or a stop does
     said.lines.length = 0;
-    clock += 1000;
+    t.mock.timers.tick(1000);
     await miss();
 
     assert.equal(failed().length, 1, "a run carried across a disconnect suppressed the next one's first line");

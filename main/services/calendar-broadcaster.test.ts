@@ -113,7 +113,7 @@ describe("a frame goes out only when the grid is not what it was", () => {
     assert.equal(frames[0].channel, CALENDAR_CHANNEL);
   });
 
-  it("broadcasts NOTHING when a refresh returns identical data", async () => {
+  it("broadcasts NOTHING when a refresh returns identical data", async (t) => {
     // THE guard. Planning Center is read on a timer; almost every read finds the
     // same month it found last time, and each of those must be silent.
     //
@@ -123,20 +123,12 @@ describe("a frame goes out only when the grid is not what it was", () => {
     // the broadcast payload) every refresh produced the SAME timestamp and the
     // test stayed green on the exact bug it was written for. Real refreshes are
     // three minutes apart. Anything per-fetch in the payload differs here.
-    const realNow = Date.now;
-    let fake = realNow();
-    Date.now = () => {
-      fake += 3 * 60_000;
-      return fake;
-    };
-    try {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    await calendarBroadcaster.refresh();
+    frames = [];
+    for (let i = 0; i < 3; i++) {
+      t.mock.timers.tick(3 * 60_000);
       await calendarBroadcaster.refresh();
-      frames = [];
-      await calendarBroadcaster.refresh();
-      await calendarBroadcaster.refresh();
-      await calendarBroadcaster.refresh();
-    } finally {
-      Date.now = realNow;
     }
     assert.deepEqual(frames, [], "an unchanged month was broadcast anyway");
   });
@@ -275,10 +267,7 @@ describe("a view that keeps failing", () => {
 
     // The outage settles over two ticks, so move the clock past that before the view reads again.
     answer = () => grid([]);
-    t.mock.method(Date, "now", (() => {
-      const real = Date.now();
-      return () => real + 10 * 60_000;
-    })());
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 10 * 60_000 });
     await tick();
     const back = heard.text("log", "warn").filter((l) => l.includes("refreshes again"));
     assert.equal(back.length, 1, `recovery lines: ${JSON.stringify(back)}`);

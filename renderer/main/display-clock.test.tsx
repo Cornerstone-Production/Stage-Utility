@@ -28,7 +28,7 @@
 // driven in a real browser.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test, type TestContext } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom, settle } from "../test-dom.js";
@@ -73,19 +73,12 @@ const { LayoutRenderer } = await import("./layout-renderer.js");
 const { ContextBar } = await import("../app/context-bar.js");
 const { SERVER_CLOCK_MIN_SPREAD_MS, serverClock } = await import("../lib/server-clock.js");
 
-const realNow = Date.now;
-
-beforeEach(() => {
+beforeEach((t) => {
   serverClock.reset();
-  // The drifted panel. Restored in afterEach — a leaked clock would make every
-  // file that runs after this one behave differently depending on the order.
-  Date.now = () => DRIFTED;
-});
-afterEach(() => {
-  Date.now = realNow;
+  // The drifted panel. It is put back when the test ends.
+  (t as TestContext).mock.timers.enable({ apis: ["Date"], now: DRIFTED });
 });
 after(async () => {
-  Date.now = realNow;
   await settle();
   teardown();
 });

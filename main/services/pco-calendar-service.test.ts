@@ -422,42 +422,40 @@ describe("the cache", () => {
   // These drive the real cache with the clock moved on, which is the only way to
   // see a TTL at all.
   describe("holds an answer for as long as it says it does", () => {
-    /** Run `body` with Date.now advanced by `ms` for its whole duration. */
-    async function at(ms: number, body: () => Promise<unknown>): Promise<void> {
-      const real = Date.now;
-      const base = real();
-      Date.now = () => base + ms;
+    /** Run `body` with the clock advanced by `ms` for its whole duration, then put it back. */
+    async function at(t: TestContext, ms: number, body: () => Promise<unknown>): Promise<void> {
+      t.mock.timers.enable({ apis: ["Date"], now: Date.now() + ms });
       try {
         await body();
       } finally {
-        Date.now = real;
+        t.mock.timers.reset();
       }
     }
 
-    it("re-reads an EMPTY calendar list quickly, and a real one slowly", async () => {
+    it("re-reads an EMPTY calendar list quickly, and a real one slowly", async (t) => {
       // An empty answer is far more likely to be a blip than an org with no
       // calendars, and holding it for the metadata TTL would make one blip look
       // permanent. TTL_EMPTY_MS is 30s; TTL_METADATA_MS is 15 minutes.
       stub([]);
       await pcoCalendarService.listCalendars();
-      await at(45_000, () => pcoCalendarService.listCalendars());
+      await at(t, 45_000, () => pcoCalendarService.listCalendars());
       assert.equal(urls.length, 2, "an empty calendar list was held past its 30s TTL");
 
       pcoCalendarService.clearCache();
       stub([{ id: "cal-1", type: "Calendar", attributes: { name: "Sample Calendar" } }]);
       await pcoCalendarService.listCalendars();
-      await at(45_000, () => pcoCalendarService.listCalendars());
+      await at(t, 45_000, () => pcoCalendarService.listCalendars());
       assert.equal(urls.length, 1, "a real calendar list was re-fetched 45s later");
     });
 
-    it("holds a window for minutes, not for one tick", async () => {
+    it("holds a window for minutes, not for one tick", async (t) => {
       // TTL_EVENTS_MS is 3 minutes: an operator moves an event and expects to
       // see it move, but a grid that re-fetched on every render would hammer PCO.
       stub([instance("e1", {})]);
       await pcoCalendarService.listEventInstances(WINDOW);
-      await at(60_000, () => pcoCalendarService.listEventInstances(WINDOW));
+      await at(t, 60_000, () => pcoCalendarService.listEventInstances(WINDOW));
       assert.equal(urls.length, 1, "the window was re-fetched a minute later");
-      await at(4 * 60_000, () => pcoCalendarService.listEventInstances(WINDOW));
+      await at(t, 4 * 60_000, () => pcoCalendarService.listEventInstances(WINDOW));
       assert.equal(urls.length, 2, "the window was still being served four minutes later");
     });
 
@@ -542,7 +540,7 @@ describe("the API version pin", () => {
 describe("the event-instance cache against the server's own refresh", () => {
   beforeEach(() => pcoCalendarService.clearCache());
 
-  it("THE GUARD: a refresh at the server's own period is a REAL read", async () => {
+  it("THE GUARD: a refresh at the server's own period is a REAL read", async (t) => {
     // The bug: the broadcaster's timer and this cache were both written as three
     // minutes, and an entry is stamped when its read COMPLETES — so the tick
     // three minutes later fell inside the entry and was served it. Every other
@@ -551,41 +549,29 @@ describe("the event-instance cache against the server's own refresh", () => {
     //
     // Driven through the real cache at exactly the broadcaster's period, which
     // is the instant the timer wakes. The clock is moved rather than waited on.
-    const realNow = Date.now;
-    let fake = realNow();
-    Date.now = () => fake;
-    try {
-      stub([]);
-      await pcoCalendarService.listEventInstances(WINDOW);
-      assert.equal(urls.length, 1, "the first read did not reach Planning Center");
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    stub([]);
+    await pcoCalendarService.listEventInstances(WINDOW);
+    assert.equal(urls.length, 1, "the first read did not reach Planning Center");
 
-      fake += CALENDAR_REFRESH_MS;
-      await pcoCalendarService.listEventInstances(WINDOW);
-      assert.equal(
-        urls.length,
-        2,
-        `the refresh at ${CALENDAR_REFRESH_MS / 60_000} minutes was served the cache, so the real interval is ${(2 * CALENDAR_REFRESH_MS) / 60_000} minutes`,
-      );
-    } finally {
-      Date.now = realNow;
-    }
+    t.mock.timers.tick(CALENDAR_REFRESH_MS);
+    await pcoCalendarService.listEventInstances(WINDOW);
+    assert.equal(
+      urls.length,
+      2,
+      `the refresh at ${CALENDAR_REFRESH_MS / 60_000} minutes was served the cache, so the real interval is ${(2 * CALENDAR_REFRESH_MS) / 60_000} minutes`,
+    );
   });
 
-  it("still absorbs the ad-hoc reads it exists for", async () => {
+  it("still absorbs the ad-hoc reads it exists for", async (t) => {
     // The other half. A second view with the same filters, or a browser opening
     // the calendar between refreshes, must not each cost a request.
-    const realNow = Date.now;
-    let fake = realNow();
-    Date.now = () => fake;
-    try {
-      stub([]);
-      await pcoCalendarService.listEventInstances(WINDOW);
-      fake += CALENDAR_REFRESH_MS - 61_000;
-      await pcoCalendarService.listEventInstances(WINDOW);
-      assert.equal(urls.length, 1, "a read a minute inside the TTL went to Planning Center anyway");
-    } finally {
-      Date.now = realNow;
-    }
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    stub([]);
+    await pcoCalendarService.listEventInstances(WINDOW);
+    t.mock.timers.tick(CALENDAR_REFRESH_MS - 61_000);
+    await pcoCalendarService.listEventInstances(WINDOW);
+    assert.equal(urls.length, 1, "a read a minute inside the TTL went to Planning Center anyway");
   });
 });
 

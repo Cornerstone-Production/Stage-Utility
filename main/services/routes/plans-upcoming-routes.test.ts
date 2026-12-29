@@ -184,28 +184,22 @@ describe("GET /api/plans/upcoming", () => {
   // The age is measured on Date.now, so the clock is held still: on the real one a read
   // that crosses a millisecond between writing its entry and reporting its age answers 1,
   // which a loaded CI runner did.
-  it("reports the cache age, in the body and in a header", async () => {
-    const realNow = Date.now;
-    let clock = NOW;
-    Date.now = () => clock;
-    try {
-      const first = await callRoute(stateRoutes, "/api/plans/upcoming");
-      assert.equal((first.json as UpcomingPlansDTO).cacheAgeMs, 0, "a fresh read is not cached");
-      assert.equal(first.headers["X-Plans-Cache-Age-Ms"], "0");
+  it("reports the cache age, in the body and in a header", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: NOW });
+    const first = await callRoute(stateRoutes, "/api/plans/upcoming");
+    assert.equal((first.json as UpcomingPlansDTO).cacheAgeMs, 0, "a fresh read is not cached");
+    assert.equal(first.headers["X-Plans-Cache-Age-Ms"], "0");
 
-      // The second read must not reach the fake at all — that is what the cache is
-      // for, and a quota spent per switcher open is what it exists to avoid.
-      byType["st-youth"] = new Error("should not be asked again");
-      clock += 90_000;
-      const second = await callRoute(stateRoutes, "/api/plans/upcoming");
-      const body = second.json as UpcomingPlansDTO;
-      assert.equal(body.plans.length, 3);
-      assert.equal(body.cacheAgeMs, 90_000, "the age is how long ago the entry was read");
-      assert.equal(second.headers["X-Plans-Cache-Age-Ms"], "90000");
-      assert.equal(body.unavailable, undefined);
-    } finally {
-      Date.now = realNow;
-    }
+    // The second read must not reach the fake at all — that is what the cache is
+    // for, and a quota spent per switcher open is what it exists to avoid.
+    byType["st-youth"] = new Error("should not be asked again");
+    t.mock.timers.tick(90_000);
+    const second = await callRoute(stateRoutes, "/api/plans/upcoming");
+    const body = second.json as UpcomingPlansDTO;
+    assert.equal(body.plans.length, 3);
+    assert.equal(body.cacheAgeMs, 90_000, "the age is how long ago the entry was read");
+    assert.equal(second.headers["X-Plans-Cache-Age-Ms"], "90000");
+    assert.equal(body.unavailable, undefined);
   });
 });
 
@@ -316,7 +310,7 @@ describe("when Planning Center cannot answer", () => {
     assert.equal(body.unavailable, "Planning Center is not configured");
   });
 
-  it("serves the last good list, aged, when there is one", async () => {
+  it("serves the last good list, aged, when there is one", async (t) => {
     await callRoute(stateRoutes, "/api/plans/upcoming");
     // The list read ten minutes ago, kept as the last good one and no longer served.
     ctl.reads.clear();
@@ -335,13 +329,9 @@ describe("when Planning Center cannot answer", () => {
       ],
     };
     // Kept with the clock ten minutes back, so it is kept as read then.
-    const realNow = Date.now;
-    Date.now = () => NOW - 10 * 60 * 1000;
-    try {
-      await ctl.reads.read("upcoming-list", async () => list, { keepLastGood: upcomingKept(APP_ID) });
-    } finally {
-      Date.now = realNow;
-    }
+    t.mock.timers.enable({ apis: ["Date"], now: NOW - 10 * 60 * 1000 });
+    await ctl.reads.read("upcoming-list", async () => list, { keepLastGood: upcomingKept(APP_ID) });
+    t.mock.timers.reset();
     ctl.listServiceTypes = async () => {
       throw new Error("connect ECONNREFUSED");
     };

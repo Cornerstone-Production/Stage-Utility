@@ -12,7 +12,7 @@
 // NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test, type TestContext } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle } from "../test-dom.js";
@@ -71,13 +71,10 @@ const { setDisplayHourCycle, setDisplayTimeZone } = await import("../lib/clock-f
 /** A day period right after a digit; the views put the seconds and the period in separate spans, so there is no word boundary to match. */
 const DAY_PERIOD = /\d\s?[AP]M/;
 
-const realNow = Date.now;
-
-beforeEach(() => {
-  Date.now = () => NOW;
+beforeEach((t) => {
+  (t as TestContext).mock.timers.enable({ apis: ["Date"], now: NOW });
 });
 afterEach(async () => {
-  Date.now = realNow;
   resetStageState();
   resetReplayCache();
   setDisplayHourCycle(null);
