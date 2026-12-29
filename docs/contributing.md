@@ -359,6 +359,9 @@ one checkout's files keeps the expiry pass tsx makes on each miss cheap. A test'
 temporary files still go to the system temporary directory. Delete the folder to start
 cold.
 
+A test file whose process passes 3 GB is stopped, and the run fails naming it
+(`scripts/test-memory.ts`). `STAGE_UTILITY_TEST_MEMORY_MB` sets another limit.
+
 CI runs them side by side rather than one after another: lint, type-check, build
 and the audit in one job, the test suite split across four more with
 `npm test -- --test-shard=N/4`, and the public ServiceCue Worker package
@@ -878,6 +881,11 @@ A page that opens many live reads and is about none answers them with `idleReads
 (renderer/test-fixtures/idle-reads.ts), quiet answers in the server's shapes, naming
 each read it makes; `layoutEditorReads()` is the layout editor's set and
 `settingsHookReads()` the one `useStageSettings` makes.
+
+With a DOM, a failing `assert.equal`, `deepEqual` or the like on a page element says which
+element, `<p data-also-on>…`, so hand it the element itself: there is no need for `!!` or
+`=== null`. Node alone would print the whole page, which takes gigabytes
+(`renderer/test-fixtures/element-asserts.ts`).
 
 `appProviders` is called once at the top of the file, after `installDom`. It returns
 Testing Library, with a `render` that draws a page inside the app's own providers, and
