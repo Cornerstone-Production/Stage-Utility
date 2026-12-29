@@ -3,6 +3,10 @@ import { useCallback, useMemo, useState } from "react";
 import { invoke } from "../lib/api";
 import { useStatusChannel } from "./use-status-channel";
 
+/** The states are not in the server's connect-time snapshot, so a change made while the
+ *  stream was down is read when it returns. */
+const REREAD = { rereadOnReconnect: true };
+
 /** Stable identity, so a hook with nothing yet does not hand a new array out per render. */
 const NO_STATES: IntegrationState[] = [];
 const NO_LABELS: Record<string, string> = {};
@@ -26,7 +30,7 @@ export function useConfiguredIntegrations(): Set<string> {
     () => invoke<{ states: IntegrationState[] }>("integrations:list").then((r) => r?.states ?? NO_STATES),
     [],
   );
-  const { value: states } = useStatusChannel<IntegrationState[]>(read, "integrations:state-changed");
+  const { value: states } = useStatusChannel<IntegrationState[]>(read, "integrations:state-changed", true, REREAD);
   return useMemo(
     () => new Set((states ?? NO_STATES).filter((s) => s.configured).map((s) => s.id)),
     [states],
@@ -78,6 +82,11 @@ export function useIntegrations(enabled = true): IntegrationsSnapshot {
       }),
     [],
   );
-  const { value: states, known, failed } = useStatusChannel<IntegrationState[]>(read, "integrations:state-changed", enabled);
+  const answer = useStatusChannel<IntegrationState[]>(read, "integrations:state-changed", enabled, REREAD);
+  const states = answer.value;
+  // While the stream's return reads again, and if that read fails, the states already on
+  // screen are still an answer: the context bar must not blink to "—" and back.
+  const known = answer.known || states !== null;
+  const failed = answer.failed && states === null;
   return useMemo(() => ({ states: states ?? NO_STATES, labels, known, failed }), [states, labels, known, failed]);
 }

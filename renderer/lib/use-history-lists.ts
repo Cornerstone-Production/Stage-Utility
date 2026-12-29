@@ -16,6 +16,10 @@
 // A record deleted from its store arrives on its list's removal channel (see
 // ATTENDANCE_REMOVED_CHANNEL) and is kept aside the same way: the last word per
 // key, a record or its removal, is what the answer gets.
+//
+// The connect-time snapshot carries the record being made now, not a record
+// finished, edited or deleted while the stream was down, so both lists are read
+// again when the stream returns (useStreamReturn).
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
@@ -28,8 +32,11 @@ import {
   type SplServiceSummary,
 } from "@main/types/history";
 
-import { invoke, onNotification } from "./api";
+import { getStreamStatus, invoke, onNotification, onStreamStatusChange } from "./api";
+import { logReadFailure } from "./client-log";
 import { useFailedReads } from "./use-failed-reads";
+import { useLatestRef } from "./use-latest-ref";
+import { readInTurn, useStreamReturn } from "./use-stream-return";
 
 export type HistoryList = "timeline" | "attendance" | "spl";
 
@@ -85,21 +92,29 @@ function applyPush<T extends { serviceKey: string }>(prev: readonly T[], key: st
   return rec === REMOVED ? prev.filter((r) => r.serviceKey !== key) : upsertByServiceKey(prev, rec);
 }
 
-/** A list read once, then kept current by the live pushes on its channel and
- *  its removal channel. */
-function useLiveList<T extends { serviceKey: string }>(
-  channels: { upsert: string; removed: string } | null,
-  seed: T[] | null | undefined,
-): {
+/** One of the lists, and what the reads behind it need. */
+interface LiveList<T extends { serviceKey: string }> {
   value: T[] | null;
   set: Dispatch<SetStateAction<T[] | null>>;
   /** Start a read: pushes from now until a read is answered are kept for it. */
   begin: () => number;
   /** Install a read's answer (null, for a failure, empties the list), with
-   *  every push kept since the first unanswered `begin` laid over it. False, and nothing installed, for a read a newer one superseded
-   *  or that outlived the page. */
+   *  every push kept since the first unanswered `begin` laid over it. False, and
+   *  nothing installed, for a read a newer one superseded or that outlived the page. */
   answer: (read: number, rows: T[] | null) => boolean;
-} {
+  /** `begin`, for the read the stream's return sends. */
+  beginAfterReturn: () => number;
+  /** That read failed: the rows on screen stay. False when there are none to keep,
+   *  or a newer read superseded it. */
+  keepRows: (read: number) => boolean;
+}
+
+/** A list read once, then kept current by the live pushes on its channel and
+ *  its removal channel. */
+function useLiveList<T extends { serviceKey: string }>(
+  channels: { upsert: string; removed: string } | null,
+  seed: T[] | null | undefined,
+): LiveList<T> {
   const [value, set] = useState<T[] | null>(() => seed ?? null);
   const reads = useRef(0);
   /** The pushes kept for the reads still out, newest per key; null while no
@@ -108,25 +123,40 @@ function useLiveList<T extends { serviceKey: string }>(
    *  nowhere else. */
   const pushed = useRef<Map<string, Pushed<T>> | null>(null);
 
+  /** The pushes heard since the stream last dropped (or since the page opened with it
+   *  down), newest per key; null once a read has taken them. The snapshot sent on
+   *  connect can be newer than the lists' stores, which a live record is saved to every
+   *  few seconds, so these are laid over the read that follows the return, and nothing
+   *  heard before the drop is. */
+  const sinceDrop = useRef<Map<string, Pushed<T>> | null>(null);
+  useEffect(() => {
+    if (!channels) return;
+    if (!getStreamStatus().up) sinceDrop.current = new Map();
+    return onStreamStatusChange(() => {
+      if (!getStreamStatus().up) sinceDrop.current = new Map();
+    });
+  }, [channels]);
+
   // A read still out when the page goes is not answered into it.
   useEffect(() => () => { reads.current += 1; }, []);
 
   // `channels` is a module constant (or null), so this subscribes once.
   useEffect(() => {
     if (!channels) return;
-    const take = (key: string, rec: Pushed<T>) => {
+    const take = (key: string, rec: Pushed<T>, replayed: boolean) => {
       pushed.current?.set(key, rec); // the last word per key: a record, or its removal
+      if (!replayed) sinceDrop.current?.set(key, rec); // a replay can be from before the drop
       set((prev) => (prev ? applyPush(prev, key, rec) : prev));
     };
-    const offUpsert = onNotification(channels.upsert, (p) => {
+    const offUpsert = onNotification(channels.upsert, (p, replayed) => {
       const rec = p as T | null;
-      if (rec) take(rec.serviceKey, rec);
+      if (rec) take(rec.serviceKey, rec, replayed);
     });
-    const offRemoved = onNotification(channels.removed, (p) => {
+    const offRemoved = onNotification(channels.removed, (p, replayed) => {
       // Checked, not trusted: a key that is not a string would drop nothing and
       // keep a tombstone no answer can match.
       const key = (p as HistoryRecordRemoved | null)?.serviceKey;
-      if (typeof key === "string") take(key, REMOVED);
+      if (typeof key === "string") take(key, REMOVED, replayed);
     });
     return () => {
       offUpsert();
@@ -146,7 +176,23 @@ function useLiveList<T extends { serviceKey: string }>(
     set(late.reduce<T[]>((acc, [key, rec]) => applyPush(acc, key, rec), rows ?? []));
     return true;
   }, []);
-  return { value, set, begin, answer };
+  const beginAfterReturn = useCallback(() => {
+    // Mounted since the return: what its own first read has kept was heard since then too.
+    pushed.current = sinceDrop.current ?? pushed.current ?? new Map();
+    sinceDrop.current = null;
+    reads.current += 1;
+    return reads.current;
+  }, []);
+  const drawn = useLatestRef(value);
+  const keepRows = useCallback(
+    (read: number) => {
+      if (read !== reads.current || drawn.current === null) return false;
+      pushed.current = null;
+      return true;
+    },
+    [drawn],
+  );
+  return { value, set, begin, answer, beginAfterReturn, keepRows };
 }
 
 const TIMELINE_CHANNELS = { upsert: "service-timeline:history", removed: TIMELINE_REMOVED_CHANNEL };
@@ -188,6 +234,29 @@ export function useHistoryLists(opts: { spl: boolean; seed?: HistoryListsSeed })
         if (answerAtt(read, null)) fail("attendance", "the attendance history", err);
       });
   }, [reload, beginAtt, answerAtt, fail, clear]);
+
+  const readAgain = <T extends { serviceKey: string }>(
+    live: LiveList<T>,
+    which: HistoryList,
+    channel: "serviceTimeline:list" | "attendance:listSummaries",
+    what: string,
+  ) => {
+    const read = live.beginAfterReturn();
+    readInTurn(channel, () => invoke<T[]>(channel))
+      .then((rows) => {
+        if (live.answer(read, rows)) clear(which);
+      })
+      .catch((err: unknown) => {
+        // Rows already drawn stay, as they do when a push is missed: only /log says it.
+        if (live.keepRows(read)) logReadFailure("history", what, err);
+        else if (live.answer(read, null)) fail(which, what, err);
+      });
+  };
+  const anyFailed = useLatestRef(failed.has("timeline") || failed.has("attendance"));
+  useStreamReturn(true, anyFailed, () => {
+    readAgain(timeline, "timeline", "serviceTimeline:list", "the service timings");
+    readAgain(attendance, "attendance", "attendance:listSummaries", "the attendance history");
+  });
 
   const { begin: beginSpl, answer: answerSpl } = splSummary;
   useEffect(() => {
