@@ -210,7 +210,7 @@ globalThis.fetch = async (input, init) => {
 const standIns: OwnedProcess[] = [];
 function standInServer(): number {
   const pid = Number(spawnSync("sh", ["-c", "sleep 60 >/dev/null 2>&1 & echo $!"], { encoding: "utf8" }).stdout.trim());
-  standIns.push(ownProcess(pid));
+  standIns.push(startedAs(pid, "sleep 60"));
   return pid;
 }
 
@@ -261,7 +261,7 @@ function busyServer(dir: string): number {
   const pid = Number(
     spawnSync("sh", ["-c", `"${process.execPath}" "${script}" >/dev/null 2>&1 & echo $!`], { cwd: dir, encoding: "utf8" }).stdout.trim(),
   );
-  standIns.push(ownProcess(pid));
+  standIns.push(startedAs(pid, process.execPath));
   return pid;
 }
 
@@ -274,6 +274,16 @@ function waitFor<T>(get: () => T | undefined, what: string): T {
     spawnSync("sleep", ["0.05"]);
   }
   throw new Error(`no ${what} after ten seconds`);
+}
+
+/** The process a shell put in the background, once it runs `command`. Until its exec it
+ *  shows the shell's own command line, and one remembered by that is never ended. */
+function startedAs(pid: number, command: string): OwnedProcess {
+  return waitFor(() => {
+    const now = ownProcess(pid);
+    // `ps -o lstart=,command=`: a 24-character start time, then the command line.
+    return now.identity?.slice(24).trim().startsWith(command) ? now : undefined;
+  }, `"${command}" as pid ${pid}`);
 }
 
 /** What the server at `url` says its version is, or undefined while nothing answers. */
@@ -297,8 +307,9 @@ function supervisedServer(repo: string): { url: string; serverPid: number; start
   const ports = path.join(dir, "ports");
   const stop = path.join(dir, "stop");
   const loop = `i=0; while [ $i -lt 3 ] && [ ! -e "${stop}" ]; do "${process.execPath}" "${script}"; i=$((i+1)); done`;
-  const supervisor = ownProcess(
+  const supervisor = startedAs(
     Number(spawnSync("sh", ["-c", `sh -c '${loop}' >/dev/null 2>&1 & echo $!`], { cwd: repo, env: { ...process.env, STANDIN_PORT_FILE: ports }, encoding: "utf8" }).stdout.trim()),
+    "sh -c i=0",
   );
   const lines = () => (fs.existsSync(ports) ? fs.readFileSync(ports, "utf8").split("\n").filter((l) => /^\d+ \d+$/.test(l)) : []);
   const [pid, port] = waitFor(() => lines()[0], "first stand-in server").split(" ").map(Number);
@@ -320,17 +331,17 @@ function supervisedServer(repo: string): { url: string; serverPid: number; start
 }
 
 /** A stand-in for a server whose pid another program holds by the restart: once
- *  `trigger` exists it execs `sleep`, keeping its pid under a new command line.
+ *  `trigger` exists it execs `sleep`, keeping its pid under a new command line; it
+ *  gives up on a trigger that never comes after five minutes, so none outlives a run.
  *  The kernel will not hand a pid on to order; this is the same thing as the
  *  script sees it. Returns the pid and an end() for after the test, since the
  *  stranger it becomes is not the process standInServer() records. */
 function recycledServer(trigger: string): { pid: number; end: () => void } {
   const pid = Number(
-    spawnSync("sh", ["-c", `sh -c 'while [ ! -e "$0" ]; do sleep 0.05; done; exec sleep 61' "${trigger}" >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim(),
+    spawnSync("sh", ["-c", `sh -c 'i=0; while [ ! -e "$0" ]; do [ $i -lt 6000 ] || exit; i=$((i+1)); sleep 0.05; done; exec sleep 61' "${trigger}" >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim(),
   );
-  const before = ownProcess(pid);
+  const before = startedAs(pid, "sh -c i=0");
   standIns.push(before);
-  // `ps -o lstart=,command=`: a 24-character start time, then the command line.
   const startedAt = before.identity?.slice(0, 24);
   return {
     pid,
@@ -2054,7 +2065,7 @@ http.createServer((q, r) => {
     );
     const run = mode === "pid reused" ? `sh -c '"$0" "$1"; exec sleep 61' "${process.execPath}" "${script}"` : `"${process.execPath}" "${script}"`;
     const pid = Number(spawnSync("sh", ["-c", `${run} >/dev/null 2>&1 & echo $!`], { encoding: "utf8", env: { ...process.env, STANDIN_TOKEN: token } }).stdout.trim());
-    const first = ownProcess(pid);
+    const first = startedAs(pid, mode === "pid reused" ? 'sh -c "$0"' : process.execPath);
     standIns.push(first);
     const port = waitFor(() => (fs.existsSync(portFile) && fs.readFileSync(portFile, "utf8") !== "" ? fs.readFileSync(portFile, "utf8") : undefined), "stand-in port");
     return {
@@ -2236,7 +2247,7 @@ require("http").createServer((q, r) => { r.setHeader("content-type", "applicatio
         const pid = Number(
           spawnSync("sh", ["-c", `sh -c 'i=0; while [ ! -e "$2" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; sleep ${after}; exec "$0" "$1"' "${process.execPath}" "${script}" "${start}" >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim(),
         );
-        standIns.push(ownProcess(pid));
+        standIns.push(startedAs(pid, "sh -c i=0"));
       };
       const scenario = async (respawnAfter: number | null, taskFails = false) => {
         const dir = scratchDir();
