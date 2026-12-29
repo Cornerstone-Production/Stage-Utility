@@ -795,11 +795,16 @@ export function IntegrationDialog({
             if ((e.target as Element | null)?.closest?.("[data-escape-first]")) e.preventDefault();
           }}
         >
-          <DialogHeader className="flex-row items-start gap-3 border-b border-line px-5 pb-3 pt-4 mb-0">
-            <div className="min-w-0">
-              <DialogTitle>{descriptor.label}</DialogTitle>
+          {/* Below `sm` the header is one column: title, then the connection badge and switch,
+              then the description at the dialog's full width. Beside the badge and switch it
+              was squeezed to a word a line by a long connection message. The title and
+              description sit in a `contents` wrapper there so the badge row can come between
+              them; from `sm` up it is the one row it always was. */}
+          <DialogHeader className="flex-col gap-2 border-b border-line px-5 pb-3 pt-4 mb-0 sm:flex-row sm:items-start sm:gap-3">
+            <div className="min-w-0 max-sm:contents">
+              <DialogTitle className="max-sm:pr-6">{descriptor.label}</DialogTitle>
               {descriptor.description && (
-                <DialogDescription>
+                <DialogDescription className="max-sm:order-2">
                   {descriptor.description}{" "}
                   {/* Where the setup steps went. The descriptions used to walk an
                       operator through the OTHER application's preferences, which
@@ -817,8 +822,8 @@ export function IntegrationDialog({
                 </DialogDescription>
               )}
             </div>
-            {/* Room for the X in the corner. */}
-            <div className="ml-auto mr-6 flex shrink-0 items-center gap-3">
+            {/* From `sm` up, room for the X in the corner: it is the title's `pr-6` below. */}
+            <div className="flex shrink-0 items-center gap-3 max-sm:order-1 sm:ml-auto sm:mr-6">
               <ConnectionBadge
                 connection={state.connection}
                 message={state.message}
