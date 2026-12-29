@@ -60,8 +60,8 @@ Resi does not clear an encoder's `started` when it stops reporting, so a record 
 says `started` while its operational state says stop, or that has not refreshed for
 10 minutes, is not counted as live: an encoder that finished last night does not
 read Live. The status is asked for every 15 seconds while a screen or rule is
-reading it, once a minute while nothing is but [history](#history) is being recorded, and
-every two minutes otherwise.
+reading it, once a minute while nothing is but [history](#history) is being recorded or a
+decoder is looked for, and every two minutes otherwise.
 
 Two things are read, from two places. The encoder status list is the live state
 and carries nothing else — no encoder name and no start time. Resi's broadcast
@@ -109,8 +109,9 @@ read as well:
 | Stream | video and audio format, and the number of audio channels | every 15 seconds while it runs |
 
 With no such rule or client, they are read once a minute for the [history](#history)
-while something is live or playing, and otherwise not at all: Resi then gets the same
-requests as for the live state alone. A reading Resi did not give is blank, and one that fails
+while something is live or playing. Otherwise only the decoder list is, inside a service
+window and with a decoder watched, and outside one Resi gets the same requests as for the
+live state alone. A reading Resi did not give is blank, and one that fails
 does not affect the live state. Network addresses, serial numbers and stream
 addresses in Resi's answers are dropped as they are read.
 
@@ -125,9 +126,13 @@ audio channels. Device ids are kept with them, and no name, address or event.
 
 - With nothing showing Resi, a stream is noticed up to two minutes after it starts, and
   the record begins there.
-- A decoder that starts playing while no watched encoder is live is recorded only once
-  something [reads the devices](#device-readings): finding out sooner would mean asking
-  Resi for it all week.
+- A decoder that starts playing while no watched encoder is live is noticed within a couple
+  of minutes inside a [service window](../ops/reliability.md#winding-down-between-services),
+  when Resi is asked for its decoder list once a minute. Outside one it goes unrecorded,
+  unless something [reads the devices](#device-readings).
+- With no upcoming window known, or **Wake around service times** off, the list is asked
+  for once a minute all week: like the Planning Center poll, this does not go quiet on a
+  schedule it could not read.
 - A decoder list that will not read ends the record of a decoder playing on its own after
   10 minutes.
 - A minute that could not be read is missing, not filled in.
