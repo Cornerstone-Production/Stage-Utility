@@ -8,6 +8,8 @@ export function fakeAudioContext() {
     destination: {},
     /** What every analyser reads. */
     level: 0,
+    /** Times an analyser was read. */
+    reads: 0,
     /** Tones started and not stopped. */
     running: 0,
     /** Element sources made and not disconnected. */
@@ -27,7 +29,7 @@ export function fakeAudioContext() {
     createBuffer: () => ({ getChannelData: () => new Float32Array(1) }),
     createChannelSplitter: () => node(),
     createGain: () => node(),
-    createAnalyser: () => ({ ...node(), getFloatTimeDomainData: (into: Float32Array) => into.fill(ctx.level) }),
+    createAnalyser: () => ({ ...node(), getFloatTimeDomainData: (into: Float32Array) => (ctx.reads++, into.fill(ctx.level)) }),
   };
   const node = () => ({ connect: (to: unknown) => void (to === ctx.destination && (ctx.heardAloud = true)), disconnect() {} });
   return ctx;

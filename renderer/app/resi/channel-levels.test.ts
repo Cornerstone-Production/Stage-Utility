@@ -64,8 +64,9 @@ test("levels are handed over in dB, from an unmuted picture, and stopping lets g
   assert.deepEqual(seen, [[-20, -20], [-20, -20]]);
   assert.ok(p.ctx.running > 0);
   p.levels.stop();
+  const { reads } = p.ctx;
   p.reads(5);
-  assert.equal(seen.length, 2, "it went on reading");
+  assert.deepEqual([seen.length, p.ctx.reads], [2, reads], "it went on reading");
   assert.deepEqual([p.ctx.running, p.ctx.sources], [0, 0], "nodes were left running");
   assert.equal(p.ctx.heardAloud, false, "the sound was sent to the speakers");
 });

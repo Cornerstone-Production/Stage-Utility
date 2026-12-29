@@ -17,8 +17,6 @@ export class FakeHls {
   static last: FakeHls | null = null;
   /** Every instance constructed since installFakeHls. */
   static instances: FakeHls[] = [];
-  /** Called as one is constructed, for a test of what came before it. */
-  static onMade: (() => void) | null = null;
   readonly calls: string[] = [];
   latency = 3.4;
   /** What hls.js aims for, and where it would put the playhead to get there.
@@ -34,7 +32,6 @@ export class FakeHls {
     this.config = config;
     FakeHls.last = this;
     FakeHls.instances.push(this);
-    FakeHls.onMade?.();
   }
   on(event: string, fn: Listener): void {
     if (event === FakeHls.Events.ERROR) this.listeners.push(fn);
@@ -63,7 +60,6 @@ const g = globalThis as unknown as { MediaSource?: unknown };
 export function installFakeHls(load?: () => Promise<unknown>): () => void {
   FakeHls.last = null;
   FakeHls.instances.length = 0;
-  FakeHls.onMade = null;
   const hadMediaSource = "MediaSource" in g;
   const realMediaSource = g.MediaSource;
   g.MediaSource = class {};
