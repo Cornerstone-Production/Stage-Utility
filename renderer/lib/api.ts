@@ -152,6 +152,7 @@ export const SHARED_READ_PATHS: ReadonlyMap<string, { channel: string; rev: bool
   ["/api/propresenter/status", { channel: "propresenter:status", rev: true }],
   ["/api/pvp/status", { channel: "pvp:status", rev: true }],
   ["/api/reaper/status", { channel: "reaper:status", rev: true }],
+  ["/api/resi/devices", { channel: "resi:devices", rev: true }],
   ["/api/resi/status", { channel: "resi:status", rev: true }],
   ["/api/scores/status", { channel: "scores:status", rev: true }],
   ["/api/service-timeline/current", { channel: "service-timeline:history", rev: false }],
@@ -722,7 +723,10 @@ export type IpcChannel =
   | "pvp:getStatus"
   | "reaper:getStatus"
   | "resi:getStatus"
+  | "resi:getDevices"
+  | "resi:history"
   | "resi:inventory"
+  | "resi:playback"
   | "automation:resi-encoders"
   | "rosstalk:addTarget"
   | "rosstalk:commands"
@@ -1168,6 +1172,12 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
 
     case "resi:getStatus":
       return apiFetch<T>("/api/resi/status");
+    case "resi:getDevices":
+      return apiFetch<T>("/api/resi/devices");
+    case "resi:history":
+      return apiFetch<T>(`/api/resi/history?minutes=${Number(p.minutes)}`);
+    case "resi:playback":
+      return apiFetch<T>(`/api/resi/playback?kind=${encodeURIComponent(String(p.kind))}&id=${encodeURIComponent(String(p.id))}`);
     case "resi:inventory":
       return apiFetch<T>("/api/resi/inventory");
     case "automation:resi-encoders":

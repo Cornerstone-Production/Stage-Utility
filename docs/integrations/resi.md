@@ -2,8 +2,8 @@
 
 Shows whether Resi is streaming — in the context bar, on Home, and as a layout
 object on any screen, the same places the recording widgets appear. Watches each
-encoder and decoder on the account, so a rule can fire when an encoder loses its
-input or its audio channels.
+encoder and decoder on the account: the **Resi** page shows what each is sending or
+playing, and a rule can fire when an encoder loses its input or its audio channels.
 
 ## What it needs
 
@@ -31,6 +31,57 @@ A ticked device that Resi stops listing stays in the list, marked *Resi no longe
 lists this*, until it is unticked and saved. An encoder choice saved as ids in the
 older **Encoders to watch** field is read as **Selected encoders** until a new one is
 saved.
+
+## The Resi page
+
+**Resi**, under Devices in the sidebar, has a tab for **Encoders** and one for
+**Decoders**, at `/resi/encoders` and `/resi/decoders`. Every watched device of that kind
+is side by side:
+
+- **Problems** are listed at the top on both tabs, and counted on the tab they belong to.
+- **Previews** holds each device's picture, state and, for a live encoder, how long it has
+  been live. Press a picture, or the arrows under it, to make it large.
+- **Stats** holds each device's audio meters, every [reading](#device-readings), and a line
+  of its upload or download over the last 15 minutes. A minute with no reading is a break
+  in the line.
+
+While Resi cannot be reached the readings are hidden, not left standing. **Manage
+devices** opens the [settings](#devices-to-watch), and **Resi Studio** opens Resi's own site.
+
+### Previews
+
+Pictures and meters stay off until **Start previews** is pressed. Each preview is 6 to 7
+Mbps from `resi.media` to that browser, not through the server, and may count as a viewer
+in Resi. Changing tab, leaving the page or hiding it stops them all. A decoder's preview is
+the stream it is receiving: Resi does not send back the picture at the decoder's output.
+
+No sound is played. Each running device is played once, from one of two copies:
+
+| Copy | Where |
+|---|---|
+| DASH, in Shaka Player | a browser with Media Source Extensions and a mouse or trackpad |
+| HLS, the backup | phones, tablets, and wherever the DASH copy will not start or stops part way |
+
+It moves from DASH to HLS once. When neither plays, the picture reads *Preview
+unavailable* until the previews are started again.
+
+### Audio meters
+
+One meter for each channel of the stream, in the order the browser hands them over, which
+may not be the order of the encoder's inputs. A channel the stream has
+[lost](#problems) is drawn as a dashed outline. A line under the meters says when they do
+not tell the whole story:
+
+| | |
+|---|---|
+| Playing the backup stream | the HLS copy, with every channel |
+| This browser cannot split 8 channels | the copy has all 8, and the browser hands over fewer |
+| The backup stream has 2 of 8 channels | the HLS copy itself carries fewer |
+| Showing 2 of 8 channels | fewer arrive, and it cannot be told which of the two it is |
+| No audio to show | no sound reaches the page |
+
+Safari's engine gives a page no sound from either copy, so its pictures play with empty
+meters. Use Chrome or Edge on a computer to see levels.
 
 ## Why it wants an account login
 
@@ -224,6 +275,10 @@ Under `[resi]` on `/log`:
   1 day past 30 days old` when old days go
 - `[resi] history: a reading could not be saved (…)`, once per outage, and `[resi] history:
   readings are being saved again` when it ends
+- `[resi] preview of Slate Encoder: the DASH copy would not play (…), playing the backup
+  copy`, once per preview, and `the HLS copy would not play (…)` when that fails too
+- `[resi] preview of Slate Encoder: This browser cannot split 8 channels`, or whichever
+  other line stands under its [meters](#audio-meters), except the backup one
 - `[resi] Slate Encoder: no input signal`, `audio channels missing, 2 of 8` or
   `stopped reporting` when a [problem](#problems) starts, and a line when it ends
 

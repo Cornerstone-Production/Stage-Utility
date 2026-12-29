@@ -94,7 +94,7 @@ describe("the route table", () => {
     assert.deepEqual([...REDIRECTS].sort(), ["/displays", "/scriptview", "/scriptview/$", "/settings", "/views"]);
   });
 
-  test("there are exactly seven dynamic routes", () => {
+  test("there are exactly eight dynamic routes", () => {
     // Named so the count is a decision. A fourth arriving without a title is
     // what this file exists to catch.
     // A redirect's splat is not a page and has no title to resolve.
@@ -102,6 +102,7 @@ describe("the route table", () => {
     assert.deepEqual(dynamic, [
       "/automation/$tab",
       "/consoles/$viewId",
+      "/resi/$tab",
       "/screens/$viewId/edit",
       "/servicecue/$serviceType/$layout",
       "/settings/advanced/$tab",
@@ -150,6 +151,8 @@ describe("every registered route resolves a title", () => {
         "/patch",
         "/patch/edit",
         "/plan",
+        "/resi",
+        "/resi/$tab",
         "/screens",
         "/screens/$viewId/edit",
         "/scriptview",
@@ -194,6 +197,8 @@ describe("every registered route resolves a title", () => {
         "/patch",
         "/patch/edit",
         "/plan",
+        "/resi",
+        "/resi/$tab",
         "/screens",
         "/screens/$viewId/edit",
         "/servicecue",
@@ -279,6 +284,7 @@ describe("exact versus prefix", () => {
       ["/patch/edit", "Patch"],
       ["/settings/advanced/$tab", "Advanced"],
       ["/automation/$tab", "Automation"],
+      ["/resi/$tab", "Resi"],
       ["/stageplots/manage/$venueId", "Stage plots"],
     ] as const) {
       const active = resolvePage(fill(pattern), CONSOLES);
@@ -332,6 +338,8 @@ describe("exact versus prefix", () => {
       "/patch -> /patch",
       "/patch/edit -> /patch",
       "/plan -> /plan",
+      "/resi -> /resi",
+      "/resi/$tab -> /resi",
       "/screens -> /screens",
       "/screens/$viewId/edit -> /screens",
       "/servicecue/manage -> /servicecue/manage",

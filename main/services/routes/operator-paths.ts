@@ -13,6 +13,7 @@ export const OPERATOR_PATHS = [
   "/screens",
   "/mic-slots",
   "/video-feeds",
+  "/resi",
   // A direct load of /consoles needs this entry to get the operator bundle.
   "/consoles",
   // Kept so the paths they replaced still redirect rather than 404.

@@ -99,7 +99,7 @@ function DevicePicker({ state, onStateChange }: PanelProps) {
     <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-col gap-1">
         <span className={HEADING}>Devices to watch</span>
-        <span className="text-caption2 text-gray-9">Choose the encoders and decoders to watch. Resi reads Live while a watched encoder is streaming.</span>
+        <span className="text-caption2 text-gray-9">Choose which devices appear on the Resi page. Resi reads Live while a watched encoder is streaming.</span>
       </div>
       {error && (
         <div className="flex flex-wrap items-center gap-2">
