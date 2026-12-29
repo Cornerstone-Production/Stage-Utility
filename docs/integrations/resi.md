@@ -65,6 +65,9 @@ No sound is played. Each running device is played once, from one of two copies:
 It moves from DASH to HLS once. When neither plays, the picture reads *Preview
 unavailable* until the previews are started again.
 
+A device that has just started on a new broadcast has no picture until Resi lists it, which can take
+a minute: the preview keeps asking, and reads *Preview unavailable* if it is never listed.
+
 ### Audio meters
 
 One meter for each channel of the stream. The numbers follow the order the browser decodes
