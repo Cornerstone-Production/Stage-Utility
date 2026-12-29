@@ -305,8 +305,9 @@ before(async () => {
   };
   // When the code starts a scan of its own (Auto's, an allowed-types change's,
   // a re-run): the model gives it the age of what last asked for it.
-  const realScan = stageController.selectGlobalNextPlan.bind(stageController);
-  (stageController as unknown as { selectGlobalNextPlan: typeof realScan }).selectGlobalNextPlan = (opts) => {
+  const scans = stageController as unknown as { scan: (opts: object) => Promise<unknown> };
+  const realScan = scans.scan.bind(stageController);
+  scans.scan = (opts) => {
     events.push({ kind: "scan", op: opOf.getStore() ?? -1 });
     return realScan(opts);
   };
@@ -332,7 +333,7 @@ after(() => {
   ctl.refreshServiceWindows = real.windows;
   ctl.planTurnApplied = real.planTurnApplied as typeof ctl.planTurnApplied;
   ctl.follow = real.follow as typeof ctl.follow;
-  delete (stageController as unknown as Record<string, unknown>).selectGlobalNextPlan;
+  delete (stageController as unknown as Record<string, unknown>).scan;
   restorePcoRequest(pcoHttp);
   stageController.pauseBackgroundWork();
 });

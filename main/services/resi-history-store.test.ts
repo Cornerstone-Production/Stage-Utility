@@ -105,7 +105,7 @@ describe("what is kept", () => {
   });
 });
 
-test("starting and stopping are each said once, and a sample never is", (t) => {
+test("starting and stopping are each said once, and a sample never is", async (t) => {
   const said = recordConsole(t);
   const store = new ResiHistoryStore();
   store.setRecording(false);
@@ -114,6 +114,8 @@ test("starting and stopping are each said once, and a sample never is", (t) => {
   store.record([slate], NOON);
   store.setRecording(false);
   store.setRecording(false);
+  // Its write lands before the next test removes the folder.
+  await store.read(1, NOON);
   assert.deepEqual(said.text("log", "warn", "error"), ["[resi] history: recording, one reading a minute", "[resi] history: recording stopped"]);
 });
 

@@ -107,7 +107,7 @@ volunteer highlight.
 
 `/patch` is read-only and shows this week's resolved patch: the standard patch with
 the week's variant and tweaks applied. It follows the live or next Planning Center plan
-and updates without a reload. When a patch has more than one sheet with devices, a tab
+and updates without a reload; when the page's live connection returns after a drop it reads the patch again within about two seconds, so a patch saved while it was down is not missed. When a patch has more than one sheet with devices, a tab
 per sheet sits across the top. An install with no patch yet shows "No patch has been set
 up yet."; the footer links to the editor. While the patch is being read the page says
 "Loading…", and a read that fails (a `patch.json` the server cannot read is one, not an empty patch) says why, with a

@@ -82,7 +82,7 @@ let updateStatusAnswer: unknown;
 type CreateBody = { name?: string; viewId?: string; newView?: "wall" | "control"; viewKind?: View["kind"] };
 
 /** The server, as a small one: a write changes the lists, and the next read shows it. */
-const idle = { ...idleReads("GET /api/messages"), ...settingsHookReads() };
+const idle = { ...idleReads("GET /api/displays/presence", "GET /api/messages"), ...settingsHookReads() };
 /** The refusal when the view changed kind under the create, or null: go on and make it. */
 const refusedByMove = (req: { body: unknown }) => {
   const body = req.body as CreateBody;

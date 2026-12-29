@@ -348,6 +348,7 @@ describe("what the repair never touches", () => {
     const odd = oldClosedTimeline(broken) as Partial<ServiceTimeline>;
     delete odd.items;
     await serviceTimelineStore.upsert(odd as ServiceTimeline);
+    serviceTimelineStore.invalidate(); // read from its file, as a boot reads it
     const id = identity();
     const open = oldClosedSpl(id);
     open.endedAt = null;
@@ -385,6 +386,7 @@ describe("what the repair never touches", () => {
     openOdd.endedAt = null;
     delete openOdd.items;
     await splHistoryStore.upsert(openOdd as ServiceSplHistory);
+    splHistoryStore.invalidate(); // read from their files, as a boot reads them
     const id = identity();
     const open = oldClosedTimeline(id);
     open.endedAt = null;

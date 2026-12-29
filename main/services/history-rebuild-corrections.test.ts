@@ -102,6 +102,7 @@ describe("Rebuild from raw and a record holding what is not an item or a correct
         itemTimeEdits: [null, { itemId: "912345670", sequence: 1, endedAt: at("09:20:00"), editedAt: at("11:00:00") }] as never,
       }),
     );
+    serviceTimelineStore.invalidate(); // read from its file, as after the import
 
     const outcome = await rebuildServiceRecords(key);
 

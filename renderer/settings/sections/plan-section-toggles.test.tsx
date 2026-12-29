@@ -50,7 +50,9 @@ function mount(allowed: string[], answer: (ids: string[]) => Promise<boolean>) {
   const node = React.createElement(PlanSection, {
     stageState: stageState as never,
     serviceTypes: TYPES as never,
+    serviceTypesRead: undefined,
     plans: [],
+    plansRead: undefined,
     isRefreshing: false,
     handlers: handlers as never,
   });

@@ -822,7 +822,9 @@ screen bindings, the late save of a removed or switched-off target or rule
 ([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) and
 automatic backups are paused before anything is written; if any of them cannot be, the
 restore is refused, the others are resumed, nothing is written, and `[config-snapshot]`
-names which. A restore that arrives while an automatic or **Back up now** backup is
+names which. A refresh of Planning Center already under way is not waited for: the
+plan it chooses is not followed or saved, and the refresh is logged as failed
+(`a config restore is landing, so no plan was chosen`). A restore that arrives while an automatic or **Back up now** backup is
 being written is refused with `409` ("a backup is being written") before anything is
 paused, and logged on `[config-snapshot]`: the backup's destination may be a share or
 a stick whose write never returns, and the restore does not wait on it. Try it again

@@ -14,7 +14,8 @@ import * as path from "node:path";
 
 import { getUserDataPath } from "./app-paths.js";
 import { isRecord } from "../types/is-record.js";
-import { StoreReadError } from "./data-store.js";
+import type { UnreadableItems } from "../types/history.js";
+import { keepUnreadableEntriesIn, StoreReadError, type KeepAside } from "./data-store.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { parseJson } from "./parse-json.js";
 import { scrub } from "./scrub.js";
@@ -58,20 +59,55 @@ export class KeyedRecordStore<T extends Keyed> {
   private unread = new Map<string, StoreReadError>();
   /** Files a save has already been held beside, so that is said once. */
   private heldLogged = new Set<string>();
+  /** Per record read, what sets a damaged item aside and puts it back. Kept, so a
+   *  record is named on the log once and not on every read. */
+  private keeps = new Map<string, KeepAside<T>>();
 
   /**
    * @param dirName Directory under the data dir.
    * @param legacyFile Single-document file this replaces on first use.
    * @param startedAt Sort key for list(), newest first.
    * @param classification Registered under the legacy filename as a directory so snapshots refuse a file read.
+   * @param hasItems The records carry an `items` list, read as asRead says.
    */
   constructor(
     private readonly dirName: string,
     private readonly legacyFile: string,
     private readonly startedAt: (r: T) => string,
     classification: StoreClass,
+    private readonly hasItems = false,
   ) {
     registerStore({ filename: legacyFile, classification, kind: "directory" });
+  }
+
+  /**
+   * A record from a file or an archive as its readers get it: `items` is a list of
+   * objects, and an entry that is not one waits in `unreadableItems`, which every
+   * copy and edit carries along. asStored puts each back in the place it held.
+   */
+  asRead(stored: T): T {
+    if (!this.hasItems) return stored;
+    const items: unknown = (stored as { items?: unknown }).items;
+    const record: T & UnreadableItems = { ...stored, items: Array.isArray(items) ? items : items == null ? [] : [items] };
+    delete record.unreadableItems;
+    const { value, kept } = this.keepFor(stored.serviceKey).split(record);
+    return kept === undefined ? record : { ...value, unreadableItems: (kept as { items: unknown }).items };
+  }
+
+  /** The record as its file and an archive hold it. */
+  asStored(record: T): T {
+    if (!this.hasItems) return record;
+    const { unreadableItems, ...rest } = record as T & UnreadableItems;
+    return unreadableItems ? (this.keepFor(record.serviceKey).join(rest as unknown as T, { items: unreadableItems }) as T) : record;
+  }
+
+  private keepFor(serviceKey: string): KeepAside<T> {
+    let keep = this.keeps.get(serviceKey);
+    if (!keep) {
+      keep = keepUnreadableEntriesIn<T>(`the record of ${serviceKey}`, this.dirName, { items: (entry) => (isRecord(entry) ? null : "not an object") });
+      this.keeps.set(serviceKey, keep);
+    }
+    return keep;
   }
 
   private dir(): string {
@@ -128,8 +164,9 @@ export class KeyedRecordStore<T extends Keyed> {
         leftUnread++;
         continue;
       }
-      await this.writeOne(r);
-      into.set(r.serviceKey, r);
+      const read = this.asRead(r);
+      await this.writeOne(read);
+      into.set(r.serviceKey, read);
     }
     // Kept under its own name while it holds a record not split out, so the
     // next start tries that one again.
@@ -141,7 +178,7 @@ export class KeyedRecordStore<T extends Keyed> {
   private async writeOne(record: T): Promise<void> {
     const dir = this.dir();
     await fs.mkdir(dir, { recursive: true });
-    await atomicWrite(path.join(dir, safeName(record.serviceKey)), JSON.stringify(record, null, 2));
+    await atomicWrite(path.join(dir, safeName(record.serviceKey)), JSON.stringify(this.asStored(record), null, 2));
   }
 
   private async loadAll(): Promise<Map<string, T>> {
@@ -188,7 +225,7 @@ export class KeyedRecordStore<T extends Keyed> {
       }
       try {
         const r = parseJson(raw, name) as T;
-        if (r?.serviceKey) map.set(r.serviceKey, r);
+        if (r?.serviceKey) map.set(r.serviceKey, this.asRead(r));
       } catch (err) {
         this.markUnread(name, new StoreReadError(`${name} in ${this.dirName}`, err, "will not parse"));
       }
@@ -325,7 +362,7 @@ export class KeyedRecordStore<T extends Keyed> {
     const name = safeName(record.serviceKey);
     const held = `${name}.held-${RUN_STAMP}`;
     await fs.mkdir(this.dir(), { recursive: true });
-    await atomicWrite(path.join(this.dir(), held), JSON.stringify(record, null, 2));
+    await atomicWrite(path.join(this.dir(), held), JSON.stringify(this.asStored(record), null, 2));
     if (!this.heldLogged.has(name)) {
       this.heldLogged.add(name);
       console.error(

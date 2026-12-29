@@ -10,7 +10,7 @@ import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTim
 import { serviceDirName, serviceDirPath } from "./archive/archive-paths.js";
 import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
 import { readArchiveRows } from "./archive/archive-rows.js";
-import { carryPrimaryReading, correctionFits, correctionInWindow, correctionsTheRecordTakes, mergeRunsInTimeOrder, mergeRunsKeepingCorrections, notACorrection, pairRuns } from "./archive/merge-records.js";
+import { carryPrimaryReading, carryUnreadableItems, correctionFits, correctionInWindow, correctionsTheRecordTakes, mergeRunsInTimeOrder, mergeRunsKeepingCorrections, notACorrection, pairRuns } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimeline } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
 import { HoldStoppedError, holdLimits, MERGE_STOPPED, MergeStoppedPartWayError, sampleArchive } from "./archive/sample-archive.js";
@@ -851,12 +851,12 @@ export const rebuildServiceRecords = oneEditAtATime(async function rebuildServic
     if (tl) {
       const rows = await readArchiveRows(dir, "events");
       if (rows && rows.length > 0) {
-        // A record an import stored as it came can hold an item or an edit that
-        // is not an object: it is no run and no correction, so the rebuild does
-        // not read it, and an edit like that is named by its position.
+        // A record an import stored as it came can hold an edit that is not an
+        // object: it is no correction, so the rebuild does not read it, and names
+        // it by its position.
         const stored = (tl.itemTimeEdits ?? []) as unknown[];
         const notCorrections = stored.flatMap((e, position) => (isRecord(e) ? [] : [notACorrection(position)]));
-        const readable = { ...tl, items: (tl.items as unknown[]).filter(isRecord) as unknown as ServiceTimeline["items"], itemTimeEdits: stored.filter(isRecord) as unknown as ServiceItemTimeEdit[] };
+        const readable = { ...tl, itemTimeEdits: stored.filter(isRecord) as unknown as ServiceItemTimeEdit[] };
         // A correction whose run the rows no longer produce is named with the rest, on one line.
         const { record: next, orphaned } = rebuildTimeline(readable, rows);
         // The rebuilt runs can start later than the stored ones (a raw row is
@@ -1709,6 +1709,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       // The merged record's window: the target's start, the later end.
       const merged = mergeRunsKeepingCorrections(tgtTl, srcTl, { startedAt: tgtTl.startedAt, endedAt });
       tgtTl.items = merged.items;
+      carryUnreadableItems(tgtTl, srcTl);
       if (merged.edits.length) tgtTl.itemTimeEdits = merged.edits;
       else delete tgtTl.itemTimeEdits;
       tgtTl.endedAt = endedAt;
@@ -1787,6 +1788,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
     if (srcSpl && tgtSpl) {
       const fromSource = new Set(srcSpl.items);
       tgtSpl.items = mergeRunsInTimeOrder(tgtSpl.items, srcSpl.items);
+      carryUnreadableItems(tgtSpl, srcSpl);
       // The target's primary metric, which the source may not have recorded under.
       const unread = carryPrimaryReading(
         tgtSpl.items.filter((i) => fromSource.has(i)),

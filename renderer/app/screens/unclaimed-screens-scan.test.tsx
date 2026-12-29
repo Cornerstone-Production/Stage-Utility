@@ -12,6 +12,7 @@ import { after, afterEach, test } from "node:test";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { alerts } from "../../test-fixtures/alerts.js";
+import { idleReads } from "../../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
@@ -27,9 +28,13 @@ const NOTHING_HEARD = { scanning: false, seen: [], matches: {}, bound: [], healt
 /** What starting a scan answers; nothing here reads the answer to a stop. */
 const SCANNING = { scanning: true };
 
+/** No screen has a page open; none of that is under test here. */
+const PRESENCE = idleReads("GET /api/displays/presence");
+
 test("a scan that cannot start says so, rather than reading as an empty network", async (t) => {
   const net = fakeNetwork(
     {
+      ...PRESENCE,
       "GET /api/devices": NOTHING_HEARD,
       "POST /api/devices/scan": () => {
         throw new TypeError("fetch failed");
@@ -48,7 +53,7 @@ test("a scan that cannot start says so, rather than reading as an empty network"
 });
 
 test("a scan that starts shows nothing while nothing has been heard", async (t) => {
-  fakeNetwork({ "GET /api/devices": NOTHING_HEARD, "POST /api/devices/scan": SCANNING }, t);
+  fakeNetwork({ ...PRESENCE, "GET /api/devices": NOTHING_HEARD, "POST /api/devices/scan": SCANNING }, t);
   render(React.createElement(UnclaimedScreens, { outputs: [], onSetUpNew: () => {} }));
   await settle();
   await settle();
@@ -62,7 +67,7 @@ test("a device whose id is an Object.prototype member still lists", async (t) =>
     ...NOTHING_HEARD,
     seen: [{ id: "constructor", macs: ["02:00:00:00:00:77"], hostname: "wall-pi", os: "Linux", ip: "192.0.2.60", firstSeen: 1, lastSeen: 1 }],
   };
-  fakeNetwork({ "GET /api/devices": heard, "POST /api/devices/scan": SCANNING }, t);
+  fakeNetwork({ ...PRESENCE, "GET /api/devices": heard, "POST /api/devices/scan": SCANNING }, t);
   const { screen } = await import("@testing-library/react");
   render(React.createElement(UnclaimedScreens, { outputs: [], onSetUpNew: () => {} }));
   await settle();
@@ -73,7 +78,7 @@ test("a device whose id is an Object.prototype member still lists", async (t) =>
 test("two Screens pages hold separate scans, so one leaving does not stop the other's", async (t) => {
   // Every browser sent holder "screens-page", and the server keeps one scan per
   // holder name: a tab leaving deleted the scan another tab was still using.
-  const net = fakeNetwork({ "GET /api/devices": NOTHING_HEARD, "POST /api/devices/scan": SCANNING }, t);
+  const net = fakeNetwork({ ...PRESENCE, "GET /api/devices": NOTHING_HEARD, "POST /api/devices/scan": SCANNING }, t);
   const scans = () =>
     net.sent("POST /api/devices/scan").map((req) => {
       const body = req.body as { holder: string; stop?: boolean };

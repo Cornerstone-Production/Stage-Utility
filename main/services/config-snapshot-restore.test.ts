@@ -12,9 +12,10 @@
 // credentials, so "stopped and not restarted" can last for the life of the process.
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach, afterEach } from "node:test";
+import { describe, it, beforeEach, afterEach, type TestContext } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { jsonApi, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-restore-", { home: true });
@@ -25,6 +26,10 @@ beforeEach(() => configSnapshot.resetRestoreLockForTests());
 
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoLive } = await import("./pco-live.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
+const { settingsStore } = await import("./settings-store.js");
 
 type Controller = {
   autoRefreshTimer: ReturnType<typeof setInterval> | null;
@@ -102,6 +107,55 @@ describe("configSnapshot.apply — failure path", () => {
     assert.deepEqual(applied, [TARGET]);
     assert.equal(livePoller["running"], false, "a successful restore must NOT resume the poller");
     assert.equal(controller.autoRefreshTimer, null);
+  });
+});
+
+// A pause stops the timers, not a refresh one of them had already started: Planning
+// Center answers it once the files are in place, and the plan it chose is saved.
+describe("a restore with a refresh of Planning Center still reading", () => {
+  const SAVED = { serviceTypeId: "1", serviceTypeName: "Sunday", planId: "100", planTitle: "Followed", planMode: "auto" as const };
+  const RESTORED = { ...SAVED, planId: "200", planTitle: "In the backup" };
+  const onDisk = async (): Promise<string> => JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8")).planId;
+
+  /** An auto-refresh out on its first read. Called, it has Planning Center answer with plan 300. */
+  async function refreshOut(t: TestContext): Promise<() => Promise<unknown>> {
+    setPcoAccount(pcoHttp, "app", "secret");
+    t.mock.method(stageController, "refreshServiceWindows", async () => {});
+    let answer!: (types: unknown[]) => void;
+    t.mock.method(pcoServicesApi, "listServiceTypes", () => new Promise((r) => (answer = r)));
+    t.mock.method(pcoServicesApi, "listUpcomingPlans", async () => [{ id: "300", title: "Chosen by the scan", seriesTitle: null, sortDate: null, dates: "" }]);
+    // The roster and everything else a followed plan reads.
+    t.after(stubPcoRequest(pcoHttp, () => jsonApi([])).restore);
+    t.mock.method(pcoLive, "getServiceEnd", async () => null);
+    await settingsStore.patch(SAVED);
+    const c = stageController as unknown as { state: object };
+    c.state = { ...c.state, ...SAVED, allowedServiceTypeIds: [], pcoConfigured: true };
+    const refresh = stageController.refresh(false).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    return () => {
+      answer([{ id: "1", name: "Sunday" }]);
+      return refresh;
+    };
+  }
+
+  it("lands without waiting for it, and the plan it then chooses is not saved over the restored one", async (t) => {
+    const answers = await refreshOut(t);
+    await configSnapshot.apply(snapshotOf({ "settings.json": RESTORED }));
+    assert.equal(await onDisk(), "200");
+    const told = await answers();
+    assert.equal(await onDisk(), "200", "the refresh wrote its plan over the restored settings.json");
+    assert.match(String(told), /a config restore is landing/);
+  });
+
+  it("lets it choose once the restore has failed", async (t) => {
+    const answers = await refreshOut(t);
+    await fs.mkdir(path.join(TMP, TARGET, "occupied"), { recursive: true });
+    t.after(() => fs.rm(path.join(TMP, TARGET), { recursive: true, force: true }));
+    await assert.rejects(() => configSnapshot.apply(snapshotOf({ [TARGET]: VALID })));
+    assert.equal(await answers(), null);
+    assert.equal(await onDisk(), "300");
   });
 });
 

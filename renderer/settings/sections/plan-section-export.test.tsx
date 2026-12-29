@@ -51,7 +51,9 @@ test("the export dialog opens on the type the machine is on now, not the one the
     React.createElement(PlanSection, {
       stageState: state(serviceTypeId) as never,
       serviceTypes: types as never,
+      serviceTypesRead: undefined,
       plans: [],
+      plansRead: undefined,
       isRefreshing: false,
       handlers: handlers as never,
     });

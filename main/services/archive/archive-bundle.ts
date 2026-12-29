@@ -324,13 +324,13 @@ export async function exportArchive(): Promise<{ zip: Uint8Array; findings: stri
   // Built from the stores, not read off disk, so the bundle format does not
   // depend on how the stores lay themselves out.
   const encode = (v: unknown) => strToU8(JSON.stringify(v, null, 2));
-  files.set("stores/spl-history.json", encode({ services: byKey(await splHistoryStore.listStrict()) }));
+  files.set("stores/spl-history.json", encode({ services: byKey((await splHistoryStore.listStrict()).map((r) => splHistoryStore.asStored(r))) }));
   files.set("stores/attendance-history.json", encode({ services: byKey(await attendanceStore.listStrict()) }));
   // RAW records, with `itemTimeEdits` rather than the times they resolve to: this
   // bundle round-trips into the store, and baking a correction into the items
   // would make it permanent. The History workbook exports effective times; it is
   // a report, not a backup.
-  files.set("stores/service-timeline.json", encode({ services: byKey(await serviceTimelineStore.listStrict()) }));
+  files.set("stores/service-timeline.json", encode({ services: byKey((await serviceTimelineStore.listStrict()).map((r) => serviceTimelineStore.asStored(r))) }));
   try {
     files.set("stores/baptism.json", new Uint8Array(await fs.readFile(path.join(getUserDataPath(), "baptism.json"))));
   } catch (err) {
@@ -576,23 +576,24 @@ async function localRecordsByKey(): Promise<Map<string, Record<string, unknown>>
     e[store] = r;
     out.set(r.serviceKey, e);
   };
-  for (const r of await splHistoryStore.listStrict()) put("spl", r);
+  for (const r of await splHistoryStore.listStrict()) put("spl", splHistoryStore.asStored(r));
   for (const r of await attendanceStore.listStrict()) put("attendance", r);
-  for (const r of await serviceTimelineStore.listStrict()) put("timeline", r);
+  for (const r of await serviceTimelineStore.listStrict()) put("timeline", serviceTimelineStore.asStored(r));
   return out;
 }
 
 /** The same, for the records inside an archive. */
 function archiveRecordsByKey(bundle: Bundle): Map<string, Record<string, unknown>> {
   const out = new Map<string, Record<string, unknown>>();
-  const put = (store: string, r: { serviceKey: string }) => {
+  const put = (store: string, r: { serviceKey: string; items?: unknown[] }) => {
     const e = out.get(r.serviceKey) ?? {};
     e[store] = r;
     out.set(r.serviceKey, e);
   };
-  for (const r of bundle.spl) put("spl", r);
+  // A list a record lacks is an empty one here, as the store reads it.
+  for (const r of bundle.spl) put("spl", { ...r, items: r.items ?? [] });
   for (const r of bundle.attendance) put("attendance", r);
-  for (const r of bundle.timeline) put("timeline", r);
+  for (const r of bundle.timeline) put("timeline", { ...r, items: r.items ?? [] });
   return out;
 }
 
@@ -859,9 +860,9 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     if (!admit(s)) return;
     await upsert(finish(mine ? mergeOne(mine, theirs) : theirs, mine));
   };
-  const splOf = new Map(spl.map((r) => [r.serviceKey, r]));
+  const splOf = new Map(spl.map((r) => [r.serviceKey, splHistoryStore.asRead(r)]));
   const attendanceOf = new Map(attendance.map((r) => [r.serviceKey, r]));
-  const timelineOf = new Map(timeline.map((r) => [r.serviceKey, r]));
+  const timelineOf = new Map(timeline.map((r) => [r.serviceKey, serviceTimelineStore.asRead(r)]));
   // Said once the record is saved: a save that fails changed nothing.
   const convertedToRaw = new Set<string>();
   // A correction whose run loses the merge clash is reported per service, not

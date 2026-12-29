@@ -139,7 +139,9 @@ export function PlanRoute() {
     <PlanSection
       stageState={s.stageState}
       serviceTypes={s.serviceTypes}
+      serviceTypesRead={s.serviceTypesRead}
       plans={s.plans}
+      plansRead={s.plansRead}
       isRefreshing={s.isRefreshing}
       handlers={s.handlers}
     />
