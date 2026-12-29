@@ -27,6 +27,8 @@ export class CsvAppender {
   constructor(
     private readonly dir: string,
     private readonly base: string,
+    /** Says a row was lost, and why, already scrubbed. For a caller whose log lines carry another tag. */
+    private readonly lost: (why: string) => void = (why) => console.error(`[archive] ${base}: ${why}`),
   ) {}
 
   /**
@@ -40,7 +42,7 @@ export class CsvAppender {
       .then(
         () => true,
         (err: unknown) => {
-          console.error(`[archive] ${this.base}: ${scrubCause(errorMessage(err))}`);
+          this.lost(scrubCause(errorMessage(err)));
           return false;
         },
       );

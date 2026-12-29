@@ -187,7 +187,7 @@ What reaches the internet, and when:
 | GitHub | The update check (release metadata and notes), and an update's download. The first time a Mac asks for the output helper, its zip from the release matching this server |
 | SenSource Vea, and SafeSpace | People counts, only while those integrations are on |
 | ESPN | Live scores for followed teams, only while any are followed |
-| YouTube, and Resi | Whether you are live, only while those integrations are on. From Resi also each watched device's readings and its stream's manifest from `resi.media`, only [while something reads them](../integrations/resi.md#device-readings) |
+| YouTube, and Resi | Whether you are live, only while those integrations are on. From Resi also each watched device's readings and its stream's manifest from `resi.media`, only [while something reads them](../integrations/resi.md#device-readings), and once a minute while something is live or playing; inside a service window the decoder list, once a minute, while a decoder is watched |
 | Your public ServiceCue page, and Cloudflare | [ServiceCue on the web](servicecue-on-the-web.md), while the Public link is on or a venue is published, and when **Generate token** is pressed: the layouts, rundowns and live position ServiceCue shows, and published stage plots, to the page address you set. With a Cloudflare API token saved, Cloudflare's API too, to update that page |
 | Wherever an embed or external feed points | A YouTube or Resi player reaches its own platform, and an external feed reaches whatever address it names |
 

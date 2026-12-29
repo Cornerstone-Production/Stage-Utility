@@ -1,12 +1,14 @@
 // Periodic disk-cache maintenance. Runs an initial prune shortly after startup
 // (kept off the critical boot path) and then once a day, so the photo + plan-
-// attachment caches can't grow without bound on a long-running host.
+// attachment caches can't grow without bound on a long-running host. A history kept
+// for a set number of days goes the same way.
 
 import { prunePhotoCache } from "./photo-cache.js";
 import { pruneAttachmentCache } from "./pco-attachment-cache.js";
 import { pruneLayoutImages } from "./layout-image-store.js";
 import { getUserDataPath } from "./app-paths.js";
 import { pruneOutputHelperCache } from "./output-helper-download.js";
+import { pruneResiHistory } from "./resi-history-store.js";
 import { pkgVersion } from "./updater.js";
 import { tidyStagePlotFiles } from "./stageplots-files.js";
 import { stageplotsStore } from "./stageplots-store.js";
@@ -51,6 +53,7 @@ class CacheMaintenance {
       // old version's behind, and a server that is never asked for it again would
       // keep them for good.
       ["output helper", () => pruneOutputHelperCache(getUserDataPath(), pkgVersion())],
+      ["Resi history", pruneResiHistory],
     ];
     const failed: string[] = [];
     for (const [name, prune] of prunes) {
