@@ -116,6 +116,7 @@ another scan. The newest one decides, whichever answers last: a scan's answer is
 applied only while Auto is on and nothing that started after it (a newer scan, a
 plan or service type picked by hand, a plan mode change) has already been applied.
 So a plan picked by hand is never replaced by a scan that started before the pick,
+nor by the rollover when the pick was made just before it and landed while it scanned,
 switching to **Manual** stops a scan already running, and a newer scan (Refresh
 now, or the one an allowed-service-type change starts) supersedes an older one. A
 newer scan that fails applies nothing and supersedes nothing, so an older scan's
