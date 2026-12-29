@@ -5,7 +5,7 @@
 // the history while something is live or playing. That keeps one timer, one back-off and one sign-in for the account. A read that fails here costs
 // its own readings and never the live state.
 
-import type { ResiDecoderDevice, ResiDevice, ResiDevicesDTO, ResiEncoderDevice, ResiStreamFormat, ResiWatch, ResiWatchEntry } from "../types/resi.js";
+import type { ResiDecoderDevice, ResiDevice, ResiDeviceKind, ResiDevicesDTO, ResiEncoderDevice, ResiPlaybackDTO, ResiStreamFormat, ResiWatch, ResiWatchEntry } from "../types/resi.js";
 import { broadcast } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
 import { OutageLog } from "./repeat-log.js";
@@ -59,6 +59,8 @@ class ResiDevices {
   private playingAt = 0;
   private lookedAt = 0;
   private readonly readings = new Map<string, EncoderReadings>();
+  /** The broadcast each device was sending or playing at the last read, by kind and id. */
+  private running = new Map<string, ResiEvent | null>();
   private readonly problems = new ResiProblems();
   private readonly outages = new OutageLog();
 
@@ -69,6 +71,13 @@ class ResiDevices {
 
   getLatest(): ResiDevicesDTO {
     return { ...this.last, rev: this.rev };
+  }
+
+  /** Where a browser can play what a device is sending or playing. Handed out when asked for: never in the live data, a log line or a file. */
+  playback(kind: ResiDeviceKind, id: string): ResiPlaybackDTO | null {
+    const event = this.running.get(`${kind}:${id}`);
+    const at = { dash: manifestUrl(event?.cloudUrl), hls: manifestUrl(event?.hlsUrl) };
+    return at.dash || at.hls ? at : null;
   }
 
   /** Skipped while the poll before it is still being read. */
@@ -147,6 +156,7 @@ class ResiDevices {
       const { name, ...reading } = venueOf[i] ?? noDecoder(entry.id);
       devices.push({ ...reading, kind: "decoder", name: entry.name || name || `Decoder ${i + 1}`, site: entry.site, stream: streams.get(decoderEvents[i]) ?? null, problems: [] });
     });
+    this.running = new Map<string, ResiEvent | null>([...encoders.map((e, i) => [`encoder:${e.entry.id}`, encoderEvents[i]] as const), ...decoderEntries.map((e, i) => [`decoder:${e.id}`, decoderEvents[i]] as const)]);
     // Sent after every read, changed or not: its time is the age the page shows.
     this.publish({ connected: true, updatedAt: new Date(now).toISOString(), devices });
     resiHistory.record(devices, now);
@@ -200,6 +210,7 @@ class ResiDevices {
   }
 
   private publish(next: ResiDevicesDTO): void {
+    if (!next.connected || !next.devices) this.running.clear();
     this.last = next;
     this.rev++;
     broadcast("resi:devices", this.getLatest());
