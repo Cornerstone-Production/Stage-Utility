@@ -395,11 +395,12 @@ describe("the keyword list itself never reaches a log line", () => {
     // Drive the redaction path too, so its log line is inside the capture.
     c.svc.captions();
     const output = said.text().join("\n");
+    const everything = said.everything();
 
     for (const word of ALL_WORDS) {
       assert.ok(
-        !output.toLowerCase().includes(word),
-        `a keyword reached a log line:\n${output}`,
+        !everything.toLowerCase().includes(word),
+        `a keyword reached a log line:\n${everything}`,
       );
     }
     // And the counts an operator does need are there.
@@ -411,8 +412,9 @@ describe("the keyword list itself never reaches a log line", () => {
     const said = recordConsole(t);
     await connected(t, { failKeywords: true, entries: [row("a", "CH-A", `${GLOBAL_WORD} said`)] });
     const output = said.text().join("\n");
+    const everything = said.everything();
     for (const word of ALL_WORDS) {
-      assert.ok(!output.toLowerCase().includes(word), `a keyword reached a log line:\n${output}`);
+      assert.ok(!everything.toLowerCase().includes(word), `a keyword reached a log line:\n${everything}`);
     }
     assert.match(output, /\[prodcom\] keyword list unavailable \(HTTP 500\)/);
     assert.match(output, /nothing is being hidden on displays/);
@@ -432,10 +434,11 @@ describe("the keyword list itself never reaches a log line", () => {
     const said = recordConsole(t);
     await svc.refreshMetadata("127.0.0.1", stub.port);
     const output = said.text().join("\n");
+    const everything = said.everything();
     assert.match(output, /keyword list unavailable \(HTTP 500\)/);
     assert.match(output, /still hiding 2 sensitive keyword\(s\) from the last successful read/);
     for (const word of ALL_WORDS) {
-      assert.ok(!output.toLowerCase().includes(word), `a keyword reached a log line:\n${output}`);
+      assert.ok(!everything.toLowerCase().includes(word), `a keyword reached a log line:\n${everything}`);
     }
 
     // And they are still actually applied, not merely counted in a log line.
@@ -505,10 +508,11 @@ describe("the redaction toggle decides what crosses the wire", () => {
     svc.setRedactSensitive(false);
     svc.setRedactSensitive(true);
     const output = said.text().join("\n");
+    const everything = said.everything();
     assert.match(output, /redaction turned OFF/);
     assert.match(output, /sensitive keywords will be hidden on displays/);
     for (const word of ALL_WORDS) {
-      assert.ok(!output.toLowerCase().includes(word), `a keyword reached a log line:\n${output}`);
+      assert.ok(!everything.toLowerCase().includes(word), `a keyword reached a log line:\n${everything}`);
     }
   });
 });

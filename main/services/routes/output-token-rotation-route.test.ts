@@ -94,7 +94,7 @@ describe("a helper output's token replaced on its Mac", () => {
     assert.equal(first.length, 1, first.join("\n"));
     assert.match(first[0], /^\[output-helper\] mac-1\.decklink-ab-0 showed a token other than the one pinned for screen display-1, so it gets the holding screen; if its token was replaced on its Mac, release it from that screen and set it up again$/);
     // Every line at every level, not only the [output-helper] one: no token is in any of them.
-    const everything = said.text().join("\n");
+    const everything = said.everything();
     assert.ok(!everything.includes(NEW) && !everything.includes(OLD), "a token reached the log");
 
     const again = await logged(said, async () => {

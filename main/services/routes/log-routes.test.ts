@@ -102,7 +102,7 @@ describe("the token is compared in constant time", () => {
       assert.doesNotMatch(r.body, new RegExp(TOKEN), `${p} repeated the token`);
     }
     // Every level, not only log, warn and error: a debug line holding the token is as much a leak.
-    assert.doesNotMatch(said.text().join("\n"), new RegExp(TOKEN), "a log line repeated the token");
+    assert.doesNotMatch(said.everything(), new RegExp(TOKEN), "a log line repeated the token");
   });
 });
 

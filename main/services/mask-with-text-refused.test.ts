@@ -54,7 +54,8 @@ describe("an integration save", () => {
     const line = said.text("warn").find((l) => l.startsWith("[integration-manager] refused a save on obs: password"));
     assert.ok(line, `nothing in /log says the save was refused. Saw: ${JSON.stringify(said.text("warn"))}`);
     // The value is kept out of every level, not only out of the warning.
-    assert.ok(!said.text().join("\n").includes("typed") && !said.text().join("\n").includes(SECRET), "the log carried the value");
+    const all = said.everything();
+    assert.ok(!all.includes("typed") && !all.includes(SECRET), "the log carried the value");
   });
 });
 
@@ -74,6 +75,7 @@ describe("a wireless save", () => {
     const line = said.text("warn").find((l) => l.startsWith("[wireless] refused a save on Refused base: password"));
     assert.ok(line, `nothing in /log says the save was refused. Saw: ${JSON.stringify(said.text("warn"))}`);
     // The value is kept out of every level, not only out of the warning.
-    assert.ok(!said.text().join("\n").includes("typed") && !said.text().join("\n").includes(SECRET), "the log carried the value");
+    const all = said.everything();
+    assert.ok(!all.includes("typed") && !all.includes(SECRET), "the log carried the value");
   });
 });

@@ -42,6 +42,8 @@ await loaded.historyMilestonesStore.init();
 const logged = said.text("log");
 // The checks that something was NOT logged read every level, not only the log the old capture took.
 const loggedAtAnyLevel = said.text();
+// And the check that no entry's content was logged reads every Error's stack too.
+const loggedWithStacks = said.everything();
 const { historyMilestonesStore, partitionMilestones, MAX_LABEL_LENGTH } = loaded;
 const { isCalendarDate } = await import("./calendar-date.js");
 
@@ -70,7 +72,7 @@ describe("reading the list", () => {
     // A null and a string row: neither has a label, and what a row holds is never shown.
     const lines = logged.filter((l) => l.startsWith("[history] a milestone entry"));
     assert.deepEqual(lines, ["[history] a milestone entry with no label has no valid date, skipped", "[history] a milestone entry with no label has no valid date, skipped"]);
-    assert.equal(loggedAtAnyLevel.filter((l) => l.includes("just a string")).length, 0);
+    assert.equal(loggedWithStacks.includes("just a string"), false);
     assert.equal(loggedAtAnyLevel.filter((l) => l.includes('milestone "null"')).length, 0);
   });
 

@@ -76,7 +76,7 @@ describe("a backup", () => {
       "a backup that leaves out a store must not report success",
     );
     // Every line at every level: the file's text is in none of them.
-    assert.ok(!heard.text().some((l) => l.includes("PLAINTEXT")), "a log line quoted the file's text");
+    assert.ok(!heard.everything().includes("PLAINTEXT"), "a log line quoted the file's text");
   });
 
   it("still carries a store that parses", async () => {

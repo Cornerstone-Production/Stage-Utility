@@ -105,8 +105,8 @@ describe("a restore past the save bounds", () => {
       "video-feeds.json": { feeds: [{ id: "cam-x", name: "Cam X", source: { kind: "external", url } }], ports: DEFAULT_VIDEO_PORTS },
     })));
     // Every line at every level: the marker is in none of them.
-    const lines = heard.text();
-    assert.equal(lines.some((l) => l.includes(MARK)), false, lines.filter((l) => l.includes(MARK)).join("\n"));
+    const all = heard.everything();
+    assert.equal(all.includes(MARK), false, all.split("\n").filter((l) => l.includes(MARK)).join("\n"));
   });
 
   it("never logs a credential in a long address: a token in its query is redacted in the line", async (t: TestContext) => {
@@ -120,8 +120,8 @@ describe("a restore past the save bounds", () => {
     assert.equal(said.length, 1, heard.text("warn", "log", "error").join("\n"));
     assert.ok(said[0].includes("token=<redacted>"), said[0]);
     // Every line at every level: the marker is in none of them.
-    const lines = heard.text();
-    assert.equal(lines.some((l) => l.includes(MARK)), false, lines.filter((l) => l.includes(MARK)).join("\n"));
+    const all = heard.everything();
+    assert.equal(all.includes(MARK), false, all.split("\n").filter((l) => l.includes(MARK)).join("\n"));
   });
 });
 

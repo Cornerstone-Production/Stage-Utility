@@ -92,7 +92,7 @@ for (const c of CASES) {
       assert.ok(line, `nothing logged the cleared credential:\n${warned.join("\n")}`);
       assert.match(line, /attacker\.example/);
       // Every line at every level, from the first save on: the credential is in none.
-      assert.ok(!said.text().join("\n").includes("entered-for-a"), "the log carried the credential itself");
+      assert.ok(!said.everything().includes("entered-for-a"), "the log carried the credential itself");
     });
 
     test("so does one that only changes the port", async () => {

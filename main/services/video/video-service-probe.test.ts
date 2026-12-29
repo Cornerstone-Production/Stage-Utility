@@ -134,7 +134,7 @@ for (const secretParam of QUERY_SECRETS) {
       await r.tick();
       const line = said.text("log", "warn", "error").find((l) => l.includes("Query cam"));
       assert.ok(line, "the failure was logged");
-      assert.equal(line.includes(secret), false, `a credential reached the log: ${line}`);
+      assert.equal(said.everything().includes(secret), false, `a credential reached the log: ${said.everything()}`);
       assert.match(line, /rtsp:\/\/192\.0\.2\.70:554\/BOX\?mode=live&\w+=<redacted>&fps=30/, "the readable parameters stay");
     } finally {
       r.restore();
@@ -156,7 +156,7 @@ for (const secretParam of QUERY_SECRETS) {
       await poll();
       const line = said.text("log", "warn", "error").find((l) => l.includes("Dial query cam"));
       assert.ok(line, "the dial failure was logged");
-      assert.equal(line.includes(secret), false, `a credential reached the log: ${line}`);
+      assert.equal(said.everything().includes(secret), false, `a credential reached the log: ${said.everything()}`);
       assert.match(line, /nothing from rtsp:\/\/192\.0\.2\.71:554\/BOX\?mode=live&\w+=<redacted>&fps=30 within/);
     } finally {
       r.restore();
@@ -182,8 +182,8 @@ test("a camera that does not answer is one warning for the whole outage, naming 
       said.text("log", "warn", "error").filter((l) => l.includes("Box cam")),
       [`[video] Box cam: ${NO_ANSWER} (rtsp://192.0.2.59:554/BOX)`],
     );
-    // The password is absent at every level, so every level is read.
-    assert.equal(said.text().some((l) => l.includes(PASSWORD)), false, "a password reached the log");
+    // The password is absent at every level and from every Error's stack: everything() is read.
+    assert.equal(said.everything().includes(PASSWORD), false, "a password reached the log");
   } finally {
     r.restore();
     await videoService.removeFeed(id);
@@ -204,8 +204,8 @@ test("an address typed with a login in it is logged without it", async (t: TestC
   try {
     await r.watch(true);
     assert.deepEqual(said.text("log", "warn", "error").filter((l) => l.includes("Legacy cam")), ["[video] Legacy cam: 192.0.2.60 is not reachable (rtsp://192.0.2.60:554/BOX)"]);
-    // The password is absent at every level, so every level is read.
-    assert.equal(said.text().some((l) => l.includes(PASSWORD)), false);
+    // The password is absent at every level and from every Error's stack: everything() is read.
+    assert.equal(said.everything().includes(PASSWORD), false);
   } finally {
     r.restore();
     await videoService.removeFeed("legacy-cam");

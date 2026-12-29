@@ -1259,7 +1259,7 @@ describe("what the card and the log never carry", () => {
     assert.match(e.status().error?.message ?? "", /\[removed\]/, "the failure did not pass through the redaction");
 
     // Every level: neither token may reach the log at any of them.
-    const text = [...heard.text(), ...everything].join("\n");
+    const text = [heard.everything(), ...everything].join("\n");
     assert.doesNotMatch(text, new RegExp(API_TOKEN), "the API token reached a log line or a status");
     assert.doesNotMatch(text, /\.sig\b/, "an upload or completion token (JWT-shaped) reached a log line or a status");
     assert.equal(e.status().token, "••••", "the card is told a token is stored, not what it is");
@@ -1276,7 +1276,7 @@ describe("what the card and the log never carry", () => {
     await d.refresh();
     assert.deepEqual(heard.text("warn"), ["[servicecue-deploy] the Cloudflare credentials could not be read: EIO: https://host.invalid/x"]);
     // Every level, and the card.
-    assert.ok(![...heard.text(), JSON.stringify(d.status())].join("\n").includes(API_TOKEN), "the password reached a log line or a status");
+    assert.ok(![heard.everything(), JSON.stringify(d.status())].join("\n").includes(API_TOKEN), "the password reached a log line or a status");
   });
 });
 
