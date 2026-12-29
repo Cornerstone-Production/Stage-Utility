@@ -42,6 +42,8 @@ import { MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_SIZE_STEP } from "@main/types/text-s
 import { isVideoMode, modeChoices, ROTATIONS, type Rotation, type VideoMode } from "@main/types/output-format";
 import type { DeviceOutput } from "@main/types/kiosk";
 import type { OutputHealth } from "@main/types/output-health";
+import type { VideoQuality } from "@main/types/video";
+import { Segmented } from "../../editor/inspector-rows";
 import type { MessageGroups } from "../../main/use-message-groups";
 import type { CreateScreenOutcome } from "../types";
 import {
@@ -50,6 +52,17 @@ import {
 import { NewScreenBody, STEP_TITLES, type Step } from "./new-screen-body";
 import { ViewBody } from "./view-settings-body";
 import { QUIET_LINK } from "../../lib/link-classes";
+
+const QUALITY_OPTIONS: readonly { value: VideoQuality; label: string }[] = [
+  { value: "auto", label: "Auto" },
+  { value: "full", label: "Full" },
+  { value: "720p", label: "720p" },
+];
+const QUALITY_HELP: Record<VideoQuality, string> = {
+  auto: "720p on tiles 720 pixels tall or less, and when this screen drops too many frames.",
+  full: "Always the full feed, even on small tiles.",
+  "720p": "Always 720p, for feeds that have a 720p address.",
+};
 
 /** What the panel is open on. */
 export type PanelTarget =
@@ -85,6 +98,7 @@ export interface ScreenPanelActions {
   onSetRotation: (id: string, rotation: Rotation) => void;
   onSetVideoMode: (id: string, videoMode: VideoMode) => void;
   onSetAllowHls: (id: string, allowHls: boolean) => void;
+  onSetVideoQuality: (id: string, videoQuality: VideoQuality) => void;
   onSetGroups: (id: string, groups: string[]) => void;
   onSetShowInSidebar: (viewId: string, show: boolean) => void;
   onOpenMessagingSettings: () => void;
@@ -478,6 +492,7 @@ function EditBody({ output, views, baseUrl, online, messageGroups, created, canR
 
   const name = useNameDraft(output.name, (renamed) => actions.onRename(output.id, renamed));
   const [draftSize, setDraftSize] = useState<number | null>(null);
+  const quality = output.videoQuality ?? "auto";
 
   /** Choosing a view is choosing what the screen is, so a view of the other kind
    *  is asked about first. Declining leaves the picker on the view it was on. */
@@ -606,6 +621,16 @@ function EditBody({ output, views, baseUrl, online, messageGroups, created, canR
         </Section>
 
         <Section title="Video">
+          <div className="py-1.5">
+            <div className="mb-1.5 text-footnote font-medium text-fg">Video quality</div>
+            <Segmented
+              label="Video quality"
+              value={quality}
+              options={QUALITY_OPTIONS}
+              onChange={(q) => actions.onSetVideoQuality(output.id, q)}
+            />
+            <p className="mt-1.5 text-caption1 text-fg-subtle">{QUALITY_HELP[quality]}</p>
+          </div>
           <SwitchRow
             label="Use HLS"
             help="Off, this screen plays only WebRTC. A feed that needs HLS says it can't play here."

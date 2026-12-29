@@ -21,9 +21,10 @@ import { after, test } from "node:test";
 
 import { ChannelReports } from "../../main/services/channel-reports.js";
 import { recordConsole } from "../../main/services/fixtures/console-record.js";
-import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
+import { fakeNetwork, reply } from "../../main/services/fixtures/fake-network.js";
 
 import { installDom } from "../test-dom.js";
+import { SUBSCRIBE_RETRY_MS } from "./subscribe-reporter.js";
 
 // Above installDom, whose teardown would take it out. A warning is read at the case that expects one.
 const said = recordConsole();
@@ -60,7 +61,7 @@ class FakeUpstreamEventSource {
 interface Report {
   body: { cid: string; channels: string[] };
   signal: AbortSignal | undefined;
-  respond: () => void;
+  respond: (answer?: unknown) => void;
   fail: (err: Error) => void;
 }
 /** Reports are answered at once, except in a case that holds them (`hold()`). */
@@ -74,9 +75,9 @@ const net = fakeNetwork({
       const report: Report = {
         body: req.body as Report["body"],
         signal: req.signal,
-        respond: () => {
+        respond: (answer = { ok: true }) => {
           leave();
-          resolve({ ok: true });
+          resolve(answer);
         },
         fail: (err) => {
           leave();
@@ -297,6 +298,29 @@ test("a failed subscribe report still lets the trailing one go", async () => {
     assert.equal(outstanding.length, 1, "the trailing report did not go after a failure");
     assert.ok(outstanding[0]!.body.channels.includes("d"));
     assert.equal(said.text("warn").length, 1, "a failed report must be said, not swallowed");
+    outstanding[0]!.respond();
+    await turn();
+  } finally {
+    release();
+  }
+});
+
+test("a report the server refuses is sent again, as one that never arrived is", async (t) => {
+  hold();
+  said.lines.length = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self
+      .onconnect;
+    const tab = fakePort();
+    onconnect({ ports: [tab.port] });
+    tab.port.onmessage!({ data: { type: "subscribe", channels: ["pvp:time"] } });
+    outstanding[0]!.respond(reply(503, { error: "busy" }));
+    await turn();
+    assert.equal(said.text("warn").length, 1);
+    t.mock.timers.tick(SUBSCRIBE_RETRY_MS);
+    assert.equal(outstanding.length, 1, "the refused report was taken as delivered");
+    assert.ok(outstanding[0]!.body.channels.includes("pvp:time"));
     outstanding[0]!.respond();
     await turn();
   } finally {

@@ -12,6 +12,7 @@ export const LAYOUT_OBJECT_TYPES = [
   "current-service-item",
   "current-slide-notes",
   "current-slide-text",
+  "date",
   "home-attention",
   "home-live-status",
   "home-next-service",

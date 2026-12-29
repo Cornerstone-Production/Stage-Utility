@@ -4,10 +4,10 @@ import { afterEach, describe, test, type TestContext } from "node:test";
 import { recordConsole } from "./fixtures/console-record.js";
 import { fakeNetwork, reply, type FakeNetwork } from "./fixtures/fake-network.js";
 
-import { addBroadcastListener } from "./broadcaster.js";
-import { PvpService } from "./pvp-service.js";
+import { addBroadcastListener, setNamedSubscriberCheck, setSubscriberCheck, subscriptionsChanged } from "./broadcaster.js";
+import { PvpService, pvpService } from "./pvp-service.js";
 import { parseWorkspace } from "./pvp-parse.js";
-import type { PvpLayerDTO, PvpStatusDTO } from "../types/pvp.js";
+import { PVP_READ_MS, PVP_TIME_CHANNEL, type PvpLayerDTO, type PvpStatusDTO, type PvpTimeDTO } from "../types/pvp.js";
 
 const FIXTURE_TEXT = readFileSync(new URL("./fixtures/pvp-workspace.json", import.meta.url), "utf8");
 const LAYERS = parseWorkspace(JSON.parse(FIXTURE_TEXT));
@@ -702,6 +702,108 @@ describe("the emitIfChanged override decides what reaches the wire", () => {
     assert.equal(frames.length, 1, "time moving must not send a frame");
     assert.equal(svc.getLatest().sampledAt, "2026-08-30T12:00:09.000Z", "but `last` must be current");
     assert.equal(svc.getLatest().layers[0].anchorElapsedSec, 18.6);
+  });
+});
+
+describe("each read's clip times, for a page showing a countdown", () => {
+  let wire: { channel: string; payload: unknown }[] = [];
+  addBroadcastListener((channel, payload) => {
+    if (channel === "pvp:status" || channel === PVP_TIME_CHANNEL) wire.push({ channel, payload });
+  });
+  afterEach(() => {
+    setNamedSubscriberCheck(() => false);
+    setSubscriberCheck(() => false);
+  });
+
+  /** What each of thirty reads a second apart sent. */
+  function reads(
+    t: TestContext,
+    layersAt: (sec: number) => PvpLayerDTO[],
+  ): (typeof wire)[] {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-08-30T12:00:00.000Z") });
+    const svc = new PvpService();
+    started.push(svc);
+    const perRead: (typeof wire)[] = [];
+    for (let sec = 0; sec < 30; sec++) {
+      wire = [];
+      (svc as unknown as { emitFresh(l: PvpLayerDTO[], at: number): void }).emitFresh(layersAt(sec), Date.now());
+      perRead.push(wire);
+      t.mock.timers.tick(1000);
+    }
+    t.mock.timers.reset();
+    return perRead;
+  }
+  const statuses = (r: (typeof wire)[]) => r.flat().filter((f) => f.channel === "pvp:status").map((f) => f.payload);
+
+  /** A clip at rate 1, moving as time does. */
+  const rolling = (sec: number): PvpLayerDTO[] =>
+    LAYERS.map((l) => (l.playbackRate > 0 ? { ...l, anchorElapsedSec: (l.anchorElapsedSec ?? 0) + sec * l.playbackRate } : l));
+
+  test("every read reaches the page once: in the status frame that read sent, or as a time", (t) => {
+    setNamedSubscriberCheck((c) => c === PVP_TIME_CHANNEL);
+    const got = reads(t, rolling);
+    assert.ok(got.every((r) => r.length === 1), JSON.stringify(got.map((r) => r.map((f) => f.channel))));
+    const playing = LAYERS.filter((l) => l.playbackRate > 0 && l.durationSec !== null);
+    const time = got[1][0];
+    assert.equal(time.channel, PVP_TIME_CHANNEL);
+    assert.deepEqual((time.payload as PvpTimeDTO).layers.map((l) => l.uuid), playing.map((l) => l.uuid));
+    assert.ok(Math.abs((time.payload as PvpTimeDTO).layers[0].remainingSec - (playing[0].durationSec! - playing[0].anchorElapsedSec! - 1)) < 1e-9);
+  });
+
+  test("THE GUARD: naming the channel changes nothing on pvp:status, which rules and Companion read", (t) => {
+    const without = statuses(reads(t, rolling));
+    setNamedSubscriberCheck((c) => c === PVP_TIME_CHANNEL);
+    assert.deepEqual(statuses(reads(t, rolling)), without);
+    assert.ok(without.length < 5, `${without.length} status frames in 30 s`);
+  });
+
+  test("no times with no countdown on a page, a client that asked for everything included, or with nothing playing", (t) => {
+    const times = (r: (typeof wire)[]) => r.flat().filter((f) => f.channel === PVP_TIME_CHANNEL).length;
+    // A client with no channel list counts as a subscriber to all, and names none.
+    setSubscriberCheck(() => true);
+    assert.equal(times(reads(t, rolling)), 0);
+    setNamedSubscriberCheck((c) => c === PVP_TIME_CHANNEL);
+    // Its video paused, which keeps its length and its place.
+    assert.equal(times(reads(t, () => LAYERS.map((l) => ({ ...l, playbackRate: 0 })))), 0);
+  });
+
+  test("the running service is told when what pages ask for changes", (t) => {
+    const told = t.mock.method(pvpService, "subscriptionsChanged", () => {});
+    subscriptionsChanged();
+    assert.equal(told.mock.callCount(), 1);
+  });
+
+  test("a display that opens during the idle wait is read for at once; a retry's back-off is not cut short", async (t) => {
+    const pvp = fakePvp(t, [], true);
+    pvp.serves(() => FIXTURE_TEXT);
+    const svc = serviceUnderTest();
+    const until = async (what: string, ok: () => boolean, ms = 1000) => {
+      for (const end = Date.now() + ms; !ok(); ) {
+        assert.ok(Date.now() < end, what);
+        await new Promise((r) => setTimeout(r, 5));
+      }
+    };
+    await until("the first read never went out", () => pvp.gets === 1);
+    await new Promise((r) => setTimeout(r, 20));
+
+    svc.subscriptionsChanged();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(pvp.gets, 1, "nobody is watching, so nothing is read early");
+
+    setSubscriberCheck(() => true);
+    svc.subscriptionsChanged();
+    await until("the page that opened waited out the idle delay", () => pvp.gets === 2, PVP_READ_MS / 2);
+
+    let failed = 0;
+    pvp.read = () => {
+      failed++;
+      throw new Error("refused");
+    };
+    await until("the read a second on never went out", () => failed === 1, 3000);
+    await new Promise((r) => setTimeout(r, 20));
+    svc.subscriptionsChanged();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(failed, 1, "a page opening cut the back-off short");
   });
 });
 

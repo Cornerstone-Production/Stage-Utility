@@ -52,6 +52,7 @@ const CARDED = [
   "container",
   "countdown-timer",
   "cue-button",
+  "date",
   "integration-status",
   "live-controls",
   "message-composer",

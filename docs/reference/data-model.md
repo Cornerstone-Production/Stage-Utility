@@ -220,6 +220,10 @@ can't play video** instead of falling back, while every other screen with the
 switch on keeps playing it. See
 [Video feeds](../integrations/video-feeds.md#the-device-pushes-to-stage-utility).
 
+A display's **Video quality** (`Output.videoQuality`: `auto`, `full` or `720p`,
+absent meaning `auto`) decides which stream its Video widgets play of a feed with a
+[720p address](../integrations/video-feeds.md#a-720p-address).
+
 A screen shown by the [Mac output helper](../kiosk-devices.md#mac-output-helper)
 has two more fields, kept on the `Output` like the settings above and carried by
 every config export and backup with the rest of `settings.json`:

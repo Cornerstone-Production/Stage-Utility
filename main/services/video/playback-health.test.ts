@@ -689,3 +689,29 @@ test("parseVideoReports refuses a receive-delay figure that is negative, not a n
     assert.equal(parseVideoReports([good, { ...good, jitterBufferMs: bad }]), null, `${String(bad)} refuses the whole array`);
   }
 });
+
+test("which stream a screen plays is carried as reported, and a change of it alone is published", () => {
+  const h = new PlaybackHealth();
+  const now = 1_000_000;
+  const at = (n: number, inUse: object) => h.record("out1", [report({ decoded: 300, dropped: 0, ...inUse })], now + n);
+  assert.equal(at(0, { stream: "full" }), true, "the pair appeared");
+  assert.equal(at(1, { stream: "full" }), false);
+  assert.equal(at(2, { stream: "720p", moved: true }), true, "a move to 720p is news with nothing else changed");
+  assert.deepEqual([h.snapshot(now + 2)[0]?.stream, h.snapshot(now + 2)[0]?.moved], ["720p", true]);
+  assert.equal(at(3, { stream: "full", substreamDown: true }), true);
+  const [last] = h.snapshot(now + 3);
+  assert.deepEqual([last?.stream, last && "moved" in last, last?.substreamDown], ["full", false, true]);
+});
+
+test("two widgets of one feed on one screen read as full size if either is, and keep either's trouble", () => {
+  const h = new PlaybackHealth();
+  h.record("out1", [report({ stream: "720p", moved: true }), report({ stream: "full", substreamDown: true })], 1);
+  const [pair] = h.snapshot(1);
+  assert.deepEqual([pair?.stream, pair?.moved, pair?.substreamDown], ["full", true, true]);
+});
+
+test("parseVideoReports takes the stream fields, and refuses the whole array on a wrong one", () => {
+  const base = { feedId: "f1", via: "webrtc", decoded: 1, dropped: 0, stalls: 0, width: 1, height: 1 };
+  assert.deepEqual(parseVideoReports([{ ...base, stream: "720p", moved: true }]), [{ ...base, jitterBufferMs: null, stream: "720p", moved: true }]);
+  for (const bad of [{ stream: "1080p" }, { moved: "yes" }, { substreamDown: 1 }]) assert.equal(parseVideoReports([{ ...base, ...bad }]), null, JSON.stringify(bad));
+});

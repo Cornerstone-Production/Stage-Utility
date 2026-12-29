@@ -732,6 +732,9 @@ export interface VideoSessionInput {
   /** The relay path to listen on (the feed's own id, or its `-listen` sibling),
    *  or null for the picture alone. */
   listenPath?: string | null;
+  /** Set, the first drop ends the session: it is reported here, with the reason,
+   *  and neither retried nor logged. The caller has another picture to show. */
+  onGaveUp?: (reason: string) => void;
   /** A listening session gave up (see LISTEN_MAX_FAILURES): the caller releases the sound and says why. */
   onListenFailed?: (reason: string) => void;
 }
@@ -761,6 +764,7 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
   const feedRef = useLatestRef(feed);
   const onLogRef = useLatestRef(input.onLog);
   const onListenFailedRef = useLatestRef(input.onListenFailed);
+  const onGaveUpRef = useLatestRef(input.onGaveUp);
 
   // Set when WebRTC proved unusable on this screen for this relay feed, so
   // it plays over HLS. Cleared only by a probe that saw WebRTC frames (the
@@ -923,10 +927,12 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
   const embedUrl = active && verdict.kind === "embed" ? verdict.url : null;
 
   // A new epoch for every attempt the verdict calls for: a new choice, or the same
-  // one again after the verdict left "attempt" (a feed waiting, then back).
+  // one again after the verdict left "attempt" (a feed waiting, then back) or the
+  // session was not active, so a stopped one never reads as still showing a picture.
   const [track, setTrack] = useState<{ key: string | null; epoch: number }>({ key: null, epoch: 0 });
-  const epoch = track.key === attemptKey ? track.epoch : track.epoch + 1;
-  if (epoch !== track.epoch) setTrack({ key: attemptKey, epoch });
+  const runningKey = active ? attemptKey : null;
+  const epoch = track.key === runningKey ? track.epoch : track.epoch + 1;
+  if (epoch !== track.epoch) setTrack({ key: runningKey, epoch });
   const adopting = adoptedUrl !== null && attemptChoice?.method === "webrtc" && !attemptChoice.listen && attemptChoice.url === adoptedUrl;
   const attemptPhase = phased.epoch === epoch || adopting ? phased.phase : "connecting";
   const phase = phaseOf(verdict, attemptPhase);
@@ -1018,6 +1024,7 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
             silentDropsRef.current = 0;
           }
           setPhased({ epoch, phase: "offline" });
+          if (onGaveUpRef.current) return onGaveUpRef.current(reason);
           const delay = withJitter(Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** count.current));
           count.current += 1;
           if (isListen && count.current >= LISTEN_MAX_FAILURES) return failListen(reason);
@@ -1047,7 +1054,7 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
       samplerRef.current?.stop();
       samplerRef.current = null;
     };
-  }, [active, video, retryToken, attemptChoice, epoch, feedRef, onLogRef, onListenFailedRef]);
+  }, [active, video, retryToken, attemptChoice, epoch, feedRef, onLogRef, onListenFailedRef, onGaveUpRef]);
 
   // After the attempt effect, which takes any handed-over session when it runs:
   // one still here was not taken (the widget left the screen, lost its element,

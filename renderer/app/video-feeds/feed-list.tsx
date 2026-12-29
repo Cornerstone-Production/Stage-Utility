@@ -4,7 +4,7 @@
 
 import { PlusIcon } from "lucide-react";
 
-import type { FeedState, ScreenVideoHealth, VideoFeedView, VideoProbeEntry, VideoProbeState } from "@main/types/video";
+import { feedStatus, isStreaming, type FeedState, type FeedStream, type ScreenVideoHealth, type VideoFeedView, type VideoProbeEntry, type VideoProbeState } from "@main/types/video";
 
 import { Button } from "../../components/ui";
 import { cn } from "../../lib/cn";
@@ -32,7 +32,7 @@ import { formatAge } from "../../lib/age-label";
  */
 function pillFor(feed: VideoFeedView): { label: string; tint: string; dot: string } | null {
   const live = { tint: "bg-live-9/12 text-green-11 [.dark_&]:text-live-11", dot: "bg-live-9" };
-  const state: FeedState | null = feed.status.state;
+  const state: FeedState | null = feedStatus(feed).state;
   switch (state) {
     case null:
       return null;
@@ -55,7 +55,7 @@ type Pill = { label: string; tint: string; dot: string };
 
 /** The camera check's wording, as the approved status design has it. */
 const BUSY_LINE = "The camera is busy answering another request · trying again";
-const SRT_UNCHECKED_LINE = "SRT can't be checked without streaming it · shows Live once something plays it";
+export const SRT_UNCHECKED_LINE = "SRT can't be checked without streaming it · shows Live once something plays it";
 
 /** "H264" is how the camera's description spells it; the page says "H.264". */
 function codecLabel(codec: string): string {
@@ -79,12 +79,19 @@ export function checkedAgeMs(probe: VideoProbeState, entry: VideoProbeEntry, rec
   return Math.max(0, probe.at - entry.checkedAt) + Math.max(0, now - receivedAt);
 }
 
+/** What an answering camera said it sends: "H.264 1280 × 720", or as much of it as it gave. */
+export function pictureText({ codec, width, height }: Pick<VideoProbeEntry, "codec" | "width" | "height">): string {
+  return [codec && codecLabel(codec), width && height && `${width} × ${height}`].filter(Boolean).join(" ");
+}
+
 /**
  * What a camera check says about a PULLED feed, or null to leave the row to
  * the relay's own reading.
  *
  * Precedence, as the design has it: the relay's own Live or Delayed first
- * (null here, so the existing pill and line stand); then what the probe found.
+ * (null here, so the existing pill and line stand); then what the probe found. A
+ * feed live only at 720p stands the same way, except over a failed check: its own
+ * address is not answering, and that is what the row has to say.
  * A feed the probe has no entry for (the switch is off, or the page has not
  * heard yet) is also null: Standby as before. Push, embed and external feeds
  * are never probed and never reach this.
@@ -95,13 +102,10 @@ export function probeView(
   ageMs: number,
 ): { pill: Pill; line: { text: string; bad: boolean } | null } | null {
   if (feed.source.kind !== "pull" || !entry) return null;
-  const state = feed.status.state;
-  if (state === "live" || state === "delayed") return null;
+  if (isStreaming(feed.status) || (isStreaming(feedStatus(feed)) && entry.state !== "failed")) return null;
   switch (entry.state) {
     case "ready": {
-      const picture = [entry.codec ? codecLabel(entry.codec) : null, entry.width && entry.height ? `${entry.width} × ${entry.height}` : null]
-        .filter((p): p is string => p !== null)
-        .join(" ");
+      const picture = pictureText(entry);
       const parts = ["Camera answers", ...(picture ? [picture] : []), `checked ${agoText(ageMs)}`];
       return { pill: { label: "Ready", tint: "bg-fill text-fg-muted", dot: "bg-live-9" }, line: { text: parts.join(" · "), bad: false } };
     }
@@ -165,6 +169,7 @@ function FeedPill({ pill }: { pill: Pill | null }) {
  * Utility cannot see into at all). An external feed can and does raise "On N
  * screens" the same way a relay one does; only a feed with nothing currently
  * playing it reads with no line at all, rather than ever "On 0 screens".
+ * For a feed with a 720p address the line says which stream they play.
  */
 export function feedMeta(feed: VideoFeedView, screens: readonly ScreenVideoHealth[]): string[] {
   const s = feed.source;
@@ -174,14 +179,18 @@ export function feedMeta(feed: VideoFeedView, screens: readonly ScreenVideoHealt
   } else if (feed.play.via === "external") {
     meta.push(`${feed.play.protocol === "hls" ? "HLS" : "WebRTC"}, played as given`, "Stage Utility cannot see whether its source is live");
   } else if (feed.play.via === "relay") {
-    const status = feed.status;
-    if (status.state === "live" || status.state === "delayed") {
+    const status = feedStatus(feed);
+    if (isStreaming(status)) {
       meta.push(status.state === "live" ? "WebRTC · under 1 s behind" : "HLS · a few seconds behind");
       if (status.width && status.height) meta.push(`${status.width} × ${status.height}`);
     }
   }
-  const onScreens = new Set(screens.filter((sc) => sc.feedId === feed.id).map((sc) => sc.outputId)).size;
-  if (onScreens > 0) meta.push(`On ${plural(onScreens, "screen")}`);
+  const on = screens.filter((sc) => sc.feedId === feed.id);
+  const count = (stream: FeedStream | undefined) => new Set(on.filter((sc) => sc.stream === stream).map((sc) => sc.outputId)).size;
+  const [either, small, full] = [count(undefined), count("720p"), count("full")];
+  if (either > 0) meta.push(`On ${plural(either, "screen")}`);
+  if (small > 0) meta.push(`${plural(small, "screen")} at 720p`);
+  if (full > 0) meta.push(`${plural(full, "screen")} at full size`);
   return meta;
 }
 
@@ -200,10 +209,10 @@ export function bFramesHint(feed: VideoFeedView): string | null {
 }
 
 /** A monotonic clock (host clock steps cannot move it): what keeps "checked 4 s ago" from freezing between probe answers. */
-const monotonic = () => performance.now();
+export const monotonic = () => performance.now();
 
 /** How often the "checked N s ago" text is re-read. */
-const AGE_REFRESH_MS = 5000;
+export const AGE_REFRESH_MS = 5000;
 
 export function FeedList({
   draft,

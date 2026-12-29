@@ -25,6 +25,7 @@ import { after, afterEach, describe, test } from "node:test";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, settle } from "../test-dom.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
+import { pvpView } from "../test-fixtures/pvp-view.js";
 
 const teardown = installDom();
 
@@ -186,7 +187,7 @@ describe("with no ResizeObserver", () => {
     };
     const config = { type: "pvp-layers", show: "all" } as Extract<LayoutObjectConfig, { type: "pvp-layers" }>;
     // The stub reads a child as a row when its parent says so.
-    const { container } = render(<PvpObject config={config} status={status} now={Date.parse(status.sampledAt!)} H={1080} />);
+    const { container } = render(<PvpObject config={config} view={pvpView(status)} now={Date.parse(status.sampledAt!)} H={1080} />);
     const root = container.firstElementChild as HTMLElement;
     root.setAttribute("data-box", "");
     act(() => {

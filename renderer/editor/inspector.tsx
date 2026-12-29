@@ -92,6 +92,7 @@ import { SlotsGridBoard } from "./slots-grid-board";
 import { TimerInspector } from "./timer-inspector";
 import { LyricsInspector } from "./lyrics-inspector";
 import { readConfig, timerSource } from "../main/timer-config";
+import { DATE_DEFAULTS, DATE_LINES, DATE_MONTHS, DATE_WEEKDAYS, dateSetting } from "../main/date-text";
 import { ResponsiveControls } from "./responsive-controls";
 import { MessagesGroupsPicker } from "./messages-groups-picker";
 import { ButtonInspector } from "./button-inspector";
@@ -1028,6 +1029,29 @@ export function Inspector({
           {c.format !== "24h" && (
             <RowSwitch label="AM / PM" checked={c.showMeridiem ?? true} onChange={(v) => onConfig({ ...c, showMeridiem: v })} />
           )}
+        </>
+      )}
+      {c.type === "date" && (
+        <>
+          <RowToggle
+            label="Lines"
+            value={dateSetting(DATE_LINES, c.lines, DATE_DEFAULTS.lines)}
+            options={DATE_LINES}
+            onChange={(v) => onConfig({ ...c, lines: v })}
+          />
+          <RowToggle
+            label="Weekday"
+            value={dateSetting(DATE_WEEKDAYS, c.weekday, DATE_DEFAULTS.weekday)}
+            options={DATE_WEEKDAYS}
+            onChange={(v) => onConfig({ ...c, weekday: v })}
+          />
+          <RowToggle
+            label="Month"
+            value={dateSetting(DATE_MONTHS, c.month, DATE_DEFAULTS.month)}
+            options={DATE_MONTHS}
+            onChange={(v) => onConfig({ ...c, month: v })}
+          />
+          <RowSwitch label="Year" checked={c.showYear ?? false} onChange={(v) => onConfig({ ...c, showYear: v })} />
         </>
       )}
       {c.type === "section-chip" && (

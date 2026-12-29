@@ -32,7 +32,8 @@ import { useObsStatus } from "./use-obs-state";
 import { useResiStatus, useYouTubeStatus } from "./use-stream-state";
 import { obsRecordTimecode } from "@main/services/obs-record-clock";
 import { streamers, streamIndicator, STREAMER_FOR, type StreamerName } from "../app/recording-status";
-import { usePvpState } from "./use-pvp-state";
+import type { PvpView } from "./pvp-clip-clock";
+import { usePvpView } from "./use-pvp-view";
 import { useMessagesStatus } from "./use-messages-state";
 import { MessagesObject } from "./messages-object";
 import type { OwnScreen } from "./stage-screen";
@@ -69,6 +70,7 @@ import { TranscriptFeed } from "./transcript-feed";
 import { LiveControls } from "./live-controls";
 import { inLiveItem } from "@main/services/live-service-gate";
 import { Loader2Icon, ZapIcon } from "lucide-react";
+import { dateText } from "./date-text";
 import { displayHourCycle, displayTimeZone, formatClock } from "../lib/clock-format";
 import { externKeyed } from "@main/types/extern-keyed";
 import { VideoObject } from "./video/video-object";
@@ -117,7 +119,7 @@ export interface LayoutRenderCtx {
   obsKnown: boolean;
   reaperKnown: boolean;
   /** Live ProVideoPlayer layer state — for the pvp-layers object. null until loaded. */
-  pvp: PvpStatusDTO | null;
+  pvp: PvpView | null;
   scores: ScoresStatusDTO | null;
   scoresKnown: boolean;
   /** The day's stage messages, the groups and the quick lists — for the Messages
@@ -810,6 +812,10 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       caption?: string | null;
       /** The caption row's end slot — a reading that must not cost a line. */
       captionEnd?: ReactNode;
+      /** A line above the value at the value's own size (the Date's weekday). */
+      above?: string | null;
+      /** Overrides the type's own face, for a value that is digits only sometimes. */
+      mono?: boolean;
       upper?: boolean;
       dim?: boolean;
       /** Overrides Home's uniform value size, for a widget that never took it. */
@@ -1055,6 +1061,10 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       // clock deliberately put on a wall in 24h must not flip because someone
       // changed a preference for the operator app.
       return readout(clockText(ctx.now, c.showSeconds ?? true, c.format ?? displayHourCycle(), c.showMeridiem ?? true));
+    case "date": {
+      const { above, value, numeric } = dateText(ctx.now, c);
+      return readout(value, { above, mono: numeric });
+    }
     case "service-pacing": {
       // Live cumulative drift: how far ahead/behind the whole schedule we are
       // right NOW. See servicePacing() in service-pacing.ts for the math (also
@@ -1295,7 +1305,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
     case "video":
       // Listen goes by Home alone, not `interactive`: it commands nothing, and a feed
       // somebody is listening to must not go quiet because they arrange the page.
-      return <VideoObject o={o} config={c} appLogo={ctx.state.appLogo} appLogoMonochrome={ctx.state.appLogoMonochrome} allowHls={ctx.allowHls} listen={ctx.home} />;
+      return <VideoObject o={o} config={c} appLogo={ctx.state.appLogo} appLogoMonochrome={ctx.state.appLogoMonochrome} allowHls={ctx.allowHls} quality={ctx.screen?.videoQuality ?? "auto"} listen={ctx.home} />;
     case "slots-grid": {
       // Resolved BY OBJECT, from the board the widget points at. A widget is a
       // free-dragged box on a custom layout, so its photos are cropped for an
@@ -1488,7 +1498,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       });
     }
     case "pvp-layers":
-      return <PvpObject config={c} status={ctx.pvp} now={ctx.now} H={ctx.H} />;
+      return <PvpObject config={c} view={ctx.pvp} now={ctx.now} H={ctx.H} />;
 
     // `home-pvp-now` is NOT here: isHomeCard catches it above and draws it
     // through PvpNowCard, which renders this same component inside Home's card.
@@ -1499,7 +1509,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       return (
         <PvpNowObject
           config={c}
-          status={ctx.pvp}
+          view={ctx.pvp}
           now={ctx.now}
           align={o.style?.textAlign}
           uniform={ctx.home}
@@ -2910,7 +2920,7 @@ function ScreenEmbedObject({
           ...ctx,
           H: childH,
           insideEmbedTile: where === "tile",
-          screen: { outputId: output.id, groups: output.groups ?? [], monitor: true },
+          screen: { outputId: output.id, groups: output.groups ?? [], videoQuality: ctx.screen?.videoQuality ?? "auto", monitor: true },
         }}
         displayId={output.id}
       />
@@ -3293,7 +3303,7 @@ export function useLayoutData(layout?: LayoutDTO, viewId?: string | null) {
   // PvpCard and PvpNowCard, so naming them here would open a second subscription
   // on the channel whose demand sets the server's poll rate — the exact thing
   // the note above is about.
-  const pvp = usePvpState(want(["pvp-layers", "pvp-now"]));
+  const pvp = usePvpView(want(["pvp-layers", "pvp-now"]));
   // Gated like every other integration hook: a clock-only wall screen must not
   // hold a poll open against ESPN.
   const scoresStatus = useScoresStatus(want(["scores", "home-scores"]));

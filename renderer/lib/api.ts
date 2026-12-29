@@ -696,6 +696,7 @@ export type IpcChannel =
   | "outputs:setSlug"
   | "outputs:setTextSize"
   | "outputs:setVideoMode"
+  | "outputs:setVideoQuality"
   | "outputs:setView"
   | "patch:get"
   | "patch:parseXlsx"
@@ -1696,6 +1697,9 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "outputs:setVideoMode":
       return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { videoMode: p.videoMode });
 
+    case "outputs:setVideoQuality":
+      return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { videoQuality: p.videoQuality });
+
     case "outputs:setAllowHls":
       return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { allowHls: p.allowHls });
 
@@ -1979,6 +1983,9 @@ const POLL_TRANSPORT = (() => {
   }
 })();
 if (POLL_TRANSPORT) console.log("[api] transport: poll every 2s (?transport=poll)");
+
+/** How long a pushed frame can wait before this page collects it. */
+export const pushDelayMs = (): number => (POLL_TRANSPORT ? POLL_INTERVAL_MS : 0);
 
 /**
  * Channels the server pushes a snapshot of the moment a stream connects.

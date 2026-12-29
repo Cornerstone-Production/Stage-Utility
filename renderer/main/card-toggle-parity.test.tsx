@@ -36,6 +36,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import { fakeNetwork, ok, type FakeRequest } from "@main/services/fixtures/fake-network";
 import { attendanceRecord, older, olderItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { eventually, installDom, readLedger, settle } from "../test-dom.js";
+import { pvpView } from "../test-fixtures/pvp-view.js";
 
 const teardown = installDom();
 
@@ -357,7 +358,7 @@ function ctxFor(home: boolean, live: boolean) {
     reaper: live ? REAPER_LIVE : REAPER_IDLE,
     resi: live ? STREAM_LIVE : STREAM_IDLE,
     youtube: live ? YT_LIVE : YT_IDLE,
-    pvp: live ? activePvpLive : PVP_IDLE,
+    pvp: pvpView(live ? activePvpLive : PVP_IDLE),
     spl: live ? SPL_LIVE : SPL_IDLE,
     // The WALL scores object reads ctx; the Home card opens its own hook. Both
     // are fed, because the guard renders each pair on both surfaces.
@@ -521,6 +522,9 @@ const PICK_VALUES: Record<string, [unknown, unknown]> = {
   nowLabel: ["cue", "file"],
   // Full draws a caption and a name; Countdown only draws neither.
   layout: ["full", "countdown"],
+  lines: ["two", "one"],
+  weekday: ["long", "short"],
+  month: ["long", "short"],
 };
 
 describe("every CHOICE Home's card menu offers changes what the widget draws", () => {

@@ -35,6 +35,9 @@ import type { SectionProps } from "../types";
 import { useNameDraft, type RenameResult } from "../../lib/use-name-draft";
 import { useSortableRow } from "../../lib/use-sortable-row";
 import { useVideoState } from "../../main/video/use-video-state";
+import type { StreamInUse } from "@main/types/video";
+import { joinWithAnd } from "@main/services/plural";
+import { Mono } from "../../main/stageplots/mono";
 import { useMessageGroups, type MessageGroups } from "../../main/use-message-groups";
 import { useDisplayPresence } from "../../app/screens/use-display-presence";
 
@@ -55,6 +58,29 @@ interface ScreenStruggle {
   stallsInWindow: number;
   width: number;
   height: number;
+  /** What to change when a feed taller than 720p is too much for this screen: the
+   *  encoder unless said otherwise, and null when there is nothing left to. */
+  advice?: string | null;
+}
+
+/** A feed this screen is showing, and which of its streams (see StreamInUse). */
+interface ScreenFeed extends StreamInUse {
+  feedId: string;
+  feedName: string;
+}
+
+/** Which streams this screen plays, or null while no feed on it has a 720p address. */
+export function streamSentence(feeds: readonly ScreenFeed[]): string | null {
+  if (!feeds.some((f) => f.stream)) return null;
+  const small = feeds.filter((f) => f.stream === "720p");
+  const playing =
+    small.length === 0
+      ? `Playing ${feeds.length === 1 ? "its" : "every"} feed in full.`
+      : small.length === feeds.length
+        ? `Playing ${feeds.length === 1 ? "its" : "every"} feed at 720p.`
+        : `Playing ${small.length} of ${feeds.length} feeds at 720p.`;
+  const moved = small.filter((f) => f.moved).map((f) => f.feedName);
+  return moved.length === 0 ? playing : `${playing} Moved ${joinWithAnd(moved)} there after ${moved.length === 1 ? "it" : "they"} dropped too many frames.`;
 }
 
 /**
@@ -65,7 +91,8 @@ interface ScreenStruggle {
  *
  * - Dropped fraction crossed: the dropped-frames sentence, plus the
  *   resolution sentence once the feed is taller than 720p (a Pi 4's own
- *   ceiling — see the mockup's "a Pi 4 plays 1280 × 720 smoothly").
+ *   ceiling — see the mockup's "a Pi 4 plays 1280 × 720 smoothly") and what
+ *   to change (ScreenStruggle.advice).
  * - Stalls alone crossed (dropped fraction did not): a different lead
  *   sentence naming the stall count and pointing at the network, with
  *   NEITHER the dropped-frames nor the resolution sentence — those are
@@ -82,9 +109,10 @@ export function struggleSentences(struggle: Omit<ScreenStruggle, "feedId" | "fee
   if (!droppedBad && stallsBad) {
     return [`This screen stalled ${struggle.stallsInWindow} times in the last minute; check its network.`];
   }
+  const { advice = "Lower the encoder's output to 720p." } = struggle;
   const sentences = [`This screen dropped ${struggle.droppedInWindow} frames in the last minute.`];
   if (struggle.height > 720) {
-    sentences.push(`The feed is ${struggle.width} × ${struggle.height}; a Pi 4 plays 1280 × 720 smoothly. Lower the encoder's output to 720p.`);
+    sentences.push(`The feed is ${struggle.width} × ${struggle.height}; a Pi 4 plays 1280 × 720 smoothly.${advice ? ` ${advice}` : ""}`);
   }
   if (stallsBad) sentences.push(`It stalled ${struggle.stallsInWindow} times; check this screen's network.`);
   return sentences;
@@ -166,6 +194,8 @@ export interface OutputRowProps {
   /** This screen's own currently-lagging feeds, the same way, from the
    *  pair's lagging episode. */
   lags: ScreenLag[];
+  /** Every feed this screen reports playing. */
+  feeds?: ScreenFeed[];
   /** The output of a Mac output helper showing this screen, when it is falling
    *  behind. Absent otherwise, which is every screen with no such output. */
   outputStruggle?: OutputStruggle;
@@ -326,7 +356,7 @@ function useMenuFocusHandoff() {
 // One card per display: the name reads as a title, the View it shows is the one
 // prominent control, and Open stays in reach. Refresh and Remove tuck into the
 // overflow menu so they don't compete; everything that is a setting is in the panel.
-export function OutputRow({ output, views, baseUrl, online, struggles, lags, outputStruggle, canRemove, iconColor, iconKey, legacyIconKey, onRename, onRenameView, onSetView, messageGroups, panelOpen, onSelect, selected, onRefresh, onRemove, onEditLayout, onRequestNewView }: OutputRowProps) {
+export function OutputRow({ output, views, baseUrl, online, struggles, lags, feeds = [], outputStruggle, canRemove, iconColor, iconKey, legacyIconKey, onRename, onRenameView, onSetView, messageGroups, panelOpen, onSelect, selected, onRefresh, onRemove, onEditLayout, onRequestNewView }: OutputRowProps) {
   const name = useNameDraft(output.name, onRename);
   const assignedView = views.find((v) => v.id === output.viewId) ?? null;
   const [renamingView, setRenamingView] = useState(false);
@@ -339,6 +369,7 @@ export function OutputRow({ output, views, baseUrl, online, struggles, lags, out
   // off the screen when the group is deleted.
   const screenGroups = messageGroups.groups.filter((g) => output.groups?.includes(g.id));
 
+  const playing = streamSentence(feeds);
   const outputUrl = `${baseUrl}/${encodeURIComponent(output.id)}`;
 
   const [nameFocused, setNameFocused] = useState(false);
@@ -562,6 +593,14 @@ export function OutputRow({ output, views, baseUrl, online, struggles, lags, out
         )}
       </div>
 
+      {playing && <p className="px-3 pt-2 text-caption1 text-fg-muted"><Mono text={playing} /></p>}
+      {feeds
+        .filter((f) => f.substreamDown)
+        .map((f) => (
+          <WarnBox key={f.feedId}>
+            <span className="font-semibold">{f.feedName}'s 720p address is not answering.</span> This screen is playing the full feed.
+          </WarnBox>
+        ))}
       {/* A screen currently struggling with a feed, and what to change — see
           ScreenStruggleBox's own comment. Under the preview, as the
           approved mockup's Home/Screens tab has it. Usually zero or one; a
@@ -846,8 +885,12 @@ export function OutputsSection({
   const messageGroups = useMessageGroups();
   const strugglesByOutput = new Map<string, ScreenStruggle[]>();
   const lagsByOutput = new Map<string, ScreenLag[]>();
+  const feedsByOutput = new Map<string, ScreenFeed[]>();
   for (const health of video?.screens ?? []) {
-    const feedName = video?.feeds.find((f) => f.id === health.feedId)?.name ?? health.feedId;
+    const feed = video?.feeds.find((f) => f.id === health.feedId);
+    const feedName = feed?.name ?? health.feedId;
+    const { stream, moved, substreamDown } = health;
+    feedsByOutput.set(health.outputId, [...(feedsByOutput.get(health.outputId) ?? []), { feedId: health.feedId, feedName, stream, moved, substreamDown }]);
     if (health.struggling && health.episode) {
       const list = strugglesByOutput.get(health.outputId) ?? [];
       list.push({
@@ -858,6 +901,10 @@ export function OutputsSection({
         stallsInWindow: health.episode.stallsInWindow,
         width: health.episode.width,
         height: health.episode.height,
+        ...(feed?.substream && {
+          // On Auto the screen has moved itself, or the card says why it could not.
+          advice: outputs.find((o) => o.id === health.outputId)?.videoQuality === "full" ? "Set this screen's Video quality to Auto or 720p." : null,
+        }),
       });
       strugglesByOutput.set(health.outputId, list);
     }
@@ -912,6 +959,7 @@ export function OutputsSection({
                 online={connected.has(output.id)}
                 struggles={strugglesByOutput.get(output.id) ?? []}
                 lags={lagsByOutput.get(output.id) ?? []}
+                feeds={feedsByOutput.get(output.id)}
                 outputStruggle={outputStruggles.get(output.id)}
                 canRemove={outputs.length > 1}
                 iconColor={icon.value}

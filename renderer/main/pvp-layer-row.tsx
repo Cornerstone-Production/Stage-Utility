@@ -23,14 +23,16 @@
 // — so "what is on this layer" is answerable only as a name, a state and a time.
 
 import { fmtDuration } from "./pco-timer";
+import type { PvpClip } from "./pvp-clip-clock";
 import { computePvpProgress, pvpMeterKey, stillOnScreenSec } from "./pvp-progress";
 import { MeterFill } from "./readout-meter";
 import { hasContent, type PvpLayerDTO } from "@main/types/pvp";
 
 export interface PvpLayerRowProps {
   layer: PvpLayerDTO;
-  /** From PvpStatusDTO. The anchor every progress reading is measured from. */
-  sampledAt: string | null;
+  /** The layer's time left, from PvpView. */
+  clip: PvpClip | undefined;
+  /** The server's clock, for a still. */
   now: number;
   /**
    * Draw the hairline progress rule under a rolling clip.
@@ -79,10 +81,11 @@ export function rowQualifiers(layer: PvpLayerDTO, timed: boolean): string[] {
   return out;
 }
 
-export function PvpLayerRow({ layer, sampledAt, now, showProgress = false }: PvpLayerRowProps) {
+export function PvpLayerRow({ layer, clip, now, showProgress = false }: PvpLayerRowProps) {
   const empty = !hasContent(layer);
   // Computed whatever showProgress says: it gates the BAR, not the number.
-  const progress = computePvpProgress(layer, sampledAt, now);
+  const progress = computePvpProgress(layer, clip);
+  const stale = clip?.stale != null;
   const quals = rowQualifiers(layer, progress != null);
   // "on screen m:ss" — counting UP, never down: the list has no per-layer hold
   // to count down against (that lives on `pvp-now`, which a widget opts into),
@@ -117,10 +120,11 @@ export function PvpLayerRow({ layer, sampledAt, now, showProgress = false }: Pvp
               {/* The time and the state word never shrink. They are short, and
                   they are the reading — a half-drawn countdown is worse than a
                   half-drawn file name. */}
-              {progress && <span className="shrink-0 font-semibold">{fmtDuration(progress.remainingSec)}</span>}
+              {progress && <span className="shrink-0 font-semibold" style={{ opacity: stale ? 0.6 : undefined }}>{fmtDuration(progress.remainingSec)}</span>}
               {quals.length > 0 && (
                 <span className="shrink-0 text-[0.85em] text-fg-subtle">{quals.join(" ")}</span>
               )}
+              {stale && <span className="shrink-0 text-[0.85em] text-warn-11">stale</span>}
               {onScreenSec != null && (
                 <span className="shrink-0 text-[0.85em] text-fg-subtle">on screen {fmtDuration(onScreenSec)}</span>
               )}

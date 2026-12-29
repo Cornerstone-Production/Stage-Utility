@@ -12,9 +12,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { errorMessage } from "@main/services/errors";
 import { resolveAudioFields } from "@main/services/video/audio-input";
+import { substreamPathName } from "@main/services/video/feed-id";
 import {
   AUDIO_CONVERSIONS,
   EMBED_PLAYERS,
+  isStreaming,
   PUSH_PROTOCOL_LABEL,
   PUSH_PROTOCOLS,
   type AudioConversion,
@@ -23,6 +25,7 @@ import {
   type KickResult,
   type PushProtocol,
   type VideoFeedView,
+  type VideoProbeState,
   type VideoSource,
   type VideoSourceKind,
 } from "@main/types/video";
@@ -45,9 +48,13 @@ import { Segmented } from "../../editor/inspector-rows";
 import { invoke } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
 import { logReadFailure } from "../../lib/client-log";
+import { cn } from "../../lib/cn";
 import { useLatestRef } from "../../lib/use-latest-ref";
+import { useNow } from "../../lib/use-now";
+import { Mono } from "../../main/stageplots/mono";
 import { VideoObject } from "../../main/video/video-object";
 import { bFramesSentence, isObsWhipFeed } from "./b-frames-copy";
+import { AGE_REFRESH_MS, agoText, checkedAgeMs, monotonic, pictureText, SRT_UNCHECKED_LINE } from "./feed-list";
 import { SIDE_PANE } from "./side-pane";
 import { plural } from "@main/services/plural";
 import { FORM_MASK } from "@main/services/mask";
@@ -125,6 +132,7 @@ interface Draft {
   name: string;
   kind: VideoSourceKind;
   pullUrl: string;
+  pullSubstreamUrl: string;
   pullUsername: string;
   /** Never seeded from the feed: a stored password is never sent to the
    *  client (see main/types/video.ts's VideoSource comment), so this always
@@ -170,6 +178,7 @@ function draftFrom(feed: VideoFeedView | null, kinds: readonly VideoSourceKind[]
     name: feed?.name ?? "",
     kind: feed?.source.kind ?? kinds[0] ?? "embed",
     pullUrl: feed?.source.kind === "pull" ? feed.source.url : "",
+    pullSubstreamUrl: feed?.source.kind === "pull" ? (feed.source.substreamUrl ?? "") : "",
     // A feed stored without one (a hand edit) has none, not undefined to trim.
     pullUsername: feed?.source.kind === "pull" ? (feed.source.username ?? "") : "",
     pullPassword: "",
@@ -229,6 +238,9 @@ export interface FeedEditorProps {
    *  not take effect" notes are gated on it, so they never fire merely
    *  because no relay is running (video switched off, say). */
   relayRunning: boolean;
+  /** The camera checks and when they arrived, as FeedList takes them. */
+  probe: VideoProbeState | null;
+  probeReceivedAt: number;
   /** A new feed's typed name and address as they change, for the list's
    *  draft row. Only called while `isNew`. */
   onDraftChange?: (draft: DraftRow) => void;
@@ -262,8 +274,10 @@ function draftAddress(d: Draft): string {
 /** What Save sends for the draft's chosen kind. */
 function draftSource(d: Draft): VideoSource {
   switch (d.kind) {
-    case "pull":
-      return { kind: "pull", url: d.pullUrl.trim(), username: d.pullUsername.trim() };
+    case "pull": {
+      const substreamUrl = d.pullSubstreamUrl.trim();
+      return { kind: "pull", url: d.pullUrl.trim(), username: d.pullUsername.trim(), ...(substreamUrl && { substreamUrl }) };
+    }
     case "push":
       return { kind: "push", protocol: d.pushProtocol };
     case "embed":
@@ -273,7 +287,7 @@ function draftSource(d: Draft): VideoSource {
   }
 }
 
-export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onSaved, onDeleted, onCancelNew, relayRunning, onDraftChange }: FeedEditorProps) {
+export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onSaved, onDeleted, onCancelNew, relayRunning, probe, probeReceivedAt, onDraftChange }: FeedEditorProps) {
   const [draft, setDraft] = useState<Draft>(() => draftFrom(feed, kinds));
   useEffect(() => {
     if (isNew) onDraftChange?.(draftRowOf(draft));
@@ -404,7 +418,7 @@ export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onS
         {/* This preview is the feed editor, never a real kiosk display, so it
             must never refuse a B-frame feed over some wall's own "Use HLS on
             this screen" switch. */}
-        <VideoObject o={picture.o} config={picture.config} appLogo={appLogo} appLogoMonochrome={appLogoMonochrome} allowHls listen />
+        <VideoObject o={picture.o} config={picture.config} appLogo={appLogo} appLogoMonochrome={appLogoMonochrome} allowHls quality="auto" listen />
       </div>
 
       {warning && (
@@ -447,7 +461,28 @@ export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onS
             />
           </StackedField>
 
-          <StackedField label="Username and password">
+          <StackedField
+            label="720p address"
+            description={
+              <>
+                The encoder's smaller second stream. Small tiles and screens that cannot keep up play this one.
+                {/* About the address that is saved: nothing has asked the one being typed. */}
+                {feed?.source.kind === "pull" && draft.pullSubstreamUrl.trim() === feed.source.substreamUrl && (
+                  <SubstreamStatus feed={feed} probe={probe} probeReceivedAt={probeReceivedAt} />
+                )}
+              </>
+            }
+          >
+            <Input
+              aria-label="720p address"
+              placeholder="Optional"
+              className="font-mono text-caption1"
+              value={draft.pullSubstreamUrl}
+              onChange={(e) => setDraft({ ...draft, pullSubstreamUrl: e.target.value })}
+            />
+          </StackedField>
+
+          <StackedField label="Username and password" description="Used for both addresses.">
             <div className="flex gap-2">
               <Input
                 aria-label="Username"
@@ -624,6 +659,31 @@ export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onS
 
       {!isNew && feed && <UsedByLine feedId={feed.id} />}
     </aside>
+  );
+}
+
+/** Whether a saved 720p address answers, under its field. */
+function SubstreamStatus({ feed, probe, probeReceivedAt }: { feed: VideoFeedView; probe: VideoProbeState | null; probeReceivedAt: number }) {
+  const now = useNow(AGE_REFRESH_MS, monotonic);
+  const entry = probe?.feeds[substreamPathName(feed.id)];
+  const status = feed.substream?.status;
+  const live = status !== undefined && isStreaming(status);
+  let line: { text: string; dot?: string } | null = null;
+  if (live || entry?.state === "ready") {
+    const checked = probe && entry?.state === "ready" ? `checked ${agoText(checkedAgeMs(probe, entry, probeReceivedAt, now))}` : "";
+    line = { text: ["Answers", pictureText(live ? status : entry!), checked].filter(Boolean).join(" · "), dot: "bg-live-9" };
+  } else if (entry?.state === "failed" || status?.state === "offline") {
+    line = { text: "Not answering. Screens play the full feed.", dot: "bg-danger-9" };
+  } else if (entry?.state === "unchecked") line = { text: SRT_UNCHECKED_LINE };
+  else if (entry?.state === "checking") line = { text: "Checking…" };
+  if (!line) return null;
+  return (
+    <span role="status" className={cn("mt-1.5 flex items-center gap-1.5", line.dot === "bg-danger-9" ? "text-danger-11" : "text-fg-muted")}>
+      {line.dot && <span className={cn("size-1.5 shrink-0 rounded-full", line.dot)} />}
+      <span>
+        <Mono text={line.text} />
+      </span>
+    </span>
   );
 }
 
