@@ -187,10 +187,16 @@ export function unzipBounded(zip: Uint8Array, dir: string, limits: UnzipLimits =
   return files;
 }
 
-/** Scratch folders are named so; one older than STALE_MS was left by a run the
- *  process did not outlive (a power cut, a kill), since an import takes minutes. */
+/** Scratch folders are named so. One this process does not own and that is older
+ *  than STALE_MS was left by a run the process did not outlive (a power cut, a
+ *  kill). Age cannot tell for one it does own: a folder's mtime does not move
+ *  while files in its subfolders are written, and an import of a big archive on
+ *  a Pi can run past an hour. */
 const SCRATCH_PREFIX = "archive-import-";
 const STALE_MS = 60 * 60 * 1000;
+
+/** The folders makeScratch made that dropScratch has not yet finished with. */
+const owned = new Set<string>();
 
 /** The data dir's scratch area: on the same disk as the data, which a heavy
  *  archive needs room on anyway, and outside the archive folder an export reads. */
@@ -200,7 +206,8 @@ export function scratchRoot(): string {
 
 /**
  * A new, empty scratch folder for one archive's entries. Removes any left
- * behind by an earlier run first, on an [archive] line: a finally does not run
+ * behind by an earlier run first, on an [archive] line (never one an import in this
+ * process is still using, whatever its age): a finally does not run
  * through a power cut, and a heavy archive's leftovers are most of a gigabyte.
  */
 export async function makeScratch(): Promise<string> {
@@ -210,19 +217,22 @@ export async function makeScratch(): Promise<string> {
     if (!name.startsWith(SCRATCH_PREFIX)) continue;
     const dir = path.join(root, name);
     const stat = await fs.promises.stat(dir).catch(() => null);
-    if (!stat || Date.now() - stat.mtimeMs < STALE_MS) continue;
+    if (!stat || Date.now() - stat.mtimeMs < STALE_MS || owned.has(dir)) continue;
     if (await dropScratch(dir)) console.log(`[archive] removed ${scrub(name)}, an earlier import's scratch folder left behind`);
   }
-  return fs.promises.mkdtemp(path.join(root, SCRATCH_PREFIX));
+  const dir = await fs.promises.mkdtemp(path.join(root, SCRATCH_PREFIX));
+  owned.add(dir);
+  return dir;
 }
 
 /**
  * Remove a scratch folder; false when it could not be. A failure is logged
  * and returned rather than thrown: it comes after the import has landed or
- * been refused, and must not turn either into an error. The next import's
- * makeScratch removes the folder once it is stale.
+ * been refused, and must not turn either into an error. The folder is released
+ * either way, so the next import's makeScratch removes it once it is stale.
  */
 export async function dropScratch(dir: string): Promise<boolean> {
+  owned.delete(dir);
   try {
     await fs.promises.rm(dir, { recursive: true, force: true });
     return true;
