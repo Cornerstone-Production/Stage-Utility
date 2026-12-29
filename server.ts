@@ -172,11 +172,7 @@ stageController.setRemoteUrl(remoteServer.getLanUrl());
 
 // Fetch current plan on startup if PCO is already configured.
 if (stageController.getState().pcoConfigured) {
-  try {
-    await stageController.refresh();
-  } catch (err) {
-    console.error("[server] startup PCO refresh failed:", scrubError(err));
-  }
+  await stageController.firstRefresh();
 }
 
 // Start the LAN HTTP server (also wires SSE broadcast listener internally).

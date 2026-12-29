@@ -11,10 +11,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, "test-windows-acl.ps1");
@@ -22,8 +23,7 @@ const hasPwsh = spawnSync("sh", ["-c", "command -v pwsh"]).status === 0;
 
 /** Runs `body` in pwsh with $Mutations, $Needs and Expand-Case defined as the script defines them. */
 function withTables(body: string): string[] {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acl-tables-"));
-  const file = path.join(dir, "probe.ps1");
+  const file = path.join(scratchDir(), "probe.ps1");
   fs.writeFileSync(file, [
     "$ErrorActionPreference = 'Stop'",
     "$t = $null; $e = $null",
@@ -49,7 +49,6 @@ function withTables(body: string): string[] {
       T_launcher: path.join(HERE, "kiosk", "kiosk-windows.ps1"),
     },
   });
-  fs.rmSync(dir, { recursive: true, force: true });
   assert.equal(r.status, 0, r.stderr || r.stdout);
   return r.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
 }

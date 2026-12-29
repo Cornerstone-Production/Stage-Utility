@@ -18,8 +18,11 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
+import { writeShim } from "../main/services/fixtures/write-shim.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MAC = path.join(ROOT, "scripts/kiosk/install-macos.sh");
@@ -41,9 +44,13 @@ const IGNORED = "[kiosk] ignored a discovery reply whose url or serverId is not 
 const BASH = fs.existsSync("/bin/bash") ? "/bin/bash" : "bash";
 
 // A space in it, as /Library/Application Support has, so the page's address is
-// held to one.
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "kiosk macos-"));
-after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+// held to one. Every folder below is made inside a folder with a space in its name.
+const spaced = (): string => {
+  const dir = path.join(scratchDir(), "kiosk macos");
+  fs.mkdirSync(dir);
+  return dir;
+};
+const TMP = spaced();
 
 const has = (cmd: string): boolean => spawnSync("sh", ["-c", `command -v ${cmd}`]).status === 0;
 
@@ -71,10 +78,13 @@ const LINUX_LAUNCHER = /<<LAUNCHER\n([\s\S]*?)\nLAUNCHER\n/;
  *  Chrome in, and the account's own temporary folder (DARWIN_USER_TEMP_DIR, 0700). */
 interface State { dir: string; apps: string; user: string }
 function stateDir(): State {
-  const dir = fs.mkdtempSync(path.join(TMP, "state-"));
+  const root = spaced();
+  const dir = path.join(root, "state");
+  fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, "device-id"), "dev-1");
   fs.writeFileSync(path.join(dir, "token"), TOKEN);
-  const user = fs.mkdtempSync(path.join(TMP, "user-T-"));
+  const user = path.join(root, "user-T");
+  fs.mkdirSync(user, { mode: 0o700 });
   fs.chmodSync(user, 0o700);
   return { dir, apps: path.join(dir, "Applications"), user };
 }
@@ -126,12 +136,15 @@ function boot(
   opts: { broadcasts?: string[]; chrome?: boolean; hostname?: string; ifconfig?: string; getconf?: string } = {},
 ): Boot {
   const { dir, apps, user } = s;
-  const out = fs.mkdtempSync(path.join(TMP, "out-"));
-  const bin = fs.mkdtempSync(path.join(TMP, "bin-"));
+  const work = spaced();
+  const out = path.join(work, "out");
+  const bin = path.join(work, "bin");
+  fs.mkdirSync(out);
+  fs.mkdirSync(bin);
   const record = `{ printf '%s' "\${0##*/}"; for a in "$@"; do printf '\\037%s' "$a"; done; echo; } >> "${out}/calls"`;
   const shim = (file: string, body: string) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `#!/bin/sh\n${record}\n${body}\n`, { mode: 0o755 });
+    writeShim(path.dirname(file), path.basename(file), `${record}\n${body}`);
   };
   for (const [t, where] of REAL) shim(path.join(bin, t), `exec '${where}' "$@"`);
   const probes = path.join(out, "probes");
@@ -155,8 +168,7 @@ function boot(
   fs.writeFileSync(path.join(out, "hostname"), `${name}\n`);
   shim(path.join(bin, "hostname"), `cat '${path.join(out, "hostname")}'`);
   if (opts.chrome) shim(path.join(apps, "Google Chrome.app/Contents/MacOS/Google Chrome"), `for a in "$@"; do printf '%s\\n' "$a"; done > "${out}/argv"`);
-  const launcher = path.join(out, "launcher");
-  fs.writeFileSync(launcher, render(MAC, MAC_LAUNCHER, { STATE_DIR: dir, PORT: "8789", BAD_PORTS: badPorts(MAC), APPS_DIR: apps }), { mode: 0o755 });
+  writeShim(out, "launcher", render(MAC, MAC_LAUNCHER, { STATE_DIR: dir, PORT: "8789", BAD_PORTS: badPorts(MAC), APPS_DIR: apps }));
   // The launcher's pid is the shell's, as it execs, so the nc stub can end it.
   const r = spawnSync(BASH, ["-c", `echo $$ > "$1/pid"; exec ${BASH} "$1/launcher"`, "bash", out], {
     encoding: "utf8", timeout: 30_000, env: { PATH: bin },
@@ -544,7 +556,7 @@ describe("the macOS and Linux launchers hold a discovery reply to the same rules
       const s = stateDir();
       fs.writeFileSync(path.join(s.dir, "server"), `${v}\n`);
       const launcherTakes = boot(s, [[A_CLAIMED]]).probes.length === 0;
-      const root = fs.mkdtempSync(path.join(TMP, "root-"));
+      const root = spaced();
       const r = spawnSync("sh", [MAC, "--dry-run"], {
         encoding: "utf8",
         env: {

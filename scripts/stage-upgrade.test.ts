@@ -5,21 +5,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { EXIT_BOUND_MS, EXIT_WAIT_SEC } from "../main/services/exit-bound.ts";
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
+import { writeShim } from "../main/services/fixtures/write-shim.ts";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "stage-upgrade");
 
 let dir: string;
-beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "stage-upgrade-"));
-});
-afterEach(() => {
-  fs.rmSync(dir, { recursive: true, force: true });
+beforeEach((t) => {
+  dir = scratchDir(t);
 });
 
 interface World {
@@ -64,16 +62,16 @@ function run({ keg = "1.2.3", from = "1.2.2", installed = ["stage-utility"], arg
   const launchctlCalls = path.join(dir, "launchctl-calls");
   const upgrade = upgradeStops ? `touch "${stopped}"; exit 1` : upgradeFails ? "exit 1" : `ln -sfn "../Cellar/$2/${keg}" "${prefix}/opt/$2"`;
   // `brew upgrade` relinks the formula to the keg the world says it lands on.
-  fs.writeFileSync(
-    path.join(bin, "brew"),
+  writeShim(
+    bin,
+    "brew",
     `#!/bin/bash\necho "$*" >> "${calls}"\ncase "$1 $2" in\n  "services list") ${list} ;;\n  "upgrade "*) ${upgrade} ;;\n  "services restart") rm -f "${stopped}"${restartRefused ? "; exit 1" : ""} ;;\n  --prefix*) echo "${prefix}" ;;\n  *) exit 0 ;;\nesac\n`,
-    { mode: 0o755 },
   );
   // A brew that stopped the service leaves nothing answering until the service is restarted.
-  fs.writeFileSync(path.join(bin, "curl"), answers === undefined ? "#!/bin/sh\nexit 7\n" : `#!/bin/sh\n[ -e "${stopped}" ] && exit 7\nprintf '%s' '${answers}'\n`, { mode: 0o755 });
-  fs.writeFileSync(path.join(bin, "launchctl"), `#!/bin/sh\necho "$*" >> "${launchctlCalls}"\nexit 0\n`, { mode: 0o755 });
-  fs.writeFileSync(path.join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  if (darwin) fs.writeFileSync(path.join(bin, "uname"), "#!/bin/sh\necho Darwin\n", { mode: 0o755 });
+  writeShim(bin, "curl", answers === undefined ? "#!/bin/sh\nexit 7\n" : `#!/bin/sh\n[ -e "${stopped}" ] && exit 7\nprintf '%s' '${answers}'\n`);
+  writeShim(bin, "launchctl", `#!/bin/sh\necho "$*" >> "${launchctlCalls}"\nexit 0\n`);
+  writeShim(bin, "sleep", "#!/bin/sh\nexit 0\n");
+  if (darwin) writeShim(bin, "uname", "#!/bin/sh\necho Darwin\n");
   const r = spawnSync("bash", [SCRIPT, ...args], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir } });
   const brewCalls = fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").split("\n").filter(Boolean) : [];
   const launchctl = fs.existsSync(launchctlCalls) ? fs.readFileSync(launchctlCalls, "utf8").split("\n").filter(Boolean) : [];

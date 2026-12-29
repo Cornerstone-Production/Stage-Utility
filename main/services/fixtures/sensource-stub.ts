@@ -27,21 +27,27 @@ import { fakeNetwork, type FakeNetwork, type FakeRequest } from "./fake-network.
 /** What the wall clock reads at the start of every case: a Sunday morning. */
 export const START_MS = Date.UTC(2026, 8, 6, 15, 0, 0);
 
-/** The wall clock the service reads. `ms` is the time; `install` makes
- *  Date.now return it for the length of the test. */
+/** The wall clock the service reads. `ms` is the time; setting it moves the clock, and
+ *  `install` pins it at the start of the case for the length of the test, `new Date()` too. */
 export interface SenSourceClock {
   ms: number;
   install(t: TestContext | SuiteContext): void;
 }
 export function createClock(): SenSourceClock {
-  const clock: SenSourceClock = {
-    ms: START_MS,
+  let installed: TestContext | null = null;
+  return {
+    get ms() {
+      return installed === null ? START_MS : Date.now();
+    },
+    set ms(next: number) {
+      if (installed === null) throw new Error("the clock was moved before install(t)");
+      installed.mock.timers.setTime(next);
+    },
     install(t) {
-      clock.ms = START_MS;
-      (t as TestContext).mock.method(Date, "now", () => clock.ms);
+      installed = t as TestContext;
+      installed.mock.timers.enable({ apis: ["Date"], now: START_MS });
     },
   };
-  return clock;
 }
 
 /** Vea's answers when it is healthy. */

@@ -20,11 +20,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as vm from "node:vm";
+
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
+import { writeShim } from "../main/services/fixtures/write-shim.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = path.join(ROOT, "scripts/kiosk/install-linux.sh");
@@ -40,9 +42,6 @@ const reply = (fields: Record<string, unknown>): string =>
 const TOKEN = "device-secret-1";
 const ENROLL = `${A}/enroll?device=dev-1&token=${TOKEN}`;
 const IGNORED = "[kiosk] ignored a discovery reply whose url or serverId is not a Stage Utility server's";
-
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "kiosk-linux-"));
-after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
 const has = (cmd: string): boolean => spawnSync("sh", ["-c", `command -v ${cmd}`]).status === 0;
 
@@ -63,7 +62,7 @@ function render(dir: string): string {
 
 /** A state folder as the installer leaves it. */
 function stateDir(): string {
-  const dir = fs.mkdtempSync(path.join(TMP, "state-"));
+  const dir = scratchDir();
   fs.writeFileSync(path.join(dir, "device-id"), "dev-1");
   fs.writeFileSync(path.join(dir, "token"), TOKEN);
   return dir;
@@ -87,12 +86,11 @@ interface Boot {
 const NO_ADDRESS_CHECK = "server_url() { printf '%s' \"$1\"; }";
 
 function boot(dir: string, answers: string[][], hostname = "kiosk-1", addressCheck = true): Boot {
-  const bin = fs.mkdtempSync(path.join(TMP, "bin-"));
-  const shim = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const bin = scratchDir();
   const probes = path.join(dir, "probes");
   fs.rmSync(probes, { force: true });
   answers.forEach((r, n) => fs.writeFileSync(path.join(dir, `reply.${n + 1}`), r.join("")));
-  shim("socat", [
+  writeShim(bin, "socat", [
     `cat >> "${probes}"; echo >> "${probes}"`,
     `n="$(wc -l < "${probes}" | tr -d ' ')"`,
     `[ -f "${dir}/reply.$n" ] && cat "${dir}/reply.$n"`,
@@ -100,17 +98,16 @@ function boot(dir: string, answers: string[][], hostname = "kiosk-1", addressChe
     `[ "$n" -gt ${answers.length + 2} ] && kill "$(cat "${dir}/pid")"`,
     "exit 0",
   ].join("\n"));
-  shim("chromium-browser", `for a in "$@"; do printf '%s\\n' "$a"; done > "${dir}/argv"`);
-  shim("sleep", "exit 0");
-  shim("hostname", `printf '%s\\n' '${hostname.replace(/'/g, "'\\''")}'`);
-  const launcher = path.join(dir, "launcher");
+  writeShim(bin, "chromium-browser", `for a in "$@"; do printf '%s\\n' "$a"; done > "${dir}/argv"`);
+  writeShim(bin, "sleep", "exit 0");
+  writeShim(bin, "hostname", `printf '%s\\n' '${hostname.replace(/'/g, "'\\''")}'`);
   let text = render(dir);
   if (!addressCheck) {
     const swapped = text.replace(/^server_url\(\) \{\n[\s\S]*?\n\}$/m, NO_ADDRESS_CHECK);
     assert.notEqual(swapped, text, "the launcher has no server_url() to swap");
     text = swapped;
   }
-  fs.writeFileSync(launcher, text, { mode: 0o755 });
+  writeShim(dir, "launcher", text);
   // The launcher's pid is the shell's, as it execs, so the socat stub can end it.
   const r = spawnSync("bash", ["-c", 'echo $$ > "$1/pid"; exec bash "$1/launcher"', "bash", dir], {
     encoding: "utf8", timeout: 30_000, env: { PATH: `${bin}:${process.env.PATH ?? ""}` },
@@ -351,7 +348,7 @@ interface InstallOptions {
  *  accounts, every system path under a scratch root and every system tool stubbed. */
 function install(users: string[], opts: InstallOptions = {}): Install {
   const { env = {}, prepare, runAsKiosk = true, runuserAt = "path", umask = "022" } = opts;
-  const root = fs.mkdtempSync(path.join(TMP, "root-"));
+  const root = scratchDir();
   let script = fs.readFileSync(SCRIPT, "utf8");
   for (const p of SYSTEM_PATHS) {
     assert.ok(script.includes(p), `install-linux.sh no longer names ${p}; move it under the scratch root here`);
@@ -363,17 +360,16 @@ function install(users: string[], opts: InstallOptions = {}): Install {
   prepare?.(root);
   const bin = path.join(root, "stub-bin");
   fs.mkdirSync(bin);
-  const shim = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   const passwd = path.join(root, "passwd");
   fs.writeFileSync(passwd, users.map((u) => `${u}\n`).join(""));
-  shim("id", [
+  writeShim(bin, "id", [
     'if [ $# -eq 1 ]; then echo 0; exit 0; fi',
     `line="$(grep "^$2:" "${passwd}")" || exit 1`,
     'case $1 in -u) echo "$line" | cut -d: -f2 ;; -g) echo "$line" | cut -d: -f3 ;; esac',
   ].join("\n"));
-  shim("getent", `awk -F: -v u="$2" '$2 == u { print $1 ":x:" $2 ":" $3 }' "${passwd}"`);
-  shim("chown", `echo "$*" >> "${root}/chown.log"`);
-  shim("chmod", [
+  writeShim(bin, "getent", `awk -F: -v u="$2" '$2 == u { print $1 ":x:" $2 ":" $3 }' "${passwd}"`);
+  writeShim(bin, "chown", `echo "$*" >> "${root}/chown.log"`);
+  writeShim(bin, "chmod", [
     `case $2 in */token) ls -ln "$2" | cut -c1-10 >> "${root}/chmod.log" ;; esac`,
     `exec ${REAL_CHMOD} "$@"`,
   ].join("\n"));
@@ -385,10 +381,10 @@ function install(users: string[], opts: InstallOptions = {}): Install {
     `echo "\${a# } --" >> "${root}/runuser.log"`,
     runAsKiosk ? 'exec "$@"' : "exit 0",
   ].join("\n");
-  if (runuserAt === "path") fs.writeFileSync(path.join(bin, "runuser"), runuser, { mode: 0o755 });
-  if (runuserAt === "sbin") fs.writeFileSync(root + "/usr/sbin/runuser", runuser, { mode: 0o755 });
-  shim("systemctl", `echo "$*" >> "${root}/systemctl.log"`);
-  for (const t of ["apt-get", "chromium-browser", "socat", "unclutter"]) shim(t, "exit 0");
+  if (runuserAt === "path") writeShim(bin, "runuser", runuser);
+  if (runuserAt === "sbin") writeShim(root + "/usr/sbin", "runuser", runuser);
+  writeShim(bin, "systemctl", `echo "$*" >> "${root}/systemctl.log"`);
+  for (const t of ["apt-get", "chromium-browser", "socat", "unclutter"]) writeShim(bin, t, "exit 0");
   // Started under the usual umask unless a test says otherwise, so a file the
   // script does not protect shows it.
   const r = spawnSync("sh", ["-c", `umask ${umask}; exec sh "$0"`, file], {

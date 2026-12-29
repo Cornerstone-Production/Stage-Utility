@@ -13,9 +13,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
+
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const SCRIPT = path.join(ROOT, "scripts", "lint-powershell.ps1");
@@ -26,24 +27,14 @@ const hasAnalyzer = hasPwsh && pwsh("-Command", "if (Get-Module -ListAvailable -
 
 const suppress = (args: string) => `function f {\n  [Diagnostics.CodeAnalysis.SuppressMessageAttribute(${args})]\n  param()\n}\n`;
 
-function tmp<T>(fn: (dir: string) => T): T {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-lint-ps-"));
-  try {
-    return fn(dir);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 describe("scripts/lint-powershell.ps1 suppressions", { skip: hasPwsh ? false : "pwsh is not installed" }, () => {
-  const check = (source: string): string[] =>
-    tmp((dir) => {
-      const file = path.join(dir, "fixture.ps1");
-      fs.writeFileSync(file, source);
-      const r = pwsh("-File", SCRIPT, "-CheckSuppressionsIn", file);
-      assert.equal(r.status, 0, r.stderr);
-      return r.stdout.split("\n").filter(Boolean);
-    });
+  const check = (source: string): string[] => {
+    const file = path.join(scratchDir(), "fixture.ps1");
+    fs.writeFileSync(file, source);
+    const r = pwsh("-File", SCRIPT, "-CheckSuppressionsIn", file);
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.split("\n").filter(Boolean);
+  };
 
   it("passes a suppression that says why", () => {
     assert.deepEqual(check(suppress("'PSAvoidUsingWriteHost', '', Justification = 'the installer talks to a person'")), []);
@@ -63,24 +54,23 @@ describe("scripts/lint-powershell.ps1 suppressions", { skip: hasPwsh ? false : "
     assert.deepEqual(check(source).map((l) => l.split(":")[0]), ["6"]);
   });
 
-  it("fails the whole script on a bare suppression in a linted file", { skip: hasAnalyzer ? false : "PSScriptAnalyzer is not installed" }, () => {
-    tmp((repo) => {
-      const git = (...a: string[]) => spawnSync("git", a, { cwd: repo, encoding: "utf8" });
-      git("init", "-q");
-      // The script's own list, so a file added to it later is stubbed here without this test changing.
-      const listed = /\$Files = @\(([^)]*)\)/.exec(fs.readFileSync(SCRIPT, "utf8"))?.[1] ?? "";
-      const files = [...listed.matchAll(/'([^']+\.ps1)'/g)].map((m) => m[1] ?? "");
-      assert.ok(files.includes("scripts/kiosk/kiosk-windows.ps1"), `read the script's file list: ${files.join(", ")}`);
-      for (const f of files) {
-        fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true });
-        fs.writeFileSync(path.join(repo, f), "# stub\n");
-      }
-      fs.writeFileSync(path.join(repo, "scripts/kiosk/kiosk-windows.ps1"), suppress("'PSAvoidUsingWriteHost', ''"));
-      fs.copyFileSync(SCRIPT, path.join(repo, "scripts", "lint-powershell.ps1"));
-      git("add", "scripts");
-      const r = spawnSync("pwsh", ["-NoProfile", "-File", "scripts/lint-powershell.ps1"], { cwd: repo, encoding: "utf8" });
-      assert.equal(r.status, 1, r.stdout + r.stderr);
-      assert.match(r.stdout, /kiosk-windows\.ps1:2 \[Error\] SuppressionNeedsJustification/);
-    });
+  it("fails the whole script on a bare suppression in a linted file", { skip: hasAnalyzer ? false : "PSScriptAnalyzer is not installed" }, (t) => {
+    const repo = scratchDir(t);
+    const git = (...a: string[]) => spawnSync("git", a, { cwd: repo, encoding: "utf8" });
+    git("init", "-q");
+    // The script's own list, so a file added to it later is stubbed here without this test changing.
+    const listed = /\$Files = @\(([^)]*)\)/.exec(fs.readFileSync(SCRIPT, "utf8"))?.[1] ?? "";
+    const files = [...listed.matchAll(/'([^']+\.ps1)'/g)].map((m) => m[1] ?? "");
+    assert.ok(files.includes("scripts/kiosk/kiosk-windows.ps1"), `read the script's file list: ${files.join(", ")}`);
+    for (const f of files) {
+      fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true });
+      fs.writeFileSync(path.join(repo, f), "# stub\n");
+    }
+    fs.writeFileSync(path.join(repo, "scripts/kiosk/kiosk-windows.ps1"), suppress("'PSAvoidUsingWriteHost', ''"));
+    fs.copyFileSync(SCRIPT, path.join(repo, "scripts", "lint-powershell.ps1"));
+    git("add", "scripts");
+    const r = spawnSync("pwsh", ["-NoProfile", "-File", "scripts/lint-powershell.ps1"], { cwd: repo, encoding: "utf8" });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /kiosk-windows\.ps1:2 \[Error\] SuppressionNeedsJustification/);
   });
 });

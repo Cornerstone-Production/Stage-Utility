@@ -5,11 +5,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { DEPLOY_MESSAGE_PREFIX, versionOfMessage } from "../main/services/servicecue-cloudflare.js";
 import { deployPlan } from "../publish/servicecue/scripts/deploy.ts";
 
@@ -43,16 +43,11 @@ describe("deploy.ts run as a script", () => {
   // the deploy and exited 0: nothing deployed, nothing said. With no built page the real script
   // stops at the missing page, which is how this test tells it ran. A built page means
   // it would call wrangler, so the test does not run it then.
-  test("runs when invoked through a symlink", { skip: fs.existsSync(BUILT) && "a built page exists: running would call wrangler" }, () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "deploy-link-"));
-    try {
-      const link = path.join(dir, "deploy-link.ts");
-      fs.symlinkSync(SCRIPT, link);
-      const r = spawnSync(process.execPath, [link], { encoding: "utf8" });
-      assert.notEqual(r.status, 0, "a symlinked invocation exited 0 without deploying");
-      assert.match(r.stderr, /servicecue\.html/);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+  test("runs when invoked through a symlink", { skip: fs.existsSync(BUILT) && "a built page exists: running would call wrangler" }, (t) => {
+    const link = path.join(scratchDir(t), "deploy-link.ts");
+    fs.symlinkSync(SCRIPT, link);
+    const r = spawnSync(process.execPath, [link], { encoding: "utf8" });
+    assert.notEqual(r.status, 0, "a symlinked invocation exited 0 without deploying");
+    assert.match(r.stderr, /servicecue\.html/);
   });
 });

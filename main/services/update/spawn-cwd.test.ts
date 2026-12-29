@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 
+import { scratchDir } from "../fixtures/scratch-dir.js";
 import { HomebrewStrategy, BREW_PATHS } from "./homebrew-strategy.js";
 import { TarballStrategy } from "./tarball-strategy.js";
 import { GitStrategy } from "./git-strategy.js";
@@ -62,8 +62,8 @@ describe("why a deleted cwd is fatal (the mechanism, reproduced)", () => {
   // Not a test of our code — a test of the assumption the fix rests on. If a
   // future reader doubts that "just run it from the keg" is fine, this fails
   // in front of them.
-  it("a child whose working directory is deleted cannot resolve a relative path", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cwd-gone-"));
+  it("a child whose working directory is deleted cannot resolve a relative path", async (t) => {
+    const dir = scratchDir(t);
     const doomed = path.join(dir, "keg");
     fs.mkdirSync(doomed);
 
@@ -97,6 +97,5 @@ describe("why a deleted cwd is fatal (the mechanism, reproduced)", () => {
     // attempt. What matters, and what is portable, is that the call fails.
     assert.notEqual(gone.code, 0, `getcwd in a deleted cwd must fail — this is the bug (stderr: ${gone.err.trim()})`);
     assert.equal(safe.code, 0, "the same call from a filesystem root must succeed — this is the fix");
-    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

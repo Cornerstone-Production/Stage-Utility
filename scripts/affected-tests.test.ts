@@ -8,10 +8,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, before, describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import { allTests, buildImportGraph, parseArgs, plan } from "./affected-tests.ts";
 
 const REPO = path.resolve(import.meta.dirname, "..");
@@ -24,7 +24,7 @@ function write(file: string, text = ""): void {
 }
 
 before(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), "su-affected-"));
+  root = scratchDir();
   write("tsconfig.json", `{ // comments are legal here\n "compilerOptions": { "paths": { "@main/*": ["./main/*"] } } }`);
   write("package.json", "{}");
   // leaf <- mid <- top <- top.test: one test only reaches leaf through two hops.
@@ -57,8 +57,6 @@ before(() => {
   write("scripts/is-main.ts", "export const isMain = 1;\n");
   write("scripts/test-reads.ts", "");
 });
-
-after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const tests = (changed: string[]): string[] => {
   const p = plan(root, changed);

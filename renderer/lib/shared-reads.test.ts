@@ -29,22 +29,6 @@ after(() => teardown());
 
 const { invoke, onNotification, __resetReplayCacheForTests } = await import("./api.js");
 
-/** A clock the case moves by hand, so "sent before" and "arrived after" are
- *  facts of the case rather than of how fast it ran. */
-function handClock(start = 1_000_000) {
-  const realNow = Date.now;
-  let now = start;
-  Date.now = () => now;
-  return {
-    advance: (ms: number) => {
-      now += ms;
-    },
-    restore: () => {
-      Date.now = realNow;
-    },
-  };
-}
-
 /** A live reading, in `mode`. */
 const live = (mode: PcoLiveDTO["mode"]): PcoLiveDTO => ({
   mode,
@@ -158,19 +142,13 @@ describe("shared snapshot reads", () => {
     assert.equal(err.cause?.message, "connect ECONNREFUSED 192.168.1.50:8788");
   });
 
-  test("a read sent more than two seconds ago is not joined", async () => {
-    const realNow = Date.now;
-    try {
-      const t0 = realNow();
-      Date.now = () => t0;
-      const first = invoke("pco:getLive");
-      Date.now = () => t0 + 2001;
-      const late = invoke("pco:getLive");
-      answerAll(null);
-      await Promise.all([first, late]);
-    } finally {
-      Date.now = realNow;
-    }
+  test("a read sent more than two seconds ago is not joined", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const first = invoke("pco:getLive");
+    t.mock.timers.tick(2001);
+    const late = invoke("pco:getLive");
+    answerAll(null);
+    await Promise.all([first, late]);
     assert.equal(reads("GET /api/pco/live"), 2);
   });
 
@@ -193,14 +171,14 @@ describe("a joined read older than what the caller has seen", () => {
   // consumer because the consumer sent the read AFTER subscribing. A later mount
   // joining an earlier mount's read could apply an answer older than the frame
   // it had just been handed, and keep it until the next push.
-  test("a snapshot with no rev, changed since the joined read was sent, is read again", async () => {
-    const clock = handClock();
+  test("a snapshot with no rev, changed since the joined read was sent, is read again", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
     const off = onNotification("baptism:state", () => {});
     try {
       const a = invoke("baptism:get"); // sent at t0, before the change
-      clock.advance(100);
+      t.mock.timers.tick(100);
       FakeEventSource.last?.push("baptism:state", { lane: "baptizing" }); // the change, live
-      clock.advance(100);
+      t.mock.timers.tick(100);
       const b = invoke<BaptismState>("baptism:get"); // a later mount joins a's read
       answerAll(baptismState({ phase: "testimony" })); // a's answer: from before the change
       assert.deepEqual(await a, baptismState({ phase: "testimony" }));
@@ -211,43 +189,40 @@ describe("a joined read older than what the caller has seen", () => {
       assert.equal(reads("GET /api/baptism"), 2);
     } finally {
       off();
-      clock.restore();
     }
   });
 
-  test("a snapshot carrying a rev still joins, because its consumer orders by rev", async () => {
-    const clock = handClock();
+  test("a snapshot carrying a rev still joins, because its consumer orders by rev", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
     const off = onNotification("obs:status", () => {});
     try {
       const a = invoke("obs:getStatus");
-      clock.advance(100);
+      t.mock.timers.tick(100);
       FakeEventSource.last?.push("obs:status", { rev: 10, recording: true });
-      clock.advance(100);
+      t.mock.timers.tick(100);
       const b = invoke("obs:getStatus");
       answerAll({ ...idleReads("GET /api/obs/status")["GET /api/obs/status"], rev: 9 });
       await Promise.all([a, b]);
       assert.equal(reads("GET /api/obs/status"), 1);
     } finally {
       off();
-      clock.restore();
     }
   });
 
-  test("content that arrived BEFORE the joined read was sent does not stop the join", async () => {
-    const clock = handClock();
+  test("content that arrived BEFORE the joined read was sent does not stop the join", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
     const off = onNotification("baptism:state", () => {});
     try {
       FakeEventSource.last?.push("baptism:state", { lane: "testimony" }); // old news
-      clock.advance(100);
+      t.mock.timers.tick(100);
       const a = invoke("baptism:get"); // sent after it: at least as new
-      clock.advance(100);
+      t.mock.timers.tick(100);
       const b = invoke("baptism:get");
       answerAll(baptismState({ phase: "testimony" }));
       await Promise.all([a, b]);
       assert.equal(reads("GET /api/baptism"), 1);
     } finally {
       off();
-      clock.restore();
     }
   });
 });
