@@ -139,7 +139,7 @@ describe("focus after a dialog closes", () => {
     await focusIs("More actions");
   });
 
-  test("opened from a right-click menu's item, it goes to what had focus before the menu", async () => {
+  for (const mounts of ["with the page", "as it opens"]) test(`opened from a right-click menu's item, mounted ${mounts}, it goes to what had focus before the menu`, async () => {
     function FromContextMenu() {
       const [menu, setMenu] = React.useState(false);
       const [open, setOpen] = React.useState(false);
@@ -147,7 +147,7 @@ describe("focus after a dialog closes", () => {
         <>
           <button onClick={() => setMenu(true)}>Card</button>
           {menu && <ContextMenu x={0} y={0} items={[{ label: "Settings", onSelect: () => setOpen(true) }]} onClose={() => setMenu(false)} />}
-          <Composed open={open} onClose={() => setOpen(false)} />
+          {(open || mounts === "with the page") && <Composed open={open} onClose={() => setOpen(false)} />}
         </>
       );
     }
