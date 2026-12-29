@@ -212,6 +212,17 @@ test("nothing is asked for or downloaded until Start previews, then once for eac
   assert.deepEqual([running(), document.querySelectorAll("video").length], [0, 0]);
 });
 
+test("previews can be stopped while Resi is unreachable, and stay stopped when it answers", async () => {
+  await open();
+  await press("Start previews");
+  await act(async () => FakeEventSource.last!.push("resi:devices", { rev: 2, ...account, connected: false }));
+  assert.equal((screen.getByRole("button", { name: "Stop previews" }) as HTMLButtonElement).disabled, false);
+  await press("Stop previews");
+  await act(async () => FakeEventSource.last!.push("resi:devices", { rev: 3, ...account }));
+  await act(settle);
+  assert.equal(running(), 0);
+});
+
 test("a new broadcast from the same encoder is asked for again", async () => {
   await open();
   await press("Start previews");

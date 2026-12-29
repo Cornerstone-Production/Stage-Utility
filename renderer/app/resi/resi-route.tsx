@@ -188,7 +188,7 @@ function DevicePanel({ tab, devices, connected, now }: { tab: Tab; devices: Resi
           <h2 className="text-headline tracking-[-.02em]">{heading}</h2>
           <Button
             variant="filled"
-            disabled={!connected}
+            disabled={!connected && !playing}
             onClick={() => {
               if (playing) return stop();
               // In the press: a browser gives no sound to a page nobody has touched.
