@@ -346,7 +346,8 @@ nothing anyone else sees until **Save**, which saves the plot and deletes the dr
   elsewhere; **Discard** drops what is on that page and leaves it too. Once the other
   draft is saved or discarded, this one is kept in its place. With nothing unsaved, a
   line where the banner would be says the other draft is there; it opens the next
-  time the plot is opened: pick another plot and come back, or reload. Each draft refused, or
+  time the plot is opened: pick another plot and come back, or reload. A page that was
+  offline reads the drafts again when its connection returns. Each draft refused, or
   left by a Save or Discard, is on `/log` under `[stageplots]`.
 - **A draft gone stale.** A draft drawn on a version of the plot whose items were saved
   from elsewhere since opens as saved elsewhere, and **Reload** drops it. A rename, a

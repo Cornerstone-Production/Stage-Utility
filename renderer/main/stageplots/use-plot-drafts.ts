@@ -9,7 +9,8 @@
 // answer never puts back a draft that has gone. A read after the first that fails is made
 // again after 2 s, then 4, 8… up to 30, until it reads: until then the drafts held here may
 // miss one another desk kept. Not part of the SSE hello burst: like the document itself, the
-// drafts are read on mount.
+// drafts are read on mount, and again when the stream returns from a drop, since a draft kept
+// while it was down was announced to nobody.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -20,6 +21,8 @@ import { STAGEPLOT_DRAFTS_CHANNEL, type DraftKnown, type PlotDraft, type PlotDra
 import { onNotification } from "../../lib/api";
 import { logReadFailure } from "../../lib/client-log";
 import { nextRetryDelay, withJitter } from "../../lib/retry-delay";
+import { useLatestRef } from "../../lib/use-latest-ref";
+import { useStreamReturn } from "../use-status-channel";
 import { stageplotsApi } from "./stageplots-api";
 
 /** A failed re-read is made again after this, doubling up to DRAFTS_RETRY_MAX_MS. */
@@ -112,6 +115,9 @@ export function usePlotDrafts(): PlotDraftsState {
       retry.current = null;
     };
   }, [refresh, replace]);
+
+  const rereadOnReturn = useCallback(() => void refresh(), [refresh]);
+  useStreamReturn(true, useLatestRef(error), rereadOnReturn);
 
   const kept = useCallback((draft: PlotDraft) => replace(new Map(held.current).set(draft.plotId, draft)), [replace]);
   const dropped = useCallback(

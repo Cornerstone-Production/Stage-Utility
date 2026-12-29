@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
 import { getStreamStatus, onNotification, onStreamStatusChange } from "../lib/api";
 import { logReadFailure } from "../lib/client-log";
@@ -121,6 +121,35 @@ function revOf(frame: unknown): number | null {
  *  lost it together reads over the half of this before. */
 const RECONNECT_REREAD_MS = 2000;
 
+/**
+ * Call `reread` when the stream comes back from a drop, or comes up after a read that failed
+ * (`failed`), a jittered moment later. For a channel whose current value the server does not send
+ * on connect (patch:updated, stageplots:drafts): whatever was saved while the stream was down was
+ * announced to nobody. Once per return: the one timer is not a poll. `reread` must be memoised.
+ */
+export function useStreamReturn(enabled: boolean, failed: RefObject<boolean>, reread: () => void): void {
+  useEffect(() => {
+    if (!enabled) return;
+    // Whether the stream has been up before: its first connect is not a return.
+    let wasUp = getStreamStatus().up || getStreamStatus().downSince !== null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const off = onStreamStatusChange(() => {
+      if (!getStreamStatus().up) return;
+      const returned = wasUp;
+      wasUp = true;
+      if (timer || !(returned || failed.current)) return;
+      timer = setTimeout(() => {
+        timer = null;
+        reread();
+      }, withJitter(RECONNECT_REREAD_MS));
+    });
+    return () => {
+      off();
+      if (timer) clearTimeout(timer);
+    };
+  }, [enabled, failed, reread]);
+}
+
 export interface StatusChannelResult<T> {
   value: T | null;
   /** Whether any answer — a read (success or failure) or a push (replayed or
@@ -191,30 +220,9 @@ export function useStatusChannel<T extends object>(
     setError(null);
   });
 
-  // A channel whose current value the server does not send on connect (patch:updated) misses
-  // whatever was saved while the stream was down, so when the stream comes back from a drop, or
-  // after a read that failed, the window opens afresh and reads again. Once per return: the one
-  // timer is not a poll. What is on screen stays, as for any window.
-  useEffect(() => {
-    if (!enabled || !rereadOnReconnect) return;
-    // Whether the stream has been up before: its first connect is not a return.
-    let wasUp = getStreamStatus().up || getStreamStatus().downSince !== null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const off = onStreamStatusChange(() => {
-      if (!getStreamStatus().up) return;
-      const returned = wasUp;
-      wasUp = true;
-      if (timer || !(returned || failedNow.current)) return;
-      timer = setTimeout(() => {
-        timer = null;
-        setAttempt((n) => n + 1);
-      }, withJitter(RECONNECT_REREAD_MS));
-    });
-    return () => {
-      off();
-      if (timer) clearTimeout(timer);
-    };
-  }, [enabled, rereadOnReconnect, failedNow]);
+  // What is on screen stays, as for any window.
+  const reopen = useCallback(() => setAttempt((n) => n + 1), []);
+  useStreamReturn(enabled && rereadOnReconnect, failedNow, reopen);
 
   useEffect(() => {
     if (!enabled) return;

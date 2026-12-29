@@ -1992,6 +1992,23 @@ describe("the kept draft", () => {
   const bannerText = () => banner()?.textContent ?? "(no banner)";
   const elsewhere = () => screen.queryByTestId("draft-elsewhere")?.textContent ?? null;
 
+  test("a draft another desk kept while this page's stream was down is seen when it returns, and is never stored over", async () => {
+    await mount();
+    FakeEventSource.last!.open();
+    FakeEventSource.last!.drop();
+    DRAFTS = [theirs()];
+    await act(async () => FakeEventSource.last!.open());
+    await until(() => elsewhere() !== null, "the drafts to be read again");
+    assert.match(elsewhere()!, /^Another device or tab kept a draft of this plot Sat 14 Nov, \d{1,2}:32\. It opens the next time this plot is opened\.$/);
+    const mine = await addFromPalette("box");
+    assert.match(bannerText(), IN_THE_WAY);
+    await wait(1300);
+    assert.deepEqual(DRAFTS, [theirs()]);
+    assert.deepEqual(draftWrites(), [], "a draft write went out that could only be refused");
+    assert.ok(ids().includes(mine), "this desk's own work left the page");
+    FakeEventSource.last!.drop(); // stops the stream's silence clock
+  });
+
   test("a draft write the server refuses for another desk's is not tried again on a timer, and is kept once that draft goes", async () => {
     await mount();
     // Kept, and its note has not reached this page.
