@@ -235,9 +235,12 @@ const STEP_META: Record<NonNullable<UpdateStatus["step"]>, { label: string; pct:
   restarting: { label: "Restarting server…", pct: 94 },
 };
 
+// The release's own pages, taken instead of built: between the two steps around it.
+const PAGES_META = { label: "Downloading the built app…", pct: 35 };
+
 // A thin determinate progress bar for the active update.
-function UpdateProgress({ step }: { step: UpdateStatus["step"] }) {
-  const meta = step ? STEP_META[step] : { label: "Starting…", pct: 8 };
+function UpdateProgress({ step, pages }: Pick<UpdateStatus, "step" | "pages">) {
+  const meta = pages ? PAGES_META : step ? STEP_META[step] : { label: "Starting…", pct: 8 };
   return (
     <div className="mt-2 flex flex-col gap-1.5">
       <div className="flex items-center justify-between text-caption2 text-gray-11">
@@ -548,7 +551,7 @@ export function UpdatesPanel({
               )}
 
               {/* Live progress while applying (survives until the page auto-reloads). */}
-              {updating ? <UpdateProgress step={s?.step ?? null} /> : null}
+              {updating ? <UpdateProgress step={s?.step ?? null} pages={s?.pages} /> : null}
 
               {/* Changelog of pending commits. Named for the release it is coming
                   in, not "What's new": that is the running release's button above. */}

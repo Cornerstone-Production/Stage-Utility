@@ -31,6 +31,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { TestSigningKey } from "../main/services/fixtures/test-signing-key.ts";
+import { lineFor } from "./web-build-test-helpers.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -451,4 +452,6 @@ export function signedSet(tree: string, key: TestSigningKey, commit: string, tag
   for (const zip of fs.existsSync(helper) ? fs.readdirSync(helper).filter((n) => /^StageUtilityOutput-.*\.zip$/.test(n)) : []) {
     fs.writeFileSync(path.join(sigs, `${zip}.sig`), key.sign(fs.readFileSync(path.join(helper, zip))));
   }
+  const pages = path.join(tree, "web-dist", "web-build.tar.gz");
+  if (fs.existsSync(pages)) fs.writeFileSync(path.join(sigs, "web-build.txt.sig"), key.sign(lineFor(tag, commit, fs.readFileSync(pages))));
 }

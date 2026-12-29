@@ -427,7 +427,8 @@ update is never stopped by it:
 
 It removes whatever it had written, so a folder that is there is a finished one, and
 leaves `build/servicecue.failed` beside it: the commit it failed on, then the reason.
-A build that succeeds removes the marker. An update on a checkout with no bundle rebuilds,
+A build that succeeds removes the marker, and so does an update that takes the
+[release's own copy](updates-and-logs.md#the-pages-come-built). An update on a checkout with no bundle rebuilds,
 unless the marker names the commit the update starts from and nothing the build reads
 changed, in which case it does not retry; the marker then moves to the new commit. An
 update that changes the Worker, its config, the page's document or the shared contract

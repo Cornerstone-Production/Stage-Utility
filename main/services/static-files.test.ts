@@ -156,6 +156,32 @@ test("an HTML document is stamped with the version it was built at, and the exte
   assert.match(fallback.body, /<body>k<\/body>/, "the kiosk shell");
 });
 
+// An update unpacks the next pages beside the ones in use, and keeps the ones it replaces
+// there until both folders are in. The server reads under build/renderer alone, and a path is
+// a parsed URL's, never decoded, so nothing asked for climbs out of it.
+test("the pages an update holds in build/.web-build are never served, plain or encoded", async () => {
+  const held = path.join(root, "build", ".web-build");
+  for (const at of ["new/renderer", "new/renderer/assets", "old/renderer"]) mkdirSync(path.join(held, at), { recursive: true });
+  for (const at of ["new/renderer/index.html", "new/renderer/assets/x.js", "old/renderer/index.html", "stamp"]) writeFileSync(path.join(held, at), "HELD BACK");
+  const paths = ["new/renderer/index.html", "new/renderer/assets/x.js", "old/renderer/index.html", "stamp"].flatMap((file) => [
+    `/.web-build/${file}`,
+    `/build/.web-build/${file}`,
+    `/../.web-build/${file}`,
+    `/assets/../../.web-build/${file}`,
+    `/%2e%2e/.web-build/${file}`,
+    `/..%2f.web-build%2f${file.replaceAll("/", "%2f")}`,
+    `/%2e%2e%2f%2eweb-build%2f${file.replaceAll("/", "%2f")}`,
+    `/..%5c.web-build%5c${file.replaceAll("/", "%5c")}`,
+    `/..\\.web-build\\${file.replaceAll("/", "\\")}`,
+    `/%252e%252e%252f.web-build%252f${file.replaceAll("/", "%252f")}`,
+    `//../.web-build/${file}`,
+  ]);
+  for (const pathname of paths) {
+    const r = await get(pathname);
+    assert.doesNotMatch(r.body, /HELD BACK/, pathname);
+  }
+});
+
 test("a path the API owns is never answered by the static build", async () => {
   const r = await get("/api/not-a-route");
   assert.equal(r.status, 404);
