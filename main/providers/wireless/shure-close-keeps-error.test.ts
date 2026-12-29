@@ -15,11 +15,11 @@ import * as net from "node:net";
 import { describe, it, mock, type TestContext } from "node:test";
 
 import type { ConnectionState } from "../../types/integrations.js";
-import { captureConsole } from "../../services/fixtures/capture-console.js";
+import { recordConsole } from "../../services/fixtures/console-record.js";
 import { ShureUlxd } from "./shure-ulxd.js";
 
 async function failedAttempt(t: TestContext, fail: (sock: net.Socket) => void) {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   mock.method(net.Socket.prototype, "connect", function (this: net.Socket) {
     return this;
   });

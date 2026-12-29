@@ -22,8 +22,12 @@ import { readFileSync } from "node:fs";
 import { after, afterEach, mock, test } from "node:test";
 
 import { installRenderDom, unmountAndTeardown } from "../../test-dom.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
+// The page's log lines go to the console as well as the server; these tests read what it sent
+// to the server, not the console. It stands above installRenderDom, whose teardown would take it out.
+recordConsole();
 const teardown = installRenderDom();
 
 const { render, screen, cleanup, act, fireEvent } = await import("@testing-library/react");
@@ -308,12 +312,7 @@ const net = fakeNetwork({});
 /** Lines logToServer sent while `run` ran. */
 async function logged(run: () => Promise<void>): Promise<string[]> {
   net.requests.length = 0;
-  const warn = mock.method(console, "warn", () => {});
-  try {
-    await run();
-  } finally {
-    warn.mock.restore();
-  }
+  await run();
   return net.logs.map(({ tag, message }) => `[${tag}] ${message}`);
 }
 

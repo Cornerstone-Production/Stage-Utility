@@ -7,22 +7,20 @@
 // to the caller to assign, though the operator asked for a template.
 //
 // The handlers are stubs; their own failures are toasted by them, not here.
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
 
-import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, screen, fireEvent, act } = await appProviders();
 const React = await import("react");
 const { NewViewDialog } = await import("./new-view-dialog.js");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 interface Stubs {
   add: (name: string) => Promise<string | null>;
@@ -43,16 +41,12 @@ async function open(stubs: Stubs, fixedSurface?: "console") {
     },
   };
   render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(NewViewDialog, {
-        handlers: handlers as never,
-        trigger: React.createElement("button", { type: "button" }, "New"),
-        onCreated: (id: string) => void made.push(id),
-        fixedSurface,
-      }),
-    ),
+    React.createElement(NewViewDialog, {
+      handlers: handlers as never,
+      trigger: React.createElement("button", { type: "button" }, "New"),
+      onCreated: (id: string) => void made.push(id),
+      fixedSurface,
+    }),
   );
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "New" }));

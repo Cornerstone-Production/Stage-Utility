@@ -23,7 +23,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { foldConfigEntries } from "./integration-manager.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 const SECRETS = ["password", "apiToken"];
 
@@ -71,7 +71,7 @@ describe("clearing a stored credential", () => {
   });
 
   test("a non-string is ignored, never coerced into the credential", (t) => {
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
     // GUARD. This was `secrets[key] = String(value)`. `String(null)` is "null",
     // so POST {"config":{"apiToken":null}} stored the four-character string
     // "null" as the credential and the integration went and used it — the UI
@@ -97,6 +97,7 @@ describe("clearing a stored credential", () => {
     }
     // Ignored OUT LOUD, one line each, naming the field and the type and never
     // the value: a silent skip is how an operator concludes the field is broken.
+    const warned = said.text("warn");
     assert.deepEqual(
       warned.map((l) => /arrived as (\w+)\./.exec(l)?.[1]),
       ["null", "undefined", "number", "boolean", "object", "object", "object"],

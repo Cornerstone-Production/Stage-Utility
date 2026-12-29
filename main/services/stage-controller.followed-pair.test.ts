@@ -17,7 +17,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it, type TestContext } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 import { within } from "./fixtures/within.js";
 import { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 import type { StageState } from "../types/stage.js";
@@ -94,8 +94,10 @@ function assertNoFrameCrossed(what: string): void {
   assert.deepEqual(crossed, [], `${what}: a frame showed another type's plan, names or boards: ${JSON.stringify(frames)}`);
 }
 
-let lines: string[] = [];
-const said = (): string => JSON.stringify(lines.filter((l) => /dropped|→|puts back|could not record/.test(l)));
+let heard: ConsoleRecord;
+/** Everything the code logged since the test began, at the levels the old capture read. */
+const lines = (): string[] => heard.text("log", "warn", "error", "info");
+const said = (): string => JSON.stringify(lines().filter((l) => /dropped|→|puts back|could not record/.test(l)));
 /** Memory, settings.json, the last frame, the rows and the roster all follow t:p. */
 async function assertFollowsWhole(t: string, p: string | null, what: string): Promise<void> {
   const s = stageController.getState();
@@ -132,7 +134,7 @@ after(() => {
   stageController.pauseBackgroundWork();
 });
 beforeEach((t) => {
-  lines = captureConsole(t, "log", "warn", "error", "info");
+  heard = recordConsole(t);
   pco.listServiceTypes = async () => TYPES;
   pco.listTeamMembers = async (type: string) => [{ id: `m${type}` }];
   boardHold = null;
@@ -311,7 +313,7 @@ describe("a save of the pair that fails", () => {
       assert.deepEqual({ t: s.serviceTypeId, p: s.planId }, want, "memory");
       assert.deepEqual({ t: frames.at(-1)?.t, p: frames.at(-1)?.p }, want, `the displays were last sent ${JSON.stringify(frames.at(-1))}`);
       assert.deepEqual({ t: saved.serviceTypeId, p: saved.planId }, { t: "1", p: HELD.id }, "settings.json keeps the whole previous pair");
-      assert.ok(lines.some((l) => l.startsWith("[stage-controller] followed, but settings.json could not record it, so a restart follows what it holds:")), said());
+      assert.ok(lines().some((l) => l.startsWith("[stage-controller] followed, but settings.json could not record it, so a restart follows what it holds:")), said());
       assertNoFrameCrossed(path);
     });
   }

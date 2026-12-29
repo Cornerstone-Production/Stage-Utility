@@ -14,6 +14,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 
 import type { Output, View } from "../types/stage.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("action-button-unreadable-", { home: true });
@@ -24,7 +25,6 @@ await fs.mkdir(path.join(TMP, "automation-rules.json"), { recursive: true });
 const { stageController } = await import("./stage-controller.js");
 const { viewsStore } = await import("./views-store.js");
 const { automationStore } = await import("./automation-store.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Pass = (views: View[], outputs: Output[]) => Promise<{ views: View[]; outputs: Output[] }>;
 const runLoadPass = (stageController as unknown as { applySurfaceMigration: Pass }).applySurfaceMigration.bind(
@@ -49,14 +49,15 @@ test("unreadable rules: one precise line, no view changed", async (t) => {
     },
   ] as unknown as View[];
   await viewsStore.save(views);
-  const lines = captureConsole(t, "log", "error");
+  const said = recordConsole(t);
 
   const out = await runLoadPass(await viewsStore.load(), []);
 
-  const said = lines.filter((l) => l.includes("were not converted"));
-  assert.equal(said.length, 1, JSON.stringify(lines));
-  assert.match(said[0]!, /^\[automation\] Run an action buttons were not converted: automation-rules\.json could not be read \(EISDIR\)/);
-  assert.equal(said[0]!.includes("could not be saved"), false, "reported as a failed save, not as what it was");
+  const lines = said.text("log", "error");
+  const converted = lines.filter((l) => l.includes("were not converted"));
+  assert.equal(converted.length, 1, JSON.stringify(lines));
+  assert.match(converted[0]!, /^\[automation\] Run an action buttons were not converted: automation-rules\.json could not be read \(EISDIR\)/);
+  assert.equal(converted[0]!.includes("could not be saved"), false, "reported as a failed save, not as what it was");
   // Home is seeded by the same pass, so it is the Booth view alone that is read.
   const typeIn = (list: readonly View[]) => list.find((v) => v.id === "v-booth")?.layout?.objects[0]?.config.type;
   assert.equal(typeIn(out.views), "action-button", "a Button was converted without its rule");

@@ -44,7 +44,7 @@ describe("a Spectera password", () => {
     assert.equal(await stored(id), undefined, "precondition: the password was cleared");
     const cleared = said.text("log", "warn").filter((l) => l.startsWith("[wireless] cleared the stored password on Base station clear"));
     assert.equal(cleared.length, 1, `the password was cleared and /log has no line saying so. Saw: ${JSON.stringify(said.text())}`);
-    assert.ok(!said.text().join("\n").includes(SECRET), "the log carried the password itself");
+    assert.ok(!said.everything().includes(SECRET), "the log carried the password itself");
   });
 
   test("left as the mask writes no clear line", async () => {
@@ -62,7 +62,7 @@ describe("a Spectera password", () => {
       said.text("log", "warn").some((l) => l.startsWith("[wireless] ignoring a non-string credential on Base station junk") && l.includes("number")),
       `a junk password value was dropped in silence. Saw: ${JSON.stringify(said.text())}`,
     );
-    assert.ok(!said.text().join("\n").includes(SECRET));
+    assert.ok(!said.everything().includes(SECRET));
   });
 
   test("a clear that fails to save is not reported as done", async () => {

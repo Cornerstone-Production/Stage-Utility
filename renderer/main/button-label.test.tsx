@@ -19,19 +19,18 @@
 import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
 
-import { installDom, unmountAndTeardown } from "../test-dom.js";
+import { installDom } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 
 const teardown = installDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
-const { render, cleanup } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render } = await appProviders();
 const { ObjectContent } = await import("./layout-renderer.js");
 const { makeRenderCtx } = await import("./test-render-ctx.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 const LONG = "Start the sermon countdown and bring up the lower thirds";
 
@@ -42,13 +41,9 @@ const CONFIGS = {
 } as const;
 
 function mount(config: (typeof CONFIGS)[keyof typeof CONFIGS]) {
-  cleanup();
   const ctx = makeRenderCtx({ interactive: true });
   const o = { id: "o1", x: 0, y: 0, w: 0.2, h: 0.2, z: 1, config, style: { textAlign: "left" } } as never;
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return render(
-    React.createElement(QueryClientProvider as never, { client: qc }, React.createElement(ObjectContent as never, { o, ctx })),
-  );
+  return render(<ObjectContent o={o} ctx={ctx} />);
 }
 
 describe("a console button's label", () => {

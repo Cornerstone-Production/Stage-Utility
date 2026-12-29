@@ -9,6 +9,7 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import type { Output, View } from "../../types/views.js";
 
@@ -289,18 +290,12 @@ describe("how many replies a message keeps", () => {
 });
 
 describe("what it leaves behind", () => {
-  it("persists the reply, publishes the state with it, and logs who answered what", async () => {
+  it("persists the reply, publishes the state with it, and logs who answered what", async (t) => {
     const m = await send([booth]);
-    const lines: string[] = [];
-    const real = { log: console.log, warn: console.warn };
-    console.log = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
-    console.warn = console.log;
-    try {
-      await reply(m.id, { text: "Copy", objectId: "w-follow", outputId: "panel-1" });
-      await reply(m.id, { text: "Copy", objectId: "w-green" });
-    } finally {
-      Object.assign(console, real);
-    }
+    const said = recordConsole(t);
+    await reply(m.id, { text: "Copy", objectId: "w-follow", outputId: "panel-1" });
+    await reply(m.id, { text: "Copy", objectId: "w-green" });
+    const lines = said.text("log", "warn");
     assert.ok(lines.includes(`[messages] reply to ${m.id} from Booth panel: "Copy"`), lines.join("\n"));
     assert.ok(lines.some((l) => l.startsWith(`[messages] reply to ${m.id} refused: that widget does not follow a group`)), lines.join("\n"));
     const saved = await messagesStore.load();

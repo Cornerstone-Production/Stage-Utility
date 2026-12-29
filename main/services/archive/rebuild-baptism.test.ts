@@ -19,7 +19,9 @@ import { describe, it } from "node:test";
 
 import { rebuildBaptismSessions, type BaptismRow } from "./rebuild-baptism.js";
 import { sessionIdStartedAt } from "../../types/baptism.js";
-import { captureWarnings } from "../baptism-save-harness.js";
+import { recordConsole } from "../fixtures/console-record.js";
+
+const said = recordConsole();
 
 const ID = {
   serviceKey: "st1:p1:t1",
@@ -400,7 +402,9 @@ describe("rebuildBaptismSessions: session boundaries", () => {
       row(80, { event: "baptisms-armed", phase: "baptism", personNumber: "1", segmentMs: "10000" }),
       row(81, { event: "finish", phase: "idle", detail: "people=2" }),
     ];
-    const { value: sessions, warnings } = captureWarnings("[baptism-replay]", () => rebuildBaptismSessions(rows, ID));
+    said.lines.length = 0;
+    const sessions = rebuildBaptismSessions(rows, ID);
+    const warnings = said.text("warn").filter((l) => l.startsWith("[baptism-replay]"));
     assert.equal(sessions.length, 1, "only the session that finished before the reset is logged");
     assert.equal(sessions[0]!.id, startedAtId(0));
     assert.deepEqual(sessions[0]!.people, [{ testimonyMs: 20000, baptizeMs: 5000 }]);
@@ -420,7 +424,9 @@ describe("rebuildBaptismSessions: session boundaries", () => {
       row(30, { event: "baptisms-armed", phase: "baptism", personNumber: "1", segmentMs: "17000" }),
       row(31, { event: "finish", phase: "idle", detail: "people=2" }),
     ];
-    const { value: sessions, warnings } = captureWarnings("[baptism-replay]", () => rebuildBaptismSessions(rows, ID));
+    said.lines.length = 0;
+    const sessions = rebuildBaptismSessions(rows, ID);
+    const warnings = said.text("warn").filter((l) => l.startsWith("[baptism-replay]"));
     assert.deepEqual(sessions, [], "the reset threw the session away; nothing after it rebuilds one");
     assert.match(warnings[0]!, /2 row\(s\) belonging to no started session/);
   });
@@ -473,7 +479,9 @@ describe("rebuildBaptismSessions: a damaged file says what it dropped", () => {
       row(20, { event: "baptisms-armed", phase: "baptism", personNumber: "1", segmentMs: "20000" }),
       row(21, { event: "finish", phase: "idle", detail: "people=1" }),
     ];
-    const { value, warnings } = captureWarnings("[baptism-replay]", () => rebuildBaptismSessions(rows, ID));
+    said.lines.length = 0;
+    const value = rebuildBaptismSessions(rows, ID);
+    const warnings = said.text("warn").filter((l) => l.startsWith("[baptism-replay]"));
     assert.deepEqual(value, [], "no startedAt means no id, and bap-NaN would duplicate on every rebuild");
     assert.equal(warnings.length, 1, "an operator has one line to read, not one per row");
     assert.match(warnings[0]!, /unreadable timestamp/);
@@ -487,7 +495,9 @@ describe("rebuildBaptismSessions: a damaged file says what it dropped", () => {
       row(26, { event: "person-complete", phase: "baptism", personNumber: "1", baptismIndex: "4", segmentMs: "5000" }),
       row(26, { event: "finish", phase: "idle", detail: "people=1" }),
     ];
-    const { value, warnings } = captureWarnings("[baptism-replay]", () => rebuildBaptismSessions(rows, ID));
+    said.lines.length = 0;
+    const value = rebuildBaptismSessions(rows, ID);
+    const warnings = said.text("warn").filter((l) => l.startsWith("[baptism-replay]"));
     assert.deepEqual(value[0]!.people, [{ testimonyMs: 20000, baptizeMs: 0 }]);
     assert.match(warnings[0]!, /nobody at it/);
   });
@@ -500,7 +510,9 @@ describe("rebuildBaptismSessions: a damaged file says what it dropped", () => {
       row(20, { event: "baptisms-armed", phase: "baptism", personNumber: "1", segmentMs: "10000" }),
       row(21, { event: "finish", phase: "idle", detail: "people=1" }),
     ];
-    const { value, warnings } = captureWarnings("[baptism-replay]", () => rebuildBaptismSessions(rows, ID));
+    said.lines.length = 0;
+    const value = rebuildBaptismSessions(rows, ID);
+    const warnings = said.text("warn").filter((l) => l.startsWith("[baptism-replay]"));
     assert.deepEqual(value, []);
     assert.match(warnings[0]!, /3 row\(s\) belonging to no started session/);
   });
@@ -513,7 +525,9 @@ describe("rebuildBaptismSessions: a damaged file says what it dropped", () => {
       row(0, { event: "start", phase: "testimony", personNumber: "1" }),
       row(20, { event: "baptisms-armed", phase: "baptism", personNumber: "1", segmentMs: "20000" }),
     ];
-    const { value, warnings } = captureWarnings("[baptism-replay]", () => rebuildBaptismSessions(rows, ID));
+    said.lines.length = 0;
+    const value = rebuildBaptismSessions(rows, ID);
+    const warnings = said.text("warn").filter((l) => l.startsWith("[baptism-replay]"));
     assert.deepEqual(value, [], "a session with no finish row has nothing to reconstruct");
     assert.match(warnings[0]!, /presses recorded but no finish row to close them/);
   });
@@ -535,7 +549,9 @@ describe("rebuildBaptismSessions: a damaged file says what it dropped", () => {
       row(1860, { event: "testimony-end", phase: "testimony", personNumber: "1", segmentMs: "60000" }),
       row(1920, { event: "finish", phase: "idle", detail: "people=1" }),
     ];
-    const { value, warnings } = captureWarnings("[baptism-replay]", () => rebuildBaptismSessions(rows, ID));
+    said.lines.length = 0;
+    const value = rebuildBaptismSessions(rows, ID);
+    const warnings = said.text("warn").filter((l) => l.startsWith("[baptism-replay]"));
     assert.equal(value.length, 1, "only the closed second session is reconstructed");
     assert.equal(warnings.length, 1, "the lost first session must still be named, not silently dropped because another session follows it");
     assert.match(warnings[0]!, /1 session\(s\) with presses recorded but no finish row to close them/);
@@ -548,7 +564,9 @@ describe("rebuildBaptismSessions: a damaged file says what it dropped", () => {
       row(20, { event: "baptisms-armed", phase: "baptism", personNumber: "1", segmentMs: "19000" }),
       row(21, { event: "finish", phase: "idle", detail: "people=1" }),
     ];
-    const { warnings } = captureWarnings("[baptism-replay]", () => rebuildBaptismSessions(rows, ID));
+    said.lines.length = 0;
+    rebuildBaptismSessions(rows, ID);
+    const warnings = said.text("warn").filter((l) => l.startsWith("[baptism-replay]"));
     assert.deepEqual(warnings, [], "a leading reset row is ordinary, not a defect worth a log line");
   });
 });
@@ -567,7 +585,9 @@ describe("rebuildBaptismSessions: rows that are no press", () => {
       row(20, { event: "testimony-end", mode: "per-person", phase: "testimony", personNumber: "1", segmentMs: "17000" }),
       row(21, { event: "finish", mode: "per-person", phase: "idle" }),
     ];
-    const { value, warnings } = captureWarnings("[baptism-replay]", () => rebuildBaptismSessions(rows, ID));
+    said.lines.length = 0;
+    const value = rebuildBaptismSessions(rows, ID);
+    const warnings = said.text("warn").filter((l) => l.startsWith("[baptism-replay]"));
     assert.deepEqual(value.map((s) => s.people), [[{ testimonyMs: 17000, baptizeMs: 0 }]]);
     assert.deepEqual(warnings, [`[baptism-replay] ${ID.serviceKey}: skipped 1 row(s) with an event this version does not write`]);
   });
@@ -585,7 +605,7 @@ describe("rebuildBaptismSessions: rows that are no press", () => {
       row(10, { event: "testimony-end", phase: "testimony", personNumber: "1", segmentMs: "10000" }),
       { ...row(11, { event: "finish", phase: "idle" }), at: "2026-09-27T11:0" },
     ];
-    const { value } = captureWarnings("[baptism-replay]", () => rebuildBaptismSessions(rows, ID));
+    const value = rebuildBaptismSessions(rows, ID);
     assert.deepEqual(value.map((s) => [s.id, s.people.length]), [
       [startedAtId(0), 1],
       [startedAtId(100), 2],

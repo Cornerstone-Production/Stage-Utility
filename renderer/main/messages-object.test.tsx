@@ -9,6 +9,7 @@ import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom } from "../test-dom.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { EVERYONE, type MessagesState, type StageMessage } from "@main/types/messages";
 
@@ -314,11 +315,10 @@ describe("answering from a console", () => {
   test("the same reply twice is two buttons, and React is not handed one key for both", (t) => {
     // Keyed by the text alone, React warned of a duplicate key and could keep or
     // drop the wrong button when the list changed.
-    const errors: string[] = [];
-    t.mock.method(console, "error", (...args: unknown[]) => void errors.push(args.map(String).join(" ")));
+    const said = recordConsole(t);
     const c = mount({ state: stateOf([msg(1, [GREEN])], ["Copy", "Copy", "Need 2 min"]), interactive: true });
     assert.deepEqual(buttons(c), ["Copy", "Copy", "Need 2 min"]);
-    assert.deepEqual(errors.filter((e) => /same key/.test(e)), [], "two answer buttons share a key");
+    assert.deepEqual(said.text("error").filter((e) => /same key/.test(e)), [], "two answer buttons share a key");
   });
 
   test("pressing one sends the reply with this widget's id and screen, for the message it answers", async () => {
@@ -354,11 +354,10 @@ describe("answering from a console", () => {
     }
   });
 
-  test("a refused reply is told and logged, and the buttons stay for another try", async () => {
+  test("a refused reply is told and logged, and the buttons stay for another try", async (t) => {
     net.requests.length = 0;
     replyStatus = 403;
-    const quiet = console.warn;
-    console.warn = () => {};
+    recordConsole(t);
     try {
       const c = mount({ state: thread, interactive: true, screen: { outputId: "panel-1", groups: [GREEN], videoQuality: "auto" } });
       await act(async () => {
@@ -369,7 +368,6 @@ describe("answering from a console", () => {
       assert.deepEqual(buttons(c), ["Copy", "Walking now", "Need 2 min"], "the buttons went away after a failed reply");
       await eventually(() => assert.ok((c.querySelector("button") as HTMLButtonElement).disabled === false, "left disabled after the failure"));
     } finally {
-      console.warn = quiet;
       replyStatus = 201;
     }
     const logged = await eventually(() => {

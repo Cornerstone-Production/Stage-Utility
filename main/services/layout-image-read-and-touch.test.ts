@@ -11,7 +11,7 @@ import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { contentName } from "./image-files.js";
 
 const TMP = tempDataDir("stage-image-read-touch-", { home: true });
@@ -36,15 +36,16 @@ describe("readLayoutImage", () => {
 
 describe("pruneLayoutImages", () => {
   it("says so when it cannot remove an orphan", async (t) => {
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     // An old directory: stat passes the grace window, and rm without recursive refuses it.
     const stuck = path.join(IMAGES, "0000000000000000.png");
     await fs.mkdir(stuck, { recursive: true });
     await fs.utimes(stuck, OLD, OLD);
     await pruneLayoutImages();
-    const said = lines.filter((l) => l.startsWith("[layout-images] could not remove an orphaned image:"));
-    assert.equal(said.length, 1, lines.join("\n"));
-    assert.match(said[0]!, /0000000000000000\.png/);
+    const lines = said.text("warn");
+    const removeFailed = lines.filter((l) => l.startsWith("[layout-images] could not remove an orphaned image:"));
+    assert.equal(removeFailed.length, 1, lines.join("\n"));
+    assert.match(removeFailed[0]!, /0000000000000000\.png/);
   });
 });
 

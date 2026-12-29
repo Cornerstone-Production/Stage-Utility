@@ -16,7 +16,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { readForState } from "./fixtures/live-dto.js";
 
@@ -71,8 +71,8 @@ describe("auto-start in per-person mode", () => {
     // console.warn (no PCO service is stubbed open in this test), and the
     // reset()+start() retry below legitimately re-fires that one — it is not
     // what this test is about.
-    const warned = captureConsole(t, "warn");
-    const autoStartWarnings = () => warned.filter((l) => l.startsWith("[baptism] auto-start:"));
+    const said = recordConsole(t);
+    const autoStartWarnings = () => said.text("warn").filter((l) => l.startsWith("[baptism] auto-start:"));
     const tick = () =>
       baptismTimerService.onLiveTick({
         mode: "item",

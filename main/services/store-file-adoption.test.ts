@@ -12,7 +12,7 @@ import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { afterEach, describe, mock, test } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { scratchDir } from "./fixtures/scratch-dir.js";
 import { adoptLegacyStoreFile, resetStoreFileAdoptionForTests } from "./store-file-adoption.js";
 
@@ -26,7 +26,7 @@ afterEach(() => {
 
 describe("adopting a legacy store file", () => {
   test("moves it when the current file is absent", async (t) => {
-    captureConsole(t, "log");
+    recordConsole(t);
     const dir = scratchDir(t);
     fs.writeFileSync(path.join(dir, LEGACY.filename), "legacy");
     assert.equal(await adoptLegacyStoreFile(dir, "things.json", LEGACY), "moved");
@@ -35,7 +35,7 @@ describe("adopting a legacy store file", () => {
   });
 
   test("keeps a current file that lands after the look and before the move", async (t) => {
-    captureConsole(t, "warn");
+    recordConsole(t);
     const dir = scratchDir(t);
     const to = path.join(dir, "things.json");
     fs.writeFileSync(path.join(dir, LEGACY.filename), "legacy");

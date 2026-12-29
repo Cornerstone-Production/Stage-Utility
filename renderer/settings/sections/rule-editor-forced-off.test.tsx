@@ -23,11 +23,12 @@
 // anything else saves with enabled forced to false while issues remain).
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { ruleIssues, type RuleStepsLike } from "@main/services/automation-param-validation";
 import type { ParamDef } from "@main/types/automation";
 import type { OptionSources } from "./automation-option-sources.js";
@@ -91,82 +92,73 @@ function patchesFor(id: string): Record<string, unknown>[] {
     .map((r) => r.body as Record<string, unknown>);
 }
 
-const { render, cleanup, act, fireEvent, within } = await import("@testing-library/react");
+const { render, act, fireEvent, within } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { RuleEditorDialog } = await import("./rule-editor-dialog.js");
 const { tooltipTextOf } = await import("./baptisms/rebuild-button-test-helpers.js");
 
 async function mount() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(RuleEditorDialog, {
-          target: { kind: "rule", rule: structuredClone(RULES.r1) },
-          onClose: () => {},
-          registry: REGISTRY,
-          optionSources: {} as OptionSources,
-          customVariables: [],
-          appSources: [],
-          pvpLayers: [],
-          inferredFor: () => null,
-          onChanged: () => {},
-        }),
-      ),
-    ),
+    React.createElement(RuleEditorDialog, {
+      target: { kind: "rule", rule: structuredClone(RULES.r1) },
+      onClose: () => {},
+      registry: REGISTRY,
+      optionSources: {} as OptionSources,
+      customVariables: [],
+      appSources: [],
+      pvpLayers: [],
+      inferredFor: () => null,
+      onChanged: () => {},
+    }),
   );
   await settle();
 }
 
 async function mountPair() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(RuleEditorDialog, {
-          target: {
-            kind: "pair",
-            pair: {
-              base: "doors",
-              name: "Doors",
-              onName: "Doors on",
-              offName: "Doors off",
-              hidden: false,
-              on: { ...structuredClone(RULES.on1), issues: ruleIssues(RULES.on1 as unknown as RuleStepsLike, lookup) },
-              off: { ...structuredClone(RULES.off1), issues: ruleIssues(RULES.off1 as unknown as RuleStepsLike, lookup) },
-            },
-            toggle: false,
-            cueState: null,
-          },
-          onClose: () => {},
-          registry: REGISTRY,
-          optionSources: {} as OptionSources,
-          customVariables: [],
-          appSources: [],
-          pvpLayers: [],
-          inferredFor: () => null,
-          onChanged: () => {},
-        }),
-      ),
-    ),
+    React.createElement(RuleEditorDialog, {
+      target: {
+        kind: "pair",
+        pair: {
+          base: "doors",
+          name: "Doors",
+          onName: "Doors on",
+          offName: "Doors off",
+          hidden: false,
+          on: { ...structuredClone(RULES.on1), issues: ruleIssues(RULES.on1 as unknown as RuleStepsLike, lookup) },
+          off: { ...structuredClone(RULES.off1), issues: ruleIssues(RULES.off1 as unknown as RuleStepsLike, lookup) },
+        },
+        toggle: false,
+        cueState: null,
+      },
+      onClose: () => {},
+      registry: REGISTRY,
+      optionSources: {} as OptionSources,
+      customVariables: [],
+      appSources: [],
+      pvpLayers: [],
+      inferredFor: () => null,
+      onChanged: () => {},
+    }),
   );
   await settle();
 }
 
-const button = (text: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === text)!;
-const enabledSwitch = () => document.querySelector('[aria-label="Rule enabled"]') as HTMLElement;
+/** The open editor: the dialog draws into the body, outside the render's container. What the editor
+ *  shows is looked for in here, so a toast saying the same does not count; what it must not say is
+ *  looked for on the whole document. */
+const editor = (): HTMLElement => {
+  const open = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(open, "the editor is not open");
+  return open;
+};
+const editorSays = (text: string) => (editor().textContent ?? "").includes(text);
+const bodySays = (text: string) => (document.body.textContent ?? "").includes(text);
+
+const button = (text: string) => [...editor().querySelectorAll("button")].find((b) => b.textContent?.trim() === text)!;
+const enabledSwitch = () => editor().querySelector('[aria-label="Rule enabled"]') as HTMLElement;
 const titleInput = () =>
-  [...document.querySelectorAll("label")].find((l) => l.textContent?.includes("Item title contains"))!.querySelector("input")!;
+  [...editor().querySelectorAll("label")].find((l) => l.textContent?.includes("Item title contains"))!.querySelector("input")!;
 async function click(el: HTMLElement) {
   await act(async () => {
     el.click();
@@ -186,10 +178,6 @@ async function save() {
 
 beforeEach(() => {
   net.requests.length = 0;
-});
-afterEach(async () => {
-  cleanup();
-  await settle();
 });
 after(() => teardown());
 
@@ -242,7 +230,7 @@ describe("a save that turned the rule off over an issue", () => {
     });
     await settle();
     assert.equal(
-      (document.body.textContent ?? "").includes("Save to turn it back on"),
+      bodySays("Save to turn it back on"),
       false,
       "the footer promised to re-enable a rule that was never on",
     );
@@ -268,7 +256,7 @@ describe("a save that turned the rule off over an issue", () => {
       fireEvent.change(titleInput(), { target: { value: "Doors" } });
     });
     await settle();
-    await eventually(() => assert.equal((document.body.textContent ?? "").includes("Save to turn it back on"), true, "the footer must offer to re-enable when the switch still reads on"));
+    await eventually(() => assert.equal(editorSays("Save to turn it back on"), true, "the footer must offer to re-enable when the switch still reads on"));
     await save();
 
     assert.equal(RULES.r1.enabled, true, "a switch left ON, once its field is fixed, must turn back on");
@@ -324,7 +312,7 @@ describe("a pair whose OFF half was forced off, switch left ON", () => {
       fireEvent.change(titleInput(), { target: { value: "Doors" } });
     });
     await settle();
-    await eventually(() => assert.equal((document.body.textContent ?? "").includes("Save to turn it back on"), true));
+    await eventually(() => assert.equal(editorSays("Save to turn it back on"), true));
     await save();
 
     assert.equal(RULES.off1.enabled, true, "a switch left ON, once its field is fixed, must turn the OFF half back on");
@@ -337,7 +325,7 @@ describe("the fields outside the rule's steps", () => {
   test("Cooldown is named, hint and all", async () => {
     RULES = { r1: base(true) };
     await mount();
-    assert.ok(within(document.body).getByRole("textbox", { name: "Cooldown" }));
+    assert.ok(within(editor()).getByRole("textbox", { name: "Cooldown" }));
   });
 });
 
@@ -349,7 +337,7 @@ describe("the fields outside the rule's steps", () => {
 // action's message) take different paths through changesOnly, so both.
 describe("a save that stays open, then a field edited back to its first value", () => {
   const labelled = (text: string) =>
-    [...document.querySelectorAll("label")].find((l) => (l.textContent ?? "").startsWith(text))!.querySelector("input")!;
+    [...editor().querySelectorAll("label")].find((l) => (l.textContent ?? "").startsWith(text))!.querySelector("input")!;
   async function type(el: HTMLInputElement, value: string) {
     await act(async () => {
       fireEvent.change(el, { target: { value } });
@@ -399,7 +387,7 @@ describe("a save that stays open, then a field edited back to its first value", 
 describe("Test while the draft has unsaved changes", () => {
   const testButton = () => button("Test") ?? button("Test turn on");
   const messageInput = () =>
-    [...document.querySelectorAll("label")].find((l) => (l.textContent ?? "").startsWith("Message"))!.querySelector("input")!;
+    [...editor().querySelectorAll("label")].find((l) => (l.textContent ?? "").startsWith("Message"))!.querySelector("input")!;
   async function type(el: HTMLInputElement, value: string) {
     await act(async () => {
       fireEvent.change(el, { target: { value } });

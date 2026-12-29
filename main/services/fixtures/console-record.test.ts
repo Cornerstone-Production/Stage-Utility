@@ -101,6 +101,45 @@ describe("what it records", () => {
     assert.deepEqual([said.text(), said.matching("")], [[], []]);
   });
 
+  it("shows a secret that only a stack holds, wherever the Error is, when asked for everything", (t) => {
+    const said = recordConsole(t);
+    /** An Error whose message was cleaned after something had read its stack, which keeps it. */
+    const cleaned = (message: string, more?: ErrorOptions): Error => {
+      const e = new Error("sent hunter2", more);
+      assert.match(e.stack!, /hunter2/);
+      e.message = message;
+      return e;
+    };
+    const ring = cleaned("ring");
+    ring.cause = ring;
+    const holds: Record<string, unknown> = {
+      "an Error": cleaned("plain"),
+      "one with a field of its own": Object.assign(cleaned("coded"), { code: "EIO" }),
+      "a cause": new Error("outer", { cause: new Error("middle", { cause: cleaned("inner") }) }),
+      "an AggregateError's": new AggregateError([new Error("fine"), cleaned("nested")], "many"),
+      "a field's": Object.assign(new Error("carrier"), { from: { deep: [cleaned("carried")] } }),
+      "an object's": { at: new Map([["k", cleaned("mapped")]]) },
+      "one that is its own cause": ring,
+    };
+    for (const [what, held] of Object.entries(holds)) {
+      for (const level of LEVELS) {
+        said.lines.length = 0;
+        console[level]("failed:", held);
+        assert.ok(!said.text().join("\n").includes("hunter2"), `${what}: the case is not about a stack`);
+        assert.ok(said.everything().includes("hunter2"), `${what}, at ${level}: ${said.everything()}`);
+      }
+    }
+    said.lines.length = 0;
+    console.log("[a] one", { password: "p1" });
+    console.debug("[b] two");
+    assert.match(said.everything(), /^\[a\] one \{ password: 'p1' \}\n[^]*\[b\] two/);
+    // Asking for the stacks once does not put them in the text of the next line.
+    console.error(ring);
+    assert.equal(said.text().at(-1), "Error: ring { cause: [shown above] }");
+    said.lines.length = 0;
+    assert.equal(said.everything(), "");
+  });
+
   it('"nothing was logged" goes red on a line nobody expected, at any level, and shows it', (t) => {
     const said = recordConsole(t);
     assert.deepEqual(said.text(), []);

@@ -10,22 +10,20 @@
 // jsdom loads no stylesheet, so those were checked in a browser.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
-import { settle, installRenderDom, unmountAndTeardown } from "../test-dom.js";
+import { settle, installRenderDom, mountInAct } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, cleanup, fireEvent } = await appProviders();
 const React = await import("react");
 const { Inspector } = await import("./inspector.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 /** The ProPresenter timers the next mount sees. */
 let proTimers: { name: string; time: string; state: string }[] = [];
@@ -44,24 +42,16 @@ async function mount(config: Record<string, unknown>, timers = [{ name: "Stage t
   proTimers = timers;
   const writes: LayoutObjectConfig[] = [];
   const o = { id: "t1", x: 0.1, y: 0.1, w: 0.5, h: 0.5, z: 0, config } as LayoutObject;
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const noop = () => {};
-  const utils = render(
-    React.createElement(
-      QueryClientProvider,
-      { client: qc },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(Inspector, {
-          o, viewId: "v1", viewName: "Test",
-          draftObjects: [], canvas: { width: 1920, height: 1080 }, parentW: 1920, parentH: 1080, nested: false, locked: false,
-          onGeom: noop, onStyle: noop, onResetLook: noop,
-          onConfig: (c: LayoutObjectConfig) => writes.push(c),
-          onReorder: noop, onDuplicate: noop, onRemove: noop, onReparentOut: noop, onToggleLock: noop, onSaveGroup: noop, onSnapToGrid: noop, onBound: noop,
-        }),
-      ),
-    ),
+  const utils = await mountInAct(
+    render,
+    React.createElement(Inspector, {
+      o, viewId: "v1", viewName: "Test",
+      draftObjects: [], canvas: { width: 1920, height: 1080 }, parentW: 1920, parentH: 1080, nested: false, locked: false,
+      onGeom: noop, onStyle: noop, onResetLook: noop,
+      onConfig: (c: LayoutObjectConfig) => writes.push(c),
+      onReorder: noop, onDuplicate: noop, onRemove: noop, onReparentOut: noop, onToggleLock: noop, onSaveGroup: noop, onSnapToGrid: noop, onBound: noop,
+    }),
   );
   await settle();
   await settle();

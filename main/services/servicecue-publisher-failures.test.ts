@@ -212,7 +212,7 @@ describe("what the page answers to the first request", () => {
     await revoked.pub.runCycle();
     await sleep(100);
     assert.equal(revoked.page.requests.length, made, "a page that had just refused the token was asked again");
-    assert.equal(said.text().some((l) => l.includes(TOKEN)), false, "the token reached the log");
+    assert.equal(said.everything().includes(TOKEN), false, "the token reached the log");
     assert.equal(JSON.stringify(revoked.pub.status()).includes(TOKEN), false, "the token reached the status");
   });
 
@@ -293,7 +293,7 @@ describe("its settings", () => {
       assert.match(h.pub.status().lastError!.message, message, what);
       assert.equal(h.page.requests.length, 0, `${what}: something was sent`);
     }
-    assert.ok(said.text().every((l) => !l.includes("—" + "y".repeat(20))), "the token reached the log");
+    assert.ok(!said.everything().includes("—" + "y".repeat(20)), "the token reached the log");
 
     // Exactly 32 is a token.
     const h = await harness();

@@ -20,7 +20,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import * as fs from "node:fs/promises";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("cue-hidden-", { home: true });
@@ -219,7 +219,7 @@ describe("a save that fails does not fail silently", () => {
     if (asRoot) return t.skip("mode bits do not apply to root");
     await automationEngine.addRule(cue("log_write_failure_probe"));
 
-    const errors = captureConsole(t, "error");
+    const said = recordConsole(t);
     // Removes write access from the directory automation-log.json lives in, so
     // the atomic write's temp file cannot even be created — the same EACCES
     // shape as a card gone read-only or an operator's home directory owned by
@@ -235,6 +235,7 @@ describe("a save that fails does not fail silently", () => {
       // standing in for failed.
       await automationLog.whenIdle();
 
+      const errors = said.text("error");
       assert.ok(
         errors.some((line) => line.includes("[automation-log]") && line.includes("could not persist")),
         `expected a "[automation-log] could not persist" line reaching /log; saw: ${JSON.stringify(errors)}`,

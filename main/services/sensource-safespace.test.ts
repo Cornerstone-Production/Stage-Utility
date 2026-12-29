@@ -444,8 +444,8 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     await poll();
 
     assert.ok(fellBack().length >= 1, "the transport failure was not reported at all, so nothing was checked");
-    const leaked = logged.matching(SPACE_ID);
-    assert.deepEqual(leaked, [], `the space id reached ${leaked.length} log line(s):\n${leaked.join("\n")}`);
+    const all = logged.everything();
+    assert.ok(!all.includes(SPACE_ID), `the space id reached the log:\n${all}`);
     assert.match(fellBack()[0], /<space id>/, "the id was dropped rather than shown as redacted");
   });
 

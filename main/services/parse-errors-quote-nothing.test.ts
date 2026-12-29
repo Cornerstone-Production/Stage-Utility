@@ -30,15 +30,16 @@ const DAMAGED = `{\n  "integrationConfigs": {"planning-center": {"secret": ${MAR
 
 const shown = (v: unknown): string => inspect(v, { depth: null });
 
-/** What `fn` logged, and what it returned or threw, as a caller would see it. */
-async function observe(fn: () => Promise<unknown>): Promise<{ log: string; reply: string }> {
+/** What `fn` logged, and what it returned or threw, as a caller would see it. `all` is the log with
+ *  the stack of every Error in it, which a message cleaned after its stack was read still holds. */
+async function observe(fn: () => Promise<unknown>): Promise<{ log: string; all: string; reply: string }> {
   said.lines.length = 0;
   const reply = shown(await fn().catch((err: unknown) => err));
-  return { log: said.text().join("\n"), reply };
+  return { log: said.text().join("\n"), all: said.everything(), reply };
 }
 
-function assertQuiet({ log, reply }: { log: string; reply: string }, what: string): void {
-  assert.deepEqual(leaked(log), [], `${what}: the text reached the log:\n${log}`);
+function assertQuiet({ all, reply }: { all: string; reply: string }, what: string): void {
+  assert.deepEqual(leaked(all), [], `${what}: the text reached the log:\n${all}`);
   assert.deepEqual(leaked(reply), [], `${what}: the text reached a reply:\n${reply}`);
 }
 

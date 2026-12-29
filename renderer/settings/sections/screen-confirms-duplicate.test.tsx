@@ -3,25 +3,20 @@
 // the copy's page; one that quietly copies leaves an operator wondering why the
 // second screen did not change. So the question is asked, copying is the default,
 // and the answer is what the caller sends.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND (see mic-slots-page.test).
 
 import assert from "node:assert/strict";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
 import { installRenderDom, settle as sharedSettle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, cleanup, act, screen, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { render, act, screen, fireEvent, within } = await appProviders();
 const { askDuplicateView, showsBoards } = await import("./screen-confirms.js");
 
 const settle = () => sharedSettle({ turns: 4 });
-afterEach(cleanup);
-after(() => teardown());
+after(teardown);
 
 const slotsView = { id: "v1", name: "Left Display", kind: "slots", createdAt: "" } as View;
 const widgetView = {
@@ -30,8 +25,12 @@ const widgetView = {
 } as unknown as View;
 const plainView = { id: "v3", name: "Clock", kind: "custom", createdAt: "", layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: [] } } as unknown as View;
 
+/** The confirm, as its host draws it: its buttons are looked for in here, as a toast can carry a button of the same name. */
+const dialog = () => screen.getByRole("alertdialog");
+
 async function ask(view: View, answer: (() => void) | null): Promise<{ copyBoards?: boolean } | null> {
-  render(React.createElement(TooltipProvider, null, React.createElement(ConfirmHost, null)));
+  // The base draws the ConfirmHost that answers; this page is nothing but it.
+  render(null);
   let result: { copyBoards?: boolean } | null | undefined;
   await act(async () => {
     void askDuplicateView(view).then((r) => (result = r));
@@ -54,20 +53,20 @@ describe("duplicating a view that shows boards", () => {
   });
 
   test("the default is a copy with boards of its own", async () => {
-    const r = await ask(slotsView, () => fireEvent.click(screen.getByRole("button", { name: "Duplicate" })));
+    const r = await ask(slotsView, () => fireEvent.click(within(dialog()).getByRole("button", { name: "Duplicate" })));
     assert.deepEqual(r, { copyBoards: true });
   });
 
   test("ticking the box shares the boards instead", async () => {
     const r = await ask(widgetView, () => {
-      fireEvent.click(screen.getByRole("checkbox"));
-      fireEvent.click(screen.getByRole("button", { name: "Duplicate" }));
+      fireEvent.click(within(dialog()).getByRole("checkbox"));
+      fireEvent.click(within(dialog()).getByRole("button", { name: "Duplicate" }));
     });
     assert.deepEqual(r, { copyBoards: false });
   });
 
   test("backing out duplicates nothing", async () => {
-    const r = await ask(slotsView, () => fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
+    const r = await ask(slotsView, () => fireEvent.click(within(dialog()).getByRole("button", { name: "Cancel" })));
     assert.equal(r, null);
   });
 });

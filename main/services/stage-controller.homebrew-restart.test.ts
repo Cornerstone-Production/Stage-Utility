@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { after, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-homebrew-restart-", { home: true });
@@ -40,12 +40,13 @@ after(() => stageController.pauseBackgroundWork());
 const storedMode = async (): Promise<unknown> => JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8")).autoUpdate.mode;
 
 test("a stored auto-install runs as auto-full with its schedule, is said once, and the file is untouched", async (t) => {
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   await stageController.init();
   const { autoUpdate } = stageController.getState();
   assert.deepEqual(autoUpdate, { mode: "auto-full", dayOfWeek: 2, hour: 4 });
-  const said = lines.filter((l) => l.startsWith("[updater] the saved update mode waits for a restart"));
-  assert.equal(said.length, 1, lines.join("\n"));
+  const lines = said.text("log");
+  const waiting = lines.filter((l) => l.startsWith("[updater] the saved update mode waits for a restart"));
+  assert.equal(waiting.length, 1, lines.join("\n"));
   assert.equal(await storedMode(), "auto-install", "the operator's file was rewritten");
 });
 

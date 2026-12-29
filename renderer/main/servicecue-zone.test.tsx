@@ -5,15 +5,13 @@
 // one zone throughout. The plan list prefers the rundown's own Planning Center
 // zone when there is one. Driven through the real components with a stubbed
 // fetch; the server's zone is picked a day apart from whatever zone runs this.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND: node:assert inspects
-// `actual` to build its message, and a live jsdom element does not finish.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 import { serverZoneApartFromBrowser } from "../test-fixtures/zones.js";
@@ -22,22 +20,14 @@ const teardown = installRenderDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen } = await appProviders();
 const { ServiceCuePlan } = await import("./servicecue-plan-view.js");
 const { ServiceCue } = await import("./servicecue-view.js");
 const { planWhen } = await import("./servicecue-plan-choice.js");
 const { clockParts } = await import("../lib/clock-format.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-let queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-afterEach(async () => {
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(resetClientCaches);
 
 const SORT_DATE = "2026-09-13T14:00:00Z";
 const PLAN = { serviceTypeId: "st1", serviceTypeName: "Weekend", planId: "p1", title: "Sunday", sortDate: SORT_DATE, dates: "September 13, 2026", isCurrent: true };
@@ -63,13 +53,7 @@ function stub(t: TestContext, state: Record<string, unknown>, rundownZone: strin
 }
 
 async function mountPlanPage(): Promise<void> {
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(TooltipProvider, null, React.createElement(ServiceCuePlan, { serviceTypeParam: "weekend", layoutParam: "audio" })),
-    ),
-  );
+  render(<ServiceCuePlan serviceTypeParam="weekend" layoutParam="audio" />);
   for (let i = 0; i < 4; i++) await settle();
 }
 
@@ -124,7 +108,7 @@ test("the page's header clock reads the server's clock beside it", async (t) => 
 test("the ServiceCue view's header clock reads the server's clock too", async (t) => {
   const host = serverZoneApartFromBrowser(Date.now());
   stub(t, { timezone: null, hostTimezone: host }, null, false);
-  render(React.createElement(TooltipProvider, null, React.createElement(ServiceCue, { serviceCueLayoutId: "svl1" })));
+  render(<ServiceCue serviceCueLayoutId="svl1" />);
   for (let i = 0; i < 4; i++) await settle();
   await clockReads(host);
 });

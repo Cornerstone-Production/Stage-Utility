@@ -13,13 +13,12 @@
 //    and the usage, because a save can rename a command and its Buttons with it.
 //  - NOT ON A RULES BROADCAST. A rules event says nothing about a layout, and reading a
 //    file for every rule event, for as long as the page is open, is cost for no news.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND (see test-dom.ts).
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle, resetClientCaches } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
@@ -67,22 +66,13 @@ const net = fakeNetwork({
 });
 const count = (path: string) => net.sent(`GET ${path}`).length;
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { render, act, fireEvent } = await appProviders();
 const { AutomationSection, VIEWS_REREAD_MS } = await import("./automation-section.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-async function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab: "commands" })),
-    ),
-  );
+/** The page of the latest mount: what the page shows is looked for inside it. */
+let page: HTMLElement;
+async function mount(): Promise<void> {
+  page = render(<AutomationSection tab="commands" />).container;
   for (let i = 0; i < 4; i++) await settle();
 }
 const pause = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
@@ -97,16 +87,7 @@ beforeEach(async () => {
   VIEWS = [{ id: "booth", name: "Booth", layoutRev: 1 }];
   await resetClientCaches();
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("where commands are used is read again", () => {
   test("once on arrival, and the first stage state is a baseline and not a change", async () => {
@@ -160,7 +141,7 @@ describe("where commands are used is read again", () => {
   test("after a write of the page's own: the rules and the usage both", async () => {
     await mount();
     const rulesBefore = count("/api/automation/rules");
-    const sw = document.querySelector('[data-rule-name="Take screens"]')?.closest("[data-rule-row]")?.querySelector('button[role="switch"]');
+    const sw = page.querySelector('[data-rule-name="Take screens"]')?.closest("[data-rule-row]")?.querySelector('button[role="switch"]');
     assert.ok(sw, "no enable switch");
     await act(async () => {
       fireEvent.click(sw as HTMLElement);

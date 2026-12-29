@@ -9,21 +9,17 @@
 // stylesheet) — driven in a browser instead.
 
 import assert from "node:assert/strict";
-import { test, after, afterEach } from "node:test";
+import { test, after } from "node:test";
 import { installDom } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, screen, fireEvent, act } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { PlanSection } = await import("./plan-section.js");
 
-afterEach(cleanup);
-after(() => {
-  cleanup();
-  teardown();
-});
+after(teardown);
 
 const TYPES = [
   { id: "A", name: "Alpha" },
@@ -51,19 +47,14 @@ function mount(allowed: string[], answer: (ids: string[]) => Promise<boolean>) {
     planSwitcherMode: "upcoming",
     checklistSources: [],
   };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const node = React.createElement(
-    QueryClientProvider,
-    { client },
-    React.createElement(PlanSection, {
-      stageState: stageState as never,
-      serviceTypes: TYPES as never,
-      plans: [],
-      isRefreshing: false,
-      handlers: handlers as never,
-    }),
-  );
-  return { node, sent, client };
+  const node = React.createElement(PlanSection, {
+    stageState: stageState as never,
+    serviceTypes: TYPES as never,
+    plans: [],
+    isRefreshing: false,
+    handlers: handlers as never,
+  });
+  return { node, sent };
 }
 
 const toggle = async (name: string) => {
@@ -73,21 +64,19 @@ const toggle = async (name: string) => {
 };
 
 test("two quick toggles both survive: the second builds from the first", async () => {
-  const { node, sent, client } = mount([], () => new Promise(() => {}));
+  const { node, sent } = mount([], () => new Promise(() => {}));
   render(node);
   await toggle("Alpha"); // all active -> [B, C]
   await toggle("Bravo"); // must start from [B, C], not from the stale []
   assert.deepEqual(sent, [["B", "C"], ["C"]], "the second toggle was built from the stale list and undid the first");
-  client.clear();
 });
 
 test("a toggle the server refuses is not sent again with the next one", async () => {
   let n = 0;
-  const { node, sent, client } = mount([], async () => ++n > 1);
+  const { node, sent } = mount([], async () => ++n > 1);
   render(node);
   await toggle("Alpha"); // refused
   await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
   await toggle("Bravo");
   assert.deepEqual(sent, [["B", "C"], ["A", "C"]], "the refused change rode along with the next one");
-  client.clear();
 });

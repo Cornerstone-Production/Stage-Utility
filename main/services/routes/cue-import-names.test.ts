@@ -6,14 +6,15 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
+recordConsole();
 tempDataDir("cue-import-names-");
 
 const { cueRoutes } = await import("./cue-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { automationEngine } = await import("../automation-engine.js");
-const { captureConsole } = await import("../fixtures/capture-console.js");
 
 const browser = { origin: "http://stage.local:8788", host: "stage.local:8788" };
 const button = (label: string) => ({ page: 1, row: 0, col: 1, label, pageId: "p1", actionIds: [] });
@@ -25,8 +26,7 @@ async function importPairs(pairs: unknown[]): Promise<{ created: string[]; skipp
 }
 
 describe("importing pairs whose words are not a short line", () => {
-  test("a page name with a line break, or a label past a rule name's 120 characters, is skipped and creates neither half", async (t) => {
-    captureConsole(t, "log");
+  test("a page name with a line break, or a label past a rule name's 120 characters, is skipped and creates neither half", async () => {
     for (const rule of automationEngine.listRules()) await automationEngine.removeRule(rule.id);
     const out = await importPairs([
       // A slug that differs from the base's is disambiguated by page, and the page name goes into the words.
@@ -42,8 +42,7 @@ describe("importing pairs whose words are not a short line", () => {
     assert.equal(automationEngine.listRules().length, 0, "half a pair was left behind");
   });
 
-  test("a pair with an ordinary name is created", async (t) => {
-    captureConsole(t, "log");
+  test("a pair with an ordinary name is created", async () => {
     const out = await importPairs([{ base: "Lobby TVs", on: button("Lobby TVs ON"), off: button("Lobby TVs OFF") }]);
     assert.deepEqual(out.created, ["lobby_tvs_on", "lobby_tvs_off"]);
     assert.deepEqual(out.skipped, []);

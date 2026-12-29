@@ -19,6 +19,10 @@ import { act } from "react";
 import { JSDOM } from "jsdom";
 
 import type { WatchingMethod } from "../main/services/fixtures/console-record.js";
+import { nameElementsInFailures } from "./test-fixtures/element-asserts.js";
+
+// A failing assert on an element would otherwise print the whole page, which takes gigabytes.
+nameElementsInFailures();
 
 // The router's CLIENT build, the one Vite bundles for the browser.
 // `@tanstack/router-core/isServer` picks its build by export condition, and
@@ -413,11 +417,6 @@ const realNow = Date.now.bind(Date);
  * React's work is flushed. `check` may be async. The timeout costs nothing when the thing arrives; it only bounds
  * how long a real failure takes to report, and the failure is `check`'s own last
  * error, not a bare timeout.
- *
- * A failing check's assert builds its message from its operands, so a check
- * must not hand a DOM node to `assert.equal`: node:assert inspects it and, on a
- * jsdom tree, does not finish. Coerce to a boolean or a string first
- * (`=== null`, `!!`, `.textContent`).
  *
  * Not for absence. "Nothing was written" or "no dialog opened" cannot be waited
  * into being true: the wait passes at the first instant it is, and proves

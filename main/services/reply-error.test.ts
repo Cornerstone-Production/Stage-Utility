@@ -9,7 +9,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { StoreReadError } from "./data-store.js";
 import { replyMessage, replyStatus, replyText } from "./reply-error.js";
 import { scratchDir } from "./fixtures/scratch-dir.js";
@@ -64,9 +64,9 @@ describe("replyMessage", () => {
   });
 
   it("logs what it shortened", (t) => {
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     replyMessage(new Error("could not convert: open '/home/pi/a.png'"));
-    assert.ok(lines.some((l) => l.includes("/home/pi/a.png")), "the cause was dropped from the log");
+    assert.ok(said.text("warn").some((l) => l.includes("/home/pi/a.png")), "the cause was dropped from the log");
   });
 });
 
@@ -149,21 +149,22 @@ describe("error()", () => {
   }
 
   it("shortens a message that names a file, and logs the whole of it", (t) => {
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const r = reply();
     error(r.res, "could not save: ENOSPC: no space left on device, write '/home/pi/.stage-utility/settings.json'", 500);
     const { status, body } = r.sent();
     assert.equal(status, 500);
     assert.ok(!body.error.includes("/home/pi"), body.error);
-    assert.ok(lines.some((l) => l.includes("/home/pi/.stage-utility/settings.json")), "the log lost the cause");
+    assert.ok(said.text("warn").some((l) => l.includes("/home/pi/.stage-utility/settings.json")), "the log lost the cause");
   });
 
   it("answers an ordinary message as given, and logs nothing", (t) => {
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const r = reply();
     error(r.res, "body.mode must be one of two", 400, "bad-mode");
     assert.deepEqual(r.sent().body, { error: "body.mode must be one of two", code: "bad-mode" });
-    assert.deepEqual(lines, []);
+    // Nothing at any level, not only at warn.
+    assert.deepEqual(said.text(), []);
   });
 });
 

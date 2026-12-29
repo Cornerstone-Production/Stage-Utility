@@ -8,30 +8,25 @@
 // read again on the server's `servicecue:lists` frame, and retried while failing.
 //
 // The interval is mocked, so a read seen here did not wait on a timer unless it ticked one.
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { alerts } from "../test-fixtures/alerts.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, act } = await appProviders();
 const { ServiceCueIndex } = await import("./servicecue-index-view.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(resetClientCaches);
 
 type Read = "types" | "layouts" | "config";
 
@@ -60,7 +55,7 @@ function stubFetch(t: TestContext, live: { failing: Read[]; layouts: { id: strin
 async function mount(): Promise<HTMLElement> {
   let container!: HTMLElement;
   await act(async () => {
-    container = render(React.createElement(TooltipProvider, null, React.createElement(ServiceCueIndex))).container;
+    container = render(<ServiceCueIndex />).container;
   });
   await settle();
   await settle();

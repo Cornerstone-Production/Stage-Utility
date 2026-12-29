@@ -8,19 +8,17 @@
 // not, and that trying to switch a broken rule ON is refused WITHOUT a round
 // trip, with the exact toast List.dc.html shows.
 //
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND — see
-// automation-rule-row.test.tsx for why.
-//
 // NOT unit-tested here, and driven in a browser instead: that the badge reads
 // amber. jsdom loads no stylesheet, so a colour is not observable in it.
 
 import assert from "node:assert/strict";
 import { mock } from "node:test";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import type { Rule } from "@main/types/automation";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
@@ -145,51 +143,31 @@ const pair = (base: string): Rule[] => [
   },
 ];
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { render, act } = await appProviders();
 const { toast } = await import("../../components/ui/toast.js");
 const { AutomationSection } = await import("./automation-section.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
-async function mount(tab: "rules" | "commands" = "rules") {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab })),
-    ),
-  );
+/** Drawn, and returned as the page's own element: what it shows is looked for inside it. */
+async function mount(tab: "rules" | "commands" = "rules"): Promise<HTMLElement> {
+  const { container } = render(<AutomationSection tab={tab} />);
   await settle();
+  return container;
 }
 
-const badge = (): HTMLElement | null => document.querySelector("[data-needs-setup]");
-const switchFor = (name: string): HTMLButtonElement | null =>
-  document.querySelector(`[data-rule-name="${name}"]`)?.closest("[data-rule-row]")?.querySelector('button[role="switch"]') ?? null;
+const switchFor = (page: HTMLElement, name: string): HTMLButtonElement | null =>
+  page.querySelector(`[data-rule-name="${name}"]`)?.closest("[data-rule-row]")?.querySelector('button[role="switch"]') ?? null;
 
 beforeEach(() => {
   RULES = [];
   net.requests.length = 0;
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("the Needs setup badge", () => {
   test("a rule with issues shows it, naming the fields", async () => {
     RULES = [needsSetup()];
-    await mount();
-    const b = badge();
+    const page = await mount();
+    const b = page.querySelector("[data-needs-setup]");
     assert.ok(b, "no badge rendered for a rule with issues");
     assert.match(b!.textContent ?? "", /Needs setup: 2 fields/);
     assert.match(b!.getAttribute("title") ?? "", /Meter/);
@@ -199,7 +177,7 @@ describe("the Needs setup badge", () => {
   test("a rule with no issues shows no badge at all", async () => {
     RULES = [clean()];
     await mount("commands");
-    assert.equal(badge(), null, "a clean rule got a Needs setup badge");
+    assert.equal(document.querySelector("[data-needs-setup]"), null, "a clean rule got a Needs setup badge");
   });
 
   // A pair's OFF half lost its target (a hand edit, or a restore from a
@@ -210,8 +188,8 @@ describe("the Needs setup badge", () => {
   // turns this red.
   test("a pair with an issue on one half shows the badge on the pair's own row", async () => {
     RULES = pair("projectors");
-    await mount("commands");
-    const row = document.querySelector('[data-cue-pair-row="projectors"]');
+    const page = await mount("commands");
+    const row = page.querySelector('[data-cue-pair-row="projectors"]');
     assert.ok(row, "no pair row rendered");
     const b = row!.querySelector("[data-needs-setup]");
     assert.ok(b, "the pair's row showed no Needs setup badge over an issue on its OFF half");
@@ -222,8 +200,8 @@ describe("the Needs setup badge", () => {
   test("a pair with no issues on either half shows no badge", async () => {
     const [on, off] = pair("projectors");
     RULES = [on!, { ...off!, action: { id: "rosstalk.command", params: { targetId: "t1" } } }];
-    await mount("commands");
-    const row = document.querySelector('[data-cue-pair-row="projectors"]');
+    const page = await mount("commands");
+    const row = page.querySelector('[data-cue-pair-row="projectors"]');
     assert.ok(row, "no pair row rendered");
     assert.equal(row!.querySelector("[data-needs-setup]"), null, "a clean pair got a Needs setup badge");
   });
@@ -232,9 +210,9 @@ describe("the Needs setup badge", () => {
 describe("turning a needs-setup rule ON", () => {
   test("is refused without a round trip, with the toast List.dc.html shows", async () => {
     RULES = [needsSetup()];
-    await mount();
+    const page = await mount();
     const errorSpy = mock.method(toast, "error");
-    const sw = switchFor("SPL alarm cue");
+    const sw = switchFor(page, "SPL alarm cue");
     assert.ok(sw, "no switch rendered for the rule");
     await act(async () => {
       sw!.click();
@@ -255,8 +233,8 @@ describe("turning a needs-setup rule ON", () => {
 
   test("turning it OFF is never refused, issues or not", async () => {
     RULES = [needsSetup({ enabled: true })];
-    await mount();
-    const sw = switchFor("SPL alarm cue");
+    const page = await mount();
+    const sw = switchFor(page, "SPL alarm cue");
     await act(async () => {
       sw!.click();
     });
@@ -273,8 +251,8 @@ describe("turning a needs-setup rule ON", () => {
 
   test("a clean rule's switch is never blocked", async () => {
     RULES = [clean({ enabled: false })];
-    await mount("commands");
-    const sw = switchFor("Walk-in music");
+    const page = await mount("commands");
+    const sw = switchFor(page, "Walk-in music");
     await act(async () => {
       sw!.click();
     });

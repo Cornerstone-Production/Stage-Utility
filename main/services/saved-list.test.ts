@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { SavedList } from "./saved-list.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 type Entry = { id: string; name: string; enabled: boolean };
 
@@ -40,7 +40,7 @@ const switchOffRefused = () => {
 
 describe("a switch-off whose edit is refused", () => {
   it("is undone in memory, and the next write saves the entry as it was", async (t) => {
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const h = harness();
     let applied = 0;
     await assert.rejects(() => h.list.update("r1", true, switchOffRefused, () => applied++), /command name is taken/);
@@ -48,13 +48,13 @@ describe("a switch-off whose edit is refused", () => {
     assert.equal(applied, 2, "the caller was not told the entry is back");
     await h.list.edit((l) => l.map((e) => (e.id === "r2" ? { ...e, name: "Sound desk" } : e)));
     assert.deepEqual(h.file.at(-1)?.map((e) => [e.id, e.enabled]), [["r1", true], ["r2", true]], "the next write saved the refused switch-off");
-    assert.ok(lines.some((l) => l.includes('rule "Lights" keeps its switch as it was')), lines.join("\n"));
+    assert.ok(said.text("warn").some((l) => l.includes('rule "Lights" keeps its switch as it was')), said.text("warn").join("\n"));
   });
 });
 
 describe("a refused switch-off behind a rename queued ahead of it", () => {
   it("puts back only the switch, on the renamed entry, in memory and on disk", async (t) => {
-    captureConsole(t, "warn");
+    recordConsole(t);
     const h = harness();
     const renaming = h.list.edit((l) => l.map((e) => (e.id === "r1" ? { ...e, name: "Lights v2" } : e)));
     await assert.rejects(() => h.list.update("r1", true, switchOffRefused, () => {}), /command name is taken/);
@@ -67,7 +67,7 @@ describe("a refused switch-off behind a rename queued ahead of it", () => {
 
 describe("a switch-off whose save fails", () => {
   it("stays off, and the next write that lands saves it", async (t) => {
-    captureConsole(t, "warn");
+    recordConsole(t);
     const h = harness(true);
     await assert.rejects(() => h.list.update("r1", true, (l) => l.map((e) => (e.id === "r1" ? { ...e, enabled: false } : e)), () => {}), /disk full/);
     assert.equal(h.memory().find((e) => e.id === "r1")?.enabled, false);

@@ -11,7 +11,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { after, before, beforeEach, describe, it, mock } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { FakeCloudflare, failure } from "../fixtures/fake-cloudflare.js";
 import { BUILD_A, BUILD_B, writeBundle } from "../fixtures/deploy-bundle.js";
 import { FakeReceiver, waitFor } from "../fixtures/publish-receiver.js";
@@ -93,7 +93,8 @@ const linked = async (origin = page.origin) => assert.equal((await settings({ ur
 
 describe("POST /api/servicecue/publish/deploy-credentials", () => {
   it("stores the account and the token for the page's address, and never returns the token", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = () => heard.text("log", "warn", "error");
     await linked();
     const r = await credentials({ accountId: ACCOUNT, token: CF_TOKEN });
     assert.equal(r.status, 200);
@@ -102,7 +103,7 @@ describe("POST /api/servicecue/publish/deploy-credentials", () => {
     assert.equal(r.body.includes(CF_TOKEN), false, "the token is in the response");
     assert.equal((await get()).body.includes(CF_TOKEN), false, "the token is in the settings read");
     assert.deepEqual(await readDeployCredentials(page.origin), { accountId: ACCOUNT, token: CF_TOKEN });
-    assert.ok(lines.some((l) => /a Cloudflare API token is set for this page/.test(l)));
+    assert.ok(lines().some((l) => /a Cloudflare API token is set for this page/.test(l)));
   });
 
   it("keeps the token out of every file a backup carries, and out of secrets.bin as plain text", async () => {
@@ -153,7 +154,8 @@ describe("POST /api/servicecue/publish/deploy-credentials", () => {
   });
 
   it("clears both with an empty token: updating is on exactly while a token is stored", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = () => heard.text("log", "warn", "error");
     await linked();
     await credentials({ accountId: ACCOUNT, token: CF_TOKEN });
     const r = await credentials({ token: "" });
@@ -162,7 +164,7 @@ describe("POST /api/servicecue/publish/deploy-credentials", () => {
     assert.equal((r.json as Dto).deploy.accountId, "");
     assert.equal((r.json as Dto).deploy.state, "off");
     assert.equal(await readDeployCredentials(page.origin), null);
-    assert.ok(lines.some((l) => /the Cloudflare API token was cleared/.test(l)));
+    assert.ok(lines().some((l) => /the Cloudflare API token was cleared/.test(l)));
     // An account ID cleared alone leaves a token with no account: both go.
     await credentials({ accountId: ACCOUNT, token: CF_TOKEN });
     assert.equal((await credentials({ accountId: "" })).status, 200);
@@ -183,15 +185,17 @@ describe("POST /api/servicecue/publish/deploy-credentials", () => {
 
 describe("a changed page address", () => {
   it("takes the Cloudflare credentials with it, even in a save that brings a publishing token for the new address, and says so", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     await linked();
     await credentials({ accountId: ACCOUNT, token: CF_TOKEN });
     assert.ok(await readDeployCredentials(page.origin));
     const moved = await settings({ url: other.origin, token: "tok-for-the-other-".padEnd(40, "0") });
     assert.equal(moved.status, 200);
     assert.equal((moved.json as Dto).deployRemoved, true, "the answer does not say the credentials were removed");
-    assert.ok(lines.some((l) => /^\[servicecue-deploy\] the page address changed from .* to .*, so the Cloudflare account ID and API token saved for the old address were removed/.test(l)), lines.join("\n"));
-    assert.ok(!lines.some((l) => l.includes(CF_TOKEN)), "the token reached the log");
+    const said = heard.text("log", "warn");
+    assert.ok(said.some((l) => /^\[servicecue-deploy\] the page address changed from .* to .*, so the Cloudflare account ID and API token saved for the old address were removed/.test(l)), said.join("\n"));
+    // Every level: the token must not reach the log at any of them.
+    assert.ok(!heard.everything().includes(CF_TOKEN), "the token reached the log");
     assert.equal(await readDeployCredentials(page.origin), null);
     assert.equal(await readDeployCredentials(other.origin), null);
     assert.equal((moved.json as Dto).deploy.token, "", "the card still shows a token stored");
@@ -212,7 +216,7 @@ describe("a changed page address", () => {
   });
 
   it("puts them back when the save fails, as the publishing token is", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await linked();
     await credentials({ accountId: ACCOUNT, token: CF_TOKEN });
     mock.method(servicecuePublishStore, "save", async () => {
@@ -317,7 +321,7 @@ describe("POST /api/servicecue/publish/deploy", () => {
 
 describe("Update the page now, all the way to Cloudflare", () => {
   it("is refused a rollback without the confirmation, then deploys the page's copy, shows it on the card, and is not repeated", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const bundle = writeBundle({ dir: BUNDLE, manifest: { build: BUILD_B } });
     t.after(() => bundle.remove());
     cloudflare.token = CF_TOKEN;
@@ -365,7 +369,8 @@ describe("Update the page now, all the way to Cloudflare", () => {
 
 describe("Update the page now while a service is under way, all the way to Cloudflare", () => {
   it("is refused without override, naming what is under way, and deploys with it, logging the override once", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = () => heard.text("log", "warn", "error");
     const bundle = writeBundle({ dir: BUNDLE, manifest: { build: BUILD_B } });
     t.after(() => bundle.remove());
     cloudflare.token = CF_TOKEN;
@@ -392,8 +397,8 @@ describe("Update the page now while a service is under way, all the way to Cloud
     const overridden = await deploy({ override: true });
     assert.equal(overridden.status, 200, overridden.body);
     assert.equal(cloudflare.puts.length, 1);
-    const said = lines.filter((l) => /^\[servicecue-deploy\] Update the page now goes ahead while a service is under way \(A PCO service is live\): overridden, as asked$/.test(l));
-    assert.equal(said.length, 1, lines.join("\n"));
+    const said = lines().filter((l) => /^\[servicecue-deploy\] Update the page now goes ahead while a service is under way \(A PCO service is live\): overridden, as asked$/.test(l));
+    assert.equal(said.length, 1, lines().join("\n"));
   });
 });
 
@@ -418,7 +423,8 @@ describe("POST /api/servicecue/publish/generate-token", () => {
   after(() => Object.assign(TOKEN_CHECK, was));
 
   it("makes a token, sets it on the Worker, checks the page takes it and saves it here, and the old one stops working", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = () => heard.text("log", "warn", "error");
     await connected(t);
     assert.equal((await settings({ enabled: true })).status, 200);
     const r = await generate();
@@ -439,12 +445,12 @@ describe("POST /api/servicecue/publish/generate-token", () => {
     assert.ok(origin.ok);
     const old = await createPushClient({ origin: origin.origin, token: PUBLISH_TOKEN }).status();
     assert.deepEqual([old.ok, !old.ok && old.kind], [false, "auth"], "the page still takes the old token");
-    assert.ok(lines.some((l) => /^\[servicecue\] the page took the new publishing token on try 1 of 3/.test(l)), lines.join("\n"));
-    assert.ok(lines.some((l) => /^\[servicecue\] the new publishing token is saved/.test(l)), lines.join("\n"));
+    assert.ok(lines().some((l) => /^\[servicecue\] the page took the new publishing token on try 1 of 3/.test(l)), lines().join("\n"));
+    assert.ok(lines().some((l) => /^\[servicecue\] the new publishing token is saved/.test(l)), lines().join("\n"));
   });
 
   it("says what it is doing while it runs, and answers a second press with busy", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await connected(t);
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
@@ -465,7 +471,7 @@ describe("POST /api/servicecue/publish/generate-token", () => {
   });
 
   it("needs the page address, the Cloudflare connection and this build's copy of the page, and calls nothing without them", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const noAddress = await generate();
     assert.deepEqual([noAddress.status, (noAddress.json as Generated).code], [400, "no-address"]);
     await linked();
@@ -480,7 +486,7 @@ describe("POST /api/servicecue/publish/generate-token", () => {
   });
 
   it("changes nothing when Cloudflare refuses the API token: the old token is still saved and still taken", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await connected(t);
     cloudflare.respond = (req) => (req.path.endsWith("/secrets") ? failure(403, 10000, "Authentication error") : undefined);
     const r = await generate();
@@ -492,7 +498,7 @@ describe("POST /api/servicecue/publish/generate-token", () => {
   });
 
   it("says Cloudflare's words for another failure, and that an answer lost may have landed", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await connected(t);
     cloudflare.respond = (req) => (req.path.endsWith("/secrets") ? failure(400, 10021, "bad binding") : undefined);
     const clear = await generate();
@@ -504,7 +510,8 @@ describe("POST /api/servicecue/publish/generate-token", () => {
   });
 
   it("does not save a token the page never takes, and says how long it asked", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = () => heard.text("log", "warn", "error");
     await connected(t, { pageTakesIt: false });
     const r = await generate();
     assert.equal(r.status, 502);
@@ -515,12 +522,12 @@ describe("POST /api/servicecue/publish/generate-token", () => {
     assert.equal(typeof outcome.afterSec, "number");
     assert.equal(page.requests.filter((q) => q.path === "/_publish/v1/status").length, 3);
     assert.equal(await readPublishToken(page.origin), PUBLISH_TOKEN, "a token the page refused was saved");
-    assert.ok(lines.some((l) => /^\[servicecue\] the page did not take the new publishing token after 3 tries/.test(l)), lines.join("\n"));
-    assert.equal(lines.filter((l) => l.includes("the connection test")).length, 0, "a generate's tries are logged as a connection test nobody ran");
+    assert.ok(lines().some((l) => /^\[servicecue\] the page did not take the new publishing token after 3 tries/.test(l)), lines().join("\n"));
+    assert.equal(lines().filter((l) => l.includes("the connection test")).length, 0, "a generate's tries are logged as a connection test nobody ran");
   });
 
   it("says a page that never answered could not be reached, rather than that it refused", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await connected(t);
     page.respond = () => "drop";
     const r = await generate();
@@ -530,7 +537,7 @@ describe("POST /api/servicecue/publish/generate-token", () => {
   });
 
   it("does not save a token the page took when a config restore began meanwhile, and says so", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await connected(t);
     let restoring = false;
     t.mock.getter(stageplotsPublisher, "restoring", () => restoring);
@@ -545,7 +552,8 @@ describe("POST /api/servicecue/publish/generate-token", () => {
   });
 
   it("tries a failed save once more, says a second failure with its reason, puts the slot back, and Generate again recovers", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = () => heard.text("log", "warn", "error");
     await connected(t);
     const real = secretsStore.setSecrets.bind(secretsStore);
     let fail = 1;
@@ -555,7 +563,7 @@ describe("POST /api/servicecue/publish/generate-token", () => {
     });
     const once = await generate();
     assert.equal(once.status, 200, "one failed save was not tried again");
-    assert.ok(lines.some((l) => /^\[servicecue\] saving the new publishing token failed \(ENOSPC: no space left on device, write\); trying once more$/.test(l)), lines.join("\n"));
+    assert.ok(lines().some((l) => /^\[servicecue\] saving the new publishing token failed \(ENOSPC: no space left on device, write\); trying once more$/.test(l)), lines().join("\n"));
     assert.equal(await readPublishToken(page.origin), made());
 
     fail = 2;
@@ -571,7 +579,7 @@ describe("POST /api/servicecue/publish/generate-token", () => {
   });
 
   it("never puts the token in a log line, an answer, an error or a backup, whatever it comes to", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error", "info");
+    const heard = recordConsole(t);
     await connected(t);
     const seen: string[] = [];
     const record = async () => {
@@ -599,19 +607,22 @@ describe("POST /api/servicecue/publish/generate-token", () => {
     assert.equal(tokens.length, 4);
     for (const token of tokens) {
       assert.equal(seen.some((text) => text.includes(token)), false, "a token is in an answer, a settings read or a backup");
-      assert.equal(lines.some((l) => l.includes(token)), false, `a token is in the log:\n${lines.filter((l) => l.includes(token)).join("\n")}`);
+      // Every level: the token must not reach the log at any of them.
+      const logged = heard.everything();
+      assert.equal(logged.includes(token), false, `a token is in the log:\n${logged.split("\n").filter((l) => l.includes(token)).join("\n")}`);
     }
   });
 });
 
 describe("where the server looks for Cloudflare", () => {
   it("is the real API unless the development switch is on and an address is named, and a bad address turns updating off", (t) => {
-    const lines = captureConsole(t, "error");
+    const heard = recordConsole(t);
     const named = { STAGE_UTILITY_CLOUDFLARE_API: "http://127.0.0.1:9" };
     assert.equal(deployApiOrigin(named, false), "https://api.cloudflare.com", "a production server was pointed somewhere else");
     assert.equal(deployApiOrigin({}, true), "https://api.cloudflare.com");
     assert.equal(deployApiOrigin(named, true), "http://127.0.0.1:9");
     assert.equal(deployApiOrigin({ STAGE_UTILITY_CLOUDFLARE_API: "https://evil.example" }, true), null);
+    const lines = heard.text("error");
     assert.ok(lines.some((l) => /STAGE_UTILITY_CLOUDFLARE_API is not usable .*so the page is not updated from this server/.test(l)), lines.join("\n"));
   });
 });

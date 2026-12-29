@@ -13,7 +13,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
-import { captureConsole } from "../../services/fixtures/capture-console.js";
+import { recordConsole } from "../../services/fixtures/console-record.js";
 import { tempDataDir } from "../../services/fixtures/temp-data-dir.js";
 
 const DATA = tempDataDir("meter-rate-");
@@ -26,11 +26,11 @@ const { settingsStore } = await import("../../services/settings-store.js");
 
 describe("a meter rate saved past the ceiling", () => {
   it("runs at the ceiling, says so once, and leaves the saved value alone", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const said = recordConsole(t);
     await wirelessManager.init();
     assert.equal(wirelessManager.getMeterRate(), 60_000);
     assert.deepEqual(
-      lines.filter((l) => l.includes("saved meter rate")),
+      said.text("log", "warn").filter((l) => l.includes("saved meter rate")),
       ["[wireless] the saved meter rate of 3000000000 ms is outside 100..60000 ms; running at 60000 ms until it is set again"],
     );
     assert.equal(JSON.parse(readFileSync(SETTINGS, "utf8")).wirelessMeterRateMs, 3e9, "the operator's saved value was rewritten");
@@ -38,11 +38,11 @@ describe("a meter rate saved past the ceiling", () => {
 
   it("a saved rate that is not a number runs at 1000 ms and says it is not a number", async (t) => {
     await settingsStore.patch({ wirelessMeterRateMs: null as unknown as number });
-    const lines = captureConsole(t, "log", "warn");
+    const said = recordConsole(t);
     await wirelessManager.init();
     assert.equal(wirelessManager.getMeterRate(), 1000);
     assert.deepEqual(
-      lines.filter((l) => l.includes("saved meter rate")),
+      said.text("log", "warn").filter((l) => l.includes("saved meter rate")),
       ["[wireless] the saved meter rate null is not a number; using 1000 ms"],
     );
   });
@@ -53,7 +53,7 @@ describe("a Sennheiser driver handed a meter rate Node cannot hold", () => {
   afterEach(() => mock.timers.reset());
 
   it("polls at the subscription's renewal cadence, not every millisecond", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const p = new SennheiserEwDx();
     let polls = 0;
     Object.assign(p, { send: () => {}, onPoll: () => (polls += 1) });

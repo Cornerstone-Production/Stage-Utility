@@ -18,9 +18,11 @@
 // repository.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import type { ReactElement } from "react";
+import { after, beforeEach, describe, it } from "node:test";
 
-import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import type { SectionProps } from "../types";
 
@@ -41,14 +43,11 @@ const writes = () => net.requests.filter((r) => r.method !== "GET").map((r) => `
 
 // After installDom(), never before: a static import evaluates first and React
 // would come up with no document.
-const { render, screen, cleanup, fireEvent, within } = await import("@testing-library/react");
-const React = (await import("react")).default;
+const { render, screen, fireEvent, within } = await appProviders();
 const { ChecklistSources } = await import("./checklist-sources.js");
-const { ConfirmHost } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 beforeEach(() => {
-  cleanup();
   net.requests.length = 0;
   resolveSources = null;
   sourcesReply = async () => ({
@@ -56,10 +55,12 @@ beforeEach(() => {
     teams: ["Audio Team"],
   });
 });
-afterEach(async () => {
-  cleanup();
-  await settle();
-});
+
+/** The page of the latest mount: what it says is looked for inside it, and what it must not say in the whole document. */
+let page: HTMLElement;
+const mount = (node: ReactElement): void => {
+  page = render(node).container;
+};
 
 /** The two props ChecklistSources reads, and a handler that records its call. */
 function props(over: {
@@ -68,7 +69,7 @@ function props(over: {
   teams?: string[];
   /** Answer the first save with a refusal, as a rejected write does. */
   refuseFirst?: boolean;
-}): { node: React.ReactElement; calls: [string[], string[]][] } {
+}): { node: ReactElement; calls: [string[], string[]][] } {
   const calls: [string[], string[]][] = [];
   const stageState = {
     serviceTypeId: over.serviceTypeId === undefined ? "st-invented-1" : over.serviceTypeId,
@@ -82,7 +83,7 @@ function props(over: {
       return !(over.refuseFirst && calls.length === 1);
     },
   } as SectionProps["handlers"];
-  return { node: React.createElement(ChecklistSources, { stageState, handlers }), calls };
+  return { node: <ChecklistSources stageState={stageState} handlers={handlers} />, calls };
 }
 
 describe("what the panel says while it is reading", () => {
@@ -93,13 +94,13 @@ describe("what the panel says while it is reading", () => {
       new Promise((r) => {
         resolveSources = () => r({ categories: ["Production Notes"], teams: [] });
       });
-    render(props({}).node);
+    mount(props({}).node);
 
     assert.ok(
       screen.queryByText(/could not read the categories/i) === null,
       "the panel reported a failure before the read had been attempted",
     );
-    assert.ok(screen.getByText(/reading the categories/i));
+    assert.ok(within(page).getByText(/reading the categories/i));
 
     resolveSources?.();
     await settle();
@@ -120,9 +121,9 @@ describe("what the panel says while it is reading", () => {
       new Promise((r) => {
         resolveSources = () => r({ categories: ["Production Notes"], teams: [] });
       });
-    render(props({ categories: ["Production Notes"] }).node);
+    mount(props({ categories: ["Production Notes"] }).node);
 
-    assert.ok(screen.getByText(/reading the categories/i), "not in the state this is about");
+    assert.ok(within(page).getByText(/reading the categories/i), "not in the state this is about");
     open("categories");
     assert.equal(
       /not in Planning Center/.test(rows().textContent ?? ""),
@@ -141,22 +142,22 @@ describe("what the panel says while it is reading", () => {
 
   it("says the read failed when it did", async () => {
     sourcesReply = () => Promise.reject(new Error("nope"));
-    render(props({}).node);
+    mount(props({}).node);
     await settle();
-    await eventually(() => assert.ok(screen.getByText(/could not read the categories/i)));
+    await eventually(() => assert.ok(within(page).getByText(/could not read the categories/i)));
   });
 
   it("says nothing about reading once the categories are in", async () => {
-    render(props({}).node);
+    mount(props({}).node);
     await settle();
     await eventually(() => assert.ok(screen.queryByText(/reading the categories/i) === null, "the read never landed"));
     assert.ok(screen.queryByText(/could not read the categories/i) === null);
   });
 
   it("asks for a service type instead, when there is none", async () => {
-    render(props({ serviceTypeId: null }).node);
+    mount(props({ serviceTypeId: null }).node);
     await settle();
-    await eventually(() => assert.ok(screen.getByText(/choose a service type first/i)));
+    await eventually(() => assert.ok(within(page).getByText(/choose a service type first/i)));
     assert.ok(
       screen.queryByText(/could not read the categories/i) === null,
       "no service type is not a failed read",
@@ -172,7 +173,7 @@ describe("what the panel says while it is reading", () => {
  * matching on it makes the test depend on how many options happened to load.
  */
 const open = (field: string) => {
-  const panel = document.querySelector(`[data-field="${field}"]`);
+  const panel = page.querySelector(`[data-field="${field}"]`);
   assert.ok(panel, `no picker named ${field}`);
   fireEvent.click(within(panel as HTMLElement).getByRole("button"));
 };
@@ -192,7 +193,7 @@ const rows = (): HTMLElement => {
 
 describe("a category Planning Center no longer offers", () => {
   it("stays in the picker, marked", async () => {
-    render(props({ categories: ["Retired Notes"] }).node);
+    mount(props({ categories: ["Retired Notes"] }).node);
     await settle();
     open("categories");
     // "Not in Planning Center" is a claim only a landed read can make.
@@ -206,7 +207,7 @@ describe("a category Planning Center no longer offers", () => {
   });
 
   it("does not double up a choice PCO still offers", async () => {
-    render(props({ categories: ["Production Notes"] }).node);
+    mount(props({ categories: ["Production Notes"] }).node);
     await settle();
     // Read once the categories have landed: before them there is no live option to double.
     await eventually(() => assert.ok(screen.queryByText(/reading the categories/i) === null, "the read never landed"));
@@ -232,7 +233,7 @@ describe("the two pickers do not sound alike", () => {
   // how the sr-only span is painted; that it is clipped and not removed is a
   // stylesheet claim, and the clip is the app's existing utility.
   it("THE GUARD: each announces its own caption, not just its summary", async () => {
-    render(props({}).node);
+    mount(props({}).node);
     await settle();
 
     // The distinguishing half FIRST, because it is the finding: before the fix
@@ -255,7 +256,7 @@ describe("the two pickers do not sound alike", () => {
   });
 
   it("and the name survives a selection, which is what the summary does not", async () => {
-    render(props({ categories: ["Production Notes"] }).node);
+    mount(props({ categories: ["Production Notes"] }).node);
     await settle();
     assert.equal(
       screen.queryAllByRole("button", { name: "Note categories Production Notes" }).length,
@@ -268,7 +269,7 @@ describe("the two pickers do not sound alike", () => {
 describe("ticking a category reaches the handler", () => {
   it("sends BOTH lists, so the other picker is not wiped", async () => {
     const { node, calls } = props({ teams: ["Audio Team"] });
-    render(node);
+    mount(node);
     await settle();
 
     open("categories");
@@ -284,7 +285,7 @@ describe("ticking a category reaches the handler", () => {
     // The props do not change between the two (no broadcast arrives), which is the
     // window two quick ticks fall in; the server replaces both lists whole.
     const { node, calls } = props({});
-    render(node);
+    mount(node);
     await settle();
 
     open("categories");
@@ -301,7 +302,7 @@ describe("a refused save", () => {
   it("is not sent again with the next tick", async () => {
     // The ref kept the refused pair, so the next tick re-sent the failed change.
     const { node, calls } = props({ refuseFirst: true });
-    render(node);
+    mount(node);
     await settle();
 
     open("categories");
@@ -320,30 +321,29 @@ describe("Clear ticks", () => {
   // Unticks every row on the plan, in the middle of a service if that is when it
   // is pressed, and the ticks are kept nowhere else. It asks first.
   const press = async () => {
-    render(
-      React.createElement(
-        React.Fragment,
-        null,
-        props({ categories: ["Production Notes"] }).node,
-        React.createElement(ConfirmHost),
-      ),
-    );
+    mount(props({ categories: ["Production Notes"] }).node);
     await settle();
-    fireEvent.click(screen.getByRole("button", { name: "Clear ticks" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Clear ticks" }));
     await settle();
+  };
+  /** The open confirm's own text and buttons: a toast can say or carry the same. */
+  const dialog = () => {
+    const el = document.querySelector<HTMLElement>('[role="alertdialog"]');
+    assert.ok(el, "no confirm is open");
+    return within(el);
   };
 
   it("asks first, and clears nothing until the answer is yes", async () => {
     await press();
-    assert.match(document.body.textContent ?? "", /Clear every tick\?/);
+    assert.match(document.querySelector('[role="alertdialog"]')?.textContent ?? "", /Clear every tick\?/);
     assert.deepEqual(writes(), [], "the ticks were cleared before anyone said yes");
-    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    fireEvent.click(dialog().getByRole("button", { name: "Clear" }));
     await eventually(() => assert.equal(net.sent("POST /api/pco/checklist/clear").length > 0, true, "confirming never cleared them"));
   });
 
   it("cancelling clears nothing", async () => {
     await press();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(dialog().getByRole("button", { name: "Cancel" }));
     await settle();
     assert.deepEqual(writes(), []);
   });

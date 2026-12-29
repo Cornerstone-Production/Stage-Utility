@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import * as dgram from "node:dgram";
 import { afterEach, test, type TestContext } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { udpPort } from "./fixtures/free-port.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { DuplicateCheck } from "../types/kiosk.js";
@@ -42,7 +42,7 @@ const options = (port: number, onCheck?: (s: DuplicateCheck) => void) => ({
 });
 
 test("a port that will not bind reaches the duplicate check as failed, with the reason", async (t) => {
-  const lines = captureConsole(t, "warn", "log");
+  const said = recordConsole(t);
   const err = Object.assign(new Error("bind EADDRINUSE 0.0.0.0:8789"), { code: "EADDRINUSE" });
   const port = await udpPort();
   catchSockets(t, err);
@@ -51,11 +51,12 @@ test("a port that will not bind reaches the duplicate check as failed, with the 
   await new Promise((r) => setImmediate(r));
   assert.equal(told.at(-1)?.check.state, "failed", `the Screens page was never told discovery failed; told ${JSON.stringify(told)}`);
   assert.match(told.at(-1)?.check.reason ?? "", /EADDRINUSE/);
+  const lines = said.text("warn", "log");
   assert.ok(lines.some((l) => l.startsWith("[kiosk-responder] socket error")), JSON.stringify(lines));
 });
 
 test("a late error from a socket already stopped does not take down the one that replaced it", async (t) => {
-  const lines = captureConsole(t, "warn", "log");
+  const said = recordConsole(t);
   const port = await udpPort();
   const sockets = catchSockets(t);
   const told: DuplicateCheck[] = [];
@@ -67,6 +68,7 @@ test("a late error from a socket already stopped does not take down the one that
   sockets[0].emit("error", new Error("late error on the old socket"));
   await new Promise((r) => setImmediate(r));
   assert.notEqual(told.at(-1)?.check.state, "failed", "the old socket's error marked the new responder failed");
+  const lines = said.text("warn", "log");
   assert.ok(lines.some((l) => l.startsWith("[kiosk-responder] error on a socket already stopped") && l.includes("late error")), JSON.stringify(lines));
   // Still listening: the new socket answers a probe.
   t.mock.restoreAll();
@@ -83,7 +85,9 @@ test("a late error from a socket already stopped does not take down the one that
 });
 
 test("a probe whose handling throws is logged on [kiosk-responder], never an unhandled rejection", async (t) => {
-  const lines = captureConsole(t, "warn", "log", "error");
+  const said = recordConsole(t);
+  // The loop below waits on it, so it is read each time, not once.
+  const lines = () => said.text("warn", "log", "error");
   const { kioskDevicesStore } = await import("./kiosk-devices-store.js");
   t.mock.method(kioskDevicesStore, "load", async () => {
     throw new Error("bindings read failed");
@@ -100,12 +104,12 @@ test("a probe whose handling throws is logged on [kiosk-responder], never an unh
   const { encodeProbe } = await import("./kiosk-discovery.js");
   client.send(encodeProbe({ id: "throwing-probe", macs: ["02:00:00:00:00:09"], hostname: "pi", os: "linux" }), port, "127.0.0.1");
   const until = Date.now() + 1000;
-  while (!lines.some((l) => l.includes("bindings read failed")) && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
+  while (!lines().some((l) => l.includes("bindings read failed")) && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
   await new Promise((r) => setTimeout(r, 20));
   await new Promise<void>((resolve) => client.close(() => resolve()));
   assert.deepEqual(unhandled, [], "a datagram from the LAN raised an unhandled rejection");
   assert.ok(
-    lines.some((l) => l.startsWith("[kiosk-responder]") && l.includes("bindings read failed")),
-    `the failure was not logged on [kiosk-responder]; saw ${JSON.stringify(lines)}`,
+    lines().some((l) => l.startsWith("[kiosk-responder]") && l.includes("bindings read failed")),
+    `the failure was not logged on [kiosk-responder]; saw ${JSON.stringify(lines())}`,
   );
 });

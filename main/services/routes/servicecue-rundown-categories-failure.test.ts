@@ -12,6 +12,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { setPcoAccount } from "../fixtures/pco-request.js";
 import type { PcoReadCache } from "../pco-read-cache.js";
@@ -27,7 +28,6 @@ const { pcoLive } = await import("../pco-live.js");
 const { pcoServicesApi } = await import("../pco-services-api.js");
 const { appSource } = await import("../servicecue-publisher-instance.js");
 const { callRoute } = await import("./route-harness.js");
-const { captureConsole } = await import("../fixtures/capture-console.js");
 const { OutageLog } = await import("../repeat-log.js");
 
 type Mutable = {
@@ -82,7 +82,7 @@ const itemsRoute = () => callRoute(historyRoutes, "/api/pco/plan-items", { metho
 
 describe("a rundown whose note categories cannot be read", () => {
   it("still answers the ServiceCue page with its items and the columns they use", async (t) => {
-    captureConsole(t, "warn", "log", "error");
+    recordConsole(t);
     categoriesFail = true;
     const res = await rundownRoute();
     assert.equal(res.status, 200, `the rundown failed with the categories: ${JSON.stringify(res.json)}`);
@@ -93,7 +93,7 @@ describe("a rundown whose note categories cannot be read", () => {
   });
 
   it("still answers the public page's publisher, which reads the same rundown", async (t) => {
-    captureConsole(t, "warn", "log", "error");
+    recordConsole(t);
     categoriesFail = true;
     const r = await appSource.rundown(TYPE, null);
     assert.deepEqual(r.items.map((i) => i.id), ["1", "2"]);
@@ -101,7 +101,7 @@ describe("a rundown whose note categories cannot be read", () => {
   });
 
   it("still answers the current plan's items", async (t) => {
-    captureConsole(t, "warn", "log", "error");
+    recordConsole(t);
     categoriesFail = true;
     const res = await itemsRoute();
     assert.equal(res.status, 200, `the plan items failed with the categories: ${JSON.stringify(res.json)}`);
@@ -111,7 +111,7 @@ describe("a rundown whose note categories cannot be read", () => {
   });
 
   it("keeps the last order Planning Center gave while the read fails, so columns do not reshuffle", async (t) => {
-    captureConsole(t, "warn", "log", "error");
+    recordConsole(t);
     assert.deepEqual((await appSource.rundown(TYPE, null)).noteCategories, ["Audio", "Vocals"]);
     categoriesFail = true;
     assert.deepEqual((await appSource.rundown(TYPE, null)).noteCategories, ["Audio", "Vocals"]);
@@ -119,12 +119,13 @@ describe("a rundown whose note categories cannot be read", () => {
   });
 
   it("says so on [pco] once per outage, not once per poll", async (t) => {
-    const lines = captureConsole(t, "warn", "log", "error");
+    const heard = recordConsole(t);
     categoriesFail = true;
     await rundownRoute();
     await rundownRoute();
     await appSource.rundown(TYPE, null);
     await itemsRoute();
+    const lines = heard.text("warn", "log", "error");
     const failed = lines.filter((l) => l.includes("[pco] note categories for service type"));
     assert.equal(failed.length, 1, `one outage, one line: ${JSON.stringify(lines)}`);
     assert.match(failed[0]!, /429/);

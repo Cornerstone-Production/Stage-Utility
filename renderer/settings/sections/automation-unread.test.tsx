@@ -7,16 +7,16 @@
 // log and the Access tokens did the same with "Nothing yet" and "0 tokens".
 //
 // Driven through the real page and the real api.ts client; only the network is stood in for.
-// Every name below is INVENTED. NOTHING BELOW PASSES A DOM NODE
-// AS AN ASSERT OPERAND (see test-dom.ts).
+// Every name below is INVENTED.
 //
 // NOT unit-tested here: that the spinner turns and the Retry button sits under its reason with
 // the right spacing (jsdom loads no stylesheet), checked in a browser.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, resetClientCaches, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 import { rule } from "../../test-fixtures/automation-rules.js";
@@ -24,10 +24,7 @@ import { rule } from "../../test-fixtures/automation-rules.js";
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { client, render, cleanup, fireEvent, screen, within } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
 const REGISTRY = { triggers: [], conditions: [], actions: [] };
@@ -63,17 +60,17 @@ const net = fakeNetwork({
   "GET /api/state": {},
 });
 
-let client: InstanceType<typeof QueryClient> | null = null;
-async function mount(tab: string) {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab })),
-    ),
-  );
+/** The page of the latest mount: what the page says is looked for inside it, and what it must not say in the whole document. */
+let page: HTMLElement;
+async function mount(tab: NonNullable<Parameters<typeof AutomationSection>[0]["tab"]>): Promise<void> {
+  page = render(<AutomationSection tab={tab} />).container;
   await settle({ turns: 6, ms: 20 });
+}
+
+/** A second load in the same test: the page is gone and the cache with it, as a fresh client would have it. */
+function unmount(): void {
+  cleanup();
+  client().clear();
 }
 
 beforeEach(async () => {
@@ -81,37 +78,33 @@ beforeEach(async () => {
   await resetClientCaches();
   net.requests.length = 0;
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
-const text = () => document.body.textContent ?? "";
-const retry = () => screen.queryByRole("button", { name: "Retry" });
+/** What the page says, and what the whole document says: the second is for "it does not say". */
+const pageText = () => page.textContent ?? "";
+const bodyText = () => document.body.textContent ?? "";
+/** The Retry the page offers, and one anywhere: the second is for "there is none". */
+const retry = () => within(page).queryByRole("button", { name: "Retry" });
+const retryAnywhere = () => screen.queryByRole("button", { name: "Retry" });
 const hasEmptyMessage = () => document.querySelector("[data-empty]") !== null;
-const tabBody = (tab: string) => document.querySelector(`[data-automation-tab="${tab}"]`);
+const tabBody = (tab: string) => page.querySelector(`[data-automation-tab="${tab}"]`);
+const tabBodyAnywhere = (tab: string) => document.querySelector(`[data-automation-tab="${tab}"]`);
 
 describe("while the reads are out", () => {
   for (const tab of ["commands", "rules", "search"]) {
     test(`${tab}: a spinner, not an empty list`, async () => {
       answers.registry = "pending";
       await mount(tab);
-      assert.equal(document.querySelector(".animate-spin") !== null, true, "no spinner while the registry is out");
+      assert.equal(page.querySelector(".animate-spin") !== null, true, "no spinner while the registry is out");
       assert.equal(hasEmptyMessage(), false, "a read still out is drawn as an empty setup");
-      assert.equal(tabBody(tab) === null, true, "the tab's body is drawn before its reads answered");
+      assert.equal(tabBodyAnywhere(tab) === null, true, "the tab's body is drawn before its reads answered");
     });
   }
 
   test("Simulate is off and the note is not written until the rules are read", async () => {
     answers.rules = "pending";
     await mount("commands");
-    assert.equal(screen.getByLabelText("Simulate mode").hasAttribute("disabled"), true, "Simulate is live over an unread value");
+    assert.equal(within(page).getByLabelText("Simulate mode").hasAttribute("disabled"), true, "Simulate is live over an unread value");
     assert.equal(document.querySelector("[data-automation-note]") === null, true, "a mode is stated before it is read");
   });
 });
@@ -121,8 +114,8 @@ describe("the registry could not be read", () => {
     test(`${tab}: says so with the reason and a Retry, and is not empty`, async () => {
       answers.registry = "fails";
       await mount(tab);
-      assert.match(text(), /Couldn’t load the automation registry\./);
-      assert.match(text(), new RegExp(FAIL_REASON));
+      assert.match(pageText(), /Couldn’t load the automation registry\./);
+      assert.match(pageText(), new RegExp(FAIL_REASON));
       assert.equal(retry() !== null, true, "no Retry");
       assert.equal(hasEmptyMessage(), false, "a failed read is drawn as an empty setup");
     });
@@ -131,17 +124,17 @@ describe("the registry could not be read", () => {
   test("activity and access read neither and still work", async () => {
     answers.registry = "fails";
     await mount("activity");
-    assert.match(text(), /0 recent/);
-    cleanup();
+    assert.match(pageText(), /0 recent/);
+    unmount();
     await mount("access");
-    assert.match(text(), /Calling commands/);
+    assert.match(pageText(), /Calling commands/);
   });
 
   test("Retry reads it again and the list comes up", async () => {
     answers.registry = "fails";
     await mount("commands");
     answers.registry = REGISTRY;
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Retry" }));
     await eventually(() => assert.equal(tabBody("commands") !== null, true, "Retry did not bring the tab up"));
   });
 
@@ -159,18 +152,18 @@ describe("the rules could not be read", () => {
     test(`${tab}: says so, and does not say there are none`, async () => {
       answers.rules = "fails";
       await mount(tab);
-      assert.match(text(), /Couldn’t load the automation rules\./);
-      assert.match(text(), new RegExp(FAIL_REASON));
+      assert.match(pageText(), /Couldn’t load the automation rules\./);
+      assert.match(pageText(), new RegExp(FAIL_REASON));
       assert.equal(retry() !== null, true, "no Retry");
       assert.equal(hasEmptyMessage(), false, "a failed read is drawn as no rules");
-      assert.doesNotMatch(text(), /No commands yet|No automatic rules yet/);
+      assert.doesNotMatch(bodyText(), /No commands yet|No automatic rules yet/);
     });
   }
 
   test("Disarm all still disarms: it is the stop, whatever the mode is", async () => {
     answers.rules = "fails";
     await mount("commands");
-    fireEvent.click(screen.getByRole("button", { name: /Disarm all/ }));
+    fireEvent.click(within(page).getByRole("button", { name: /Disarm all/ }));
     await settle();
     assert.deepEqual(net.sent("POST /api/automation/settings").map((r) => r.body), [{ disarmed: true }]);
   });
@@ -178,7 +171,7 @@ describe("the rules could not be read", () => {
   test("the header does not claim a mode, and no tab claims a count of nothing", async () => {
     answers.rules = "fails";
     await mount("commands");
-    assert.equal(screen.getByLabelText("Simulate mode").hasAttribute("disabled"), true);
+    assert.equal(within(page).getByLabelText("Simulate mode").hasAttribute("disabled"), true);
     assert.equal(document.querySelector("[data-automation-note]") === null, true, "a mode is stated over a failed read");
     const tabs = screen.getAllByRole("tab").map((t) => t.textContent ?? "");
     assert.deepEqual(
@@ -200,16 +193,16 @@ describe("the rules could not be read", () => {
     answers.rules = "fails";
     await mount("commands");
     answers.rules = RULES;
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Retry" }));
     await eventually(() => assert.equal(tabBody("commands") !== null, true, "Retry did not bring the tab up"));
-    assert.equal(retry() === null, true);
-    assert.equal(screen.getByLabelText("Simulate mode").hasAttribute("disabled"), false);
+    assert.equal(retryAnywhere() === null, true);
+    assert.equal(within(page).getByLabelText("Simulate mode").hasAttribute("disabled"), false);
   });
 });
 
 describe("a list already read, when a later read is out or fails", () => {
   const readAgain = async (key: string) => {
-    void client!.invalidateQueries({ queryKey: [key] });
+    void client().invalidateQueries({ queryKey: [key] });
     await settle({ turns: 6, ms: 20 });
   };
 
@@ -219,15 +212,15 @@ describe("a list already read, when a later read is out or fails", () => {
       answers.rules = how;
       await readAgain("automation:rules");
       assert.equal(tabBody("rules") !== null, true, "the rules went away");
-      assert.equal(retry() === null, true, "a failure replaced the rules");
+      assert.equal(retryAnywhere() === null, true, "a failure replaced the rules");
     });
 
     test(`the Activity log stays on screen (${how})`, async () => {
       await mount("activity");
       answers.log = how;
       await readAgain("automation:log");
-      assert.match(text(), /0 recent/, "the log went away");
-      assert.equal(retry() === null, true, "a failure replaced the log");
+      assert.match(pageText(), /0 recent/, "the log went away");
+      assert.equal(retryAnywhere() === null, true, "a failure replaced the log");
     });
   }
 });
@@ -241,9 +234,9 @@ describe("Cmd-F while the page is still loading", () => {
     await mount("commands");
     cmdF();
     await settle();
-    assert.equal(tabBody("search") === null, true, "precondition: Search is drawn before the rules are read");
+    assert.equal(tabBodyAnywhere("search") === null, true, "precondition: Search is drawn before the rules are read");
     answers.rules = RULES;
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Retry" }));
     await eventually(() => assert.equal(tabBody("search") !== null, true));
     assert.equal(focused(), "INPUT", "the cursor is not in the Search box");
   });
@@ -253,11 +246,11 @@ describe("Cmd-F while the page is still loading", () => {
     await mount("commands");
     cmdF();
     await settle();
-    fireEvent.click(screen.getByRole("tab", { name: /Rules/ }));
+    fireEvent.click(within(page).getByRole("tab", { name: /Rules/ }));
     answers.rules = RULES;
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Retry" }));
     await eventually(() => assert.equal(tabBody("rules") !== null, true));
-    screen.getByRole("tab", { name: /Rules/ }).focus();
+    within(page).getByRole("tab", { name: /Rules/ }).focus();
     fireEvent.keyDown(document.activeElement!, { key: "End" }); // the arrow keys' move, which leaves focus on the strip
     await settle();
     assert.notEqual(focused(), "INPUT", "the strip lost focus to the Search box");
@@ -269,7 +262,7 @@ describe("the Activity log and the Access tokens", () => {
     answers.log = "fails";
     answers.tokens = "fails";
     await mount("activity");
-    cleanup();
+    unmount();
     await mount("access");
     for (const [tag, what] of [["automation", /the activity log/], ["companion", /the access tokens/]] as const) {
       assert.equal(net.logs.filter((l) => l.tag === tag && what.test(l.message)).length, 1, JSON.stringify(net.logs));
@@ -279,20 +272,20 @@ describe("the Activity log and the Access tokens", () => {
   test("a failed log read is not 'Nothing yet', and Retry brings it up", async () => {
     answers.log = "fails";
     await mount("activity");
-    assert.match(text(), /Couldn’t load the activity log\./);
-    assert.doesNotMatch(text(), /Nothing yet|0 recent/);
+    assert.match(pageText(), /Couldn’t load the activity log\./);
+    assert.doesNotMatch(bodyText(), /Nothing yet|0 recent/);
     answers.log = { entries: [] };
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await eventually(() => assert.match(text(), /0 recent/));
+    fireEvent.click(within(page).getByRole("button", { name: "Retry" }));
+    await eventually(() => assert.match(pageText(), /0 recent/));
   });
 
   test("a failed token read is not '0 tokens', and Retry brings it up", async () => {
     answers.tokens = "fails";
     await mount("access");
-    assert.match(text(), /Couldn’t load the access tokens\./);
-    assert.doesNotMatch(text(), /0 tokens/);
+    assert.match(pageText(), /Couldn’t load the access tokens\./);
+    assert.doesNotMatch(bodyText(), /0 tokens/);
     answers.tokens = { tokens: [] };
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await eventually(() => assert.match(text(), /0 tokens/));
+    fireEvent.click(within(page).getByRole("button", { name: "Retry" }));
+    await eventually(() => assert.match(pageText(), /0 tokens/));
   });
 });

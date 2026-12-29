@@ -1,12 +1,11 @@
 // New server id on the Server id row: offered only while another server answers
 // with this id, behind a confirm, and it really sends the request.
-//
-// Nothing below passes a DOM node to assert: every query is coerced first.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import type { SectionHandlers } from "../types.js";
 import type { ServerIdentity } from "@main/types/kiosk";
@@ -15,12 +14,9 @@ import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, within } = await import("@testing-library/react");
+const { render, screen, fireEvent, within } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { AdvancedSection } = await import("./advanced-section.js");
-const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
 const OWN = "3f2a9c1e-5b7d-4e21-9a0c-6d8e2f41b7a3";
@@ -53,50 +49,42 @@ const net = fakeNetwork({
 });
 const newIdPosts = () => net.sent("POST /api/server-id/new").length;
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 afterEach(() => {
-  cleanup();
   __resetReplayCacheForTests();
   net.requests.length = 0;
 });
 
 function mount(serverIdentity: ServerIdentity) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
   return render(
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(AdvancedSection, {
-          tab: "network",
-          stageState: { kioskDiscovery: true, serverIdentity, timezone: "UTC" } as unknown as StageState,
-          updateStatus: null,
-          handlers: {} as unknown as SectionHandlers,
-        }),
-        React.createElement(ConfirmHost),
-        React.createElement(Toaster),
-      ),
-    ),
+    React.createElement(AdvancedSection, {
+      tab: "network",
+      stageState: { kioskDiscovery: true, serverIdentity, timezone: "UTC" } as unknown as StageState,
+      updateStatus: null,
+      handlers: {} as unknown as SectionHandlers,
+    }),
   );
 }
 
-const button = () => screen.queryByRole("button", { name: "New server id…" });
+const NAME = "New server id…";
+/** The button as the page draws it, and not as a toast could. */
+const offered = (page: ReturnType<typeof mount>) => within(page.container).queryByRole("button", { name: NAME });
+/** Any button of that name on the screen: the check that it is not offered. */
+const anywhere = () => screen.queryByRole("button", { name: NAME });
 
 describe("New server id", () => {
   test("is not offered while no other server answers with this id", async () => {
-    mount({ id: OWN, check: { state: "ok", at: 1 }, duplicates: [] });
+    const page = mount({ id: OWN, check: { state: "ok", at: 1 }, duplicates: [] });
     await settle();
-    await eventually(() => assert.ok(document.querySelector('[data-setting-id="server-id"]')));
-    assert.equal(button() === null, true);
+    await eventually(() => assert.ok(page.container.querySelector('[data-setting-id="server-id"]')));
+    assert.equal(anywhere() === null, true);
   });
 
   test("WHILE ONE DOES: offered, confirmed, and sent", async () => {
-    mount({ id: OWN, check: { state: "ok", at: 1 }, duplicates: [{ address: "192.168.1.60", since: 1 }] });
+    const page = mount({ id: OWN, check: { state: "ok", at: 1 }, duplicates: [{ address: "192.168.1.60", since: 1 }] });
     await settle();
     fireEvent.click(await eventually(() => {
-      const b = button();
+      const b = offered(page);
       assert.ok(b, "no New server id button while another server has this id");
       return b;
     }));
@@ -109,9 +97,9 @@ describe("New server id", () => {
   });
 
   test("cancelled, sends nothing", async () => {
-    mount({ id: OWN, check: { state: "ok", at: 1 }, duplicates: [{ address: "192.168.1.60", since: 1 }] });
+    const page = mount({ id: OWN, check: { state: "ok", at: 1 }, duplicates: [{ address: "192.168.1.60", since: 1 }] });
     await settle();
-    fireEvent.click(await eventually(() => button()!));
+    fireEvent.click(await eventually(() => offered(page)!));
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await settle();

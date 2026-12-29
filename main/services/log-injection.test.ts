@@ -47,38 +47,37 @@ import ts from "typescript";
 
 import { consoleCalls, describeOffender, formatStringOffenders, logOffenders } from "./console-scan.js";
 import { REPO, scanSource } from "./fixtures/ast-scan.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { scrub, scrubError } from "./scrub.js";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
+// The console's own writes, seen by the first describe below, are in place before initLogCapture wraps them.
+const said = recordConsole();
+
 tempDataDir("log-injection-");
 const { addLogLine, getLogLines, initLogCapture } = await import("./log-buffer.js");
 const { flushLogQueue, initLogPersistence, readServerLogTail, serverLogPath } = await import("./log-persist.js");
 
 describe("every console line is one record, whatever file logs it", () => {
-  // The real capture path, as server.ts installs it, with the console's own
-  // writes replaced by a spy first so what reaches stdout is seen too.
-  const written: unknown[][] = [];
-  for (const level of ["log", "info", "warn", "error"] as const) {
-    console[level] = (...args: unknown[]) => {
-      written.push(args);
-    };
-  }
+  // The real capture path, as server.ts installs it, over the recorder (above), so
+  // what reaches stdout is seen too.
   initLogCapture();
   initLogPersistence();
 
   /** Log through the patched console; what /log, stdout and server.log then hold. */
   function logged(calls: Array<[keyof Pick<Console, "log" | "info" | "warn" | "error">, unknown[]]>) {
     const fromBuffer = getLogLines().length;
-    const fromStdout = written.length;
+    const fromStdout = said.lines.length;
     const fromDisk = readServerLogTail().length;
     for (const [level, args] of calls) console[level](...args);
     flushLogQueue();
     return {
       buffer: getLogLines().slice(fromBuffer).map((l) => l.msg),
-      stdout: written.slice(fromStdout),
+      // Not debug: initLogCapture leaves it alone, so a line written there would never have been captured.
+      stdout: said.lines.slice(fromStdout).filter((l) => l.level !== "debug").map((l) => l.args),
       disk: readServerLogTail().slice(fromDisk).map((l) => l.msg),
     };
   }

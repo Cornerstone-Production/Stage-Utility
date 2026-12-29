@@ -22,7 +22,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { until } from "./fixtures/within.js";
 import { killIfStillOurs, ownProcess, pidOrThrow } from "./fixtures/own-process.js";
 
@@ -252,7 +252,7 @@ describe("the schedule applies only what it can read has not failed here", () =>
 
   for (const row of ROWS) {
     it(row.name, async (t: TestContext) => {
-      const lines = captureConsole(t, "log", "warn", "error");
+      const said = recordConsole(t);
       const { u, s } = await row.arrange(t);
       const decision = autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: s.behind, updating: false, serviceLive: false, windowUntil: null, owed: true, blocked: s.autoApplyBlocked ?? null, now: { weekday: 0, hour: 3 } });
       const seen = `blocked=${JSON.stringify(s.autoApplyBlocked)} behind=${s.behind} target=${s.targetTag} failedUpdate=${JSON.stringify(s.failedUpdate)}`;
@@ -260,7 +260,7 @@ describe("the schedule applies only what it can read has not failed here", () =>
       assert.deepEqual(s.autoApplyBlocked, row.blocked, `blocked: ${seen}`);
       const panel = !s.failedUpdate ? "none" : s.failedUpdate.unfinished ? "unfinished" : "failed";
       assert.equal(panel, row.panel, `panel: ${seen}`);
-      if (row.log) assert.ok(lines.some((l) => row.log!.test(l)), `no line ${row.log}: ${JSON.stringify(lines)}`);
+      if (row.log) assert.ok(said.text("log", "warn", "error").some((l) => row.log!.test(l)), `no line ${row.log}: ${JSON.stringify(said.text("log", "warn", "error"))}`);
       const before = w.spawns;
       if (row.works === true) {
         await u.applyUpdate();
@@ -293,7 +293,7 @@ describe("an update record that cannot be read or written", () => {
   });
 
   it("unreadable: every press refused with the card's sentence, said once; after a restart that reads it, the press runs", { skip: NO_MODES }, async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     fs.writeFileSync(NOTICES, "{}");
     fs.chmodSync(NOTICES, 0o000);
     t.after(() => fs.existsSync(NOTICES) && fs.chmodSync(NOTICES, 0o644));
@@ -305,7 +305,7 @@ describe("an update record that cannot be read or written", () => {
     assert.equal(autoApplyWaitSentence(s.autoApplyBlocked!), SAID);
     for (let i = 0; i < 5; i++) await assert.rejects(() => u.applyUpdate(), { message: SAID });
     assert.equal(w.spawns, 0, "a run started with its record unreadable");
-    assert.deepEqual(lines.filter((l) => l.startsWith("[updater] Updates cannot start")), [`[updater] ${SAID}`], "said once per change, not per press");
+    assert.deepEqual(said.text("log", "warn", "error").filter((l) => l.startsWith("[updater] Updates cannot start")), [`[updater] ${SAID}`], "said once per change, not per press");
     fs.chmodSync(NOTICES, 0o644);
     await restart();
     const b = boot();
@@ -316,7 +316,7 @@ describe("an update record that cannot be read or written", () => {
   });
 
   it("unwritable: every press refused with the card's sentence, said once; once it can be written, the press runs", { skip: NO_MODES }, async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     const u = boot();
     await u.checkForUpdate();
     fs.chmodSync(TMP, 0o555);
@@ -327,11 +327,11 @@ describe("an update record that cannot be read or written", () => {
     assert.equal(autoApplyWaitSentence(s.autoApplyBlocked!), SAID);
     for (let i = 0; i < 5; i++) await assert.rejects(() => u.applyUpdate(), { message: SAID });
     assert.equal(w.spawns, 0, "a run started with its record unwritable");
-    assert.deepEqual(lines.filter((l) => l.startsWith("[updater] Updates cannot start")), [`[updater] ${SAID}`], "said once per change, not per press");
+    assert.deepEqual(said.text("log", "warn", "error").filter((l) => l.startsWith("[updater] Updates cannot start")), [`[updater] ${SAID}`], "said once per change, not per press");
     fs.chmodSync(TMP, 0o755);
     await u.applyUpdate();
     assert.equal(w.spawns, 1, "the press did not start a run once the record could be written");
-    assert.ok(lines.includes("[updater] update-notices.json can be read and written again; updates start as usual"), JSON.stringify(lines));
+    assert.ok(said.text("log", "warn", "error").includes("[updater] update-notices.json can be read and written again; updates start as usual"), JSON.stringify(said.text("log", "warn", "error")));
     await settle(u);
   });
 });
@@ -355,7 +355,7 @@ describe("a scheduled apply asks the hold again", () => {
   // The tick decides, then awaits (the announcement; inside applyUpdate the dirty-tree
   // check and the tag lookup). A hold that appears in between stops the scheduled run.
   it("a hold that appears after the schedule decided stops the scheduled run, and only it", async (t: TestContext) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const u = boot();
     const s = await u.checkForUpdate();
     assert.equal(s.autoApplyBlocked, undefined, "held before the hold appeared");
@@ -374,7 +374,7 @@ describe("a scheduled apply asks the hold again", () => {
 
   // The control for the rows around it: nothing arrives, and the scheduled run applies.
   it("an undisturbed scheduled run applies", async (t: TestContext) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const u = boot();
     await u.checkForUpdate();
     await u.applyUpdate({ scheduled: { tag: NEW } });
@@ -385,7 +385,7 @@ describe("a scheduled apply asks the hold again", () => {
   // The last await before the record and the launch is the probe of the record's folder
   // (recordAttempt). A hold that arrives during it stops the scheduled run too.
   it("a hold that arrives while the record's folder is probed stops the scheduled run", async (t: TestContext) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const u = boot();
     assert.equal((await u.checkForUpdate()).autoApplyBlocked, undefined, "held before the hold appeared");
     const access = fs.promises.access.bind(fs.promises);
@@ -410,7 +410,7 @@ describe("a scheduled apply asks the hold again", () => {
   // the offer on to a newer release during the awaits must not let the scheduled run
   // apply the older one, held by then, on the strength of the newer one's answer.
   it("a scheduled run is not applied when the offer moved on while the release it applies became held", async (t: TestContext) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const u = boot();
     const s = await u.checkForUpdate();
     assert.equal(s.targetTag, NEW);
@@ -694,7 +694,7 @@ for (const kind of ["homebrew", "tarball"] as const) {
 
     for (const row of PACKAGED_ROWS) {
       it(row.name, { timeout: 20_000, skip: row.kinds && !row.kinds.includes(kind) && `a ${row.kinds.join(" or ")} row` }, async (t: TestContext) => {
-        const lines = captureConsole(t, "log", "warn", "error");
+        const said = recordConsole(t);
         const { u, s } = await row.arrange(t);
         const decision = autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: s.behind, updating: false, serviceLive: false, windowUntil: null, owed: true, blocked: s.autoApplyBlocked ?? null, now: { weekday: 0, hour: 3 } });
         const seen = `blocked=${JSON.stringify(s.autoApplyBlocked)} behind=${s.behind} target=${s.targetTag} failedUpdate=${JSON.stringify(s.failedUpdate)} error=${s.error}`;
@@ -704,7 +704,7 @@ for (const kind of ["homebrew", "tarball"] as const) {
         const panel = !s.failedUpdate ? "none" : s.failedUpdate.unfinished ? "unfinished" : "failed";
         assert.equal(panel, row.panel, `panel: ${seen}`);
         row.check?.(s);
-        if (row.log) assert.ok(lines.some((l) => row.log!.test(l)), `no line ${row.log}: ${JSON.stringify(lines)}`);
+        if (row.log) assert.ok(said.text("log", "warn", "error").some((l) => row.log!.test(l)), `no line ${row.log}: ${JSON.stringify(said.text("log", "warn", "error"))}`);
         const before = pw.plans.length;
         await u.applyUpdate();
         assert.equal(pw.plans.length, before + 1, "Update now / Try again did not start a run");

@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { ConnectionLifecycle } from "./integration-base.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 class Probe extends ConnectionLifecycle {
   constructor() {
@@ -32,10 +33,7 @@ class Probe extends ConnectionLifecycle {
 
 test("a success on every poll, faster than the settle window, still ends the outage", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
-  const lines: string[] = [];
-  const { warn, log } = console;
-  console.warn = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
-  console.log = console.warn;
+  const said = recordConsole(t);
   const probe = new Probe();
   try {
     probe.start();
@@ -47,18 +45,14 @@ test("a success on every poll, faster than the settle window, still ends the out
     }
   } finally {
     probe.stop();
-    console.warn = warn;
-    console.log = log;
   }
+  const lines = said.text("log", "warn");
   assert.equal(lines.filter((l) => l.startsWith("[settle-probe] reachable again")).length, 1, JSON.stringify(lines));
 });
 
 test("a failure inside the window still cancels it", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
-  const lines: string[] = [];
-  const { warn, log } = console;
-  console.warn = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
-  console.log = console.warn;
+  const said = recordConsole(t);
   const probe = new Probe();
   try {
     probe.start();
@@ -71,8 +65,7 @@ test("a failure inside the window still cancels it", (t) => {
     }
   } finally {
     probe.stop();
-    console.warn = warn;
-    console.log = log;
   }
+  const lines = said.text("log", "warn");
   assert.equal(lines.filter((l) => l.includes("reachable again")).length, 0, JSON.stringify(lines));
 });

@@ -6,8 +6,10 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { test } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+const said = recordConsole();
 
 const TMP = tempDataDir("stage-servicecue-migration-layouts-save-", { home: true });
 const LAYOUTS = path.join(TMP, "servicecue-layouts.json");
@@ -31,13 +33,14 @@ test("a layouts save landing during the migration is not written over, and the m
     }
     return out;
   };
-  let lines: string[];
+  said.lines.length = 0;
   try {
-    lines = await captureConsoleDuringAsync(["log", "warn", "error"], () => serviceCueLayoutsStore.load());
+    await serviceCueLayoutsStore.load();
   } finally {
     serviceCueRolesStore.update = realUpdate;
   }
   assert.deepEqual((await read<{ id: string }[]>(LAYOUTS)).map((l) => l.id), ["mine"], "the migration wrote over a save");
   // The save above ran its own migration of the legacy file first, and said so once.
+  const lines = said.text("log", "warn", "error");
   assert.equal(lines.filter((l) => /migrated saved layouts/.test(l)).length, 1, lines.join("\n"));
 });

@@ -21,9 +21,11 @@ import assert from "node:assert/strict";
 import { test, describe, after, before } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { recordConsole } from "./fixtures/console-record.js";
 import { until } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+const heard = recordConsole();
 const TMP = tempDataDir("stage-rules-disk-", { home: true });
 
 /**
@@ -215,11 +217,8 @@ AUTOMATION_TRIGGERS["test.throws"] = {
 };
 
 /** What the start-up pass and init said, and what the broadcasts below add. */
-const warned: string[] = [];
-const realWarn = console.warn;
-console.warn = (...args: unknown[]) => {
-  warned.push(args.map(String).join(" "));
-};
+heard.lines.length = 0;
+const warned = (): string[] => heard.text("warn");
 
 /** The start-up Button pass, run as boot runs it: from the store, before the engine. */
 let bootPass: Awaited<ReturnType<typeof runActionButtonMigration>> | Error;
@@ -234,7 +233,6 @@ before(async () => {
 });
 
 after(async () => {
-  console.warn = realWarn;
   process.off("unhandledRejection", onUnhandled);
   // Retries because the engine stays subscribed to the bus for the life of the
   // process and the automation log writes after the last case returns: a plain
@@ -269,23 +267,23 @@ describe("a restored rules file naming prototype members", () => {
 
   test("a rule with no trigger does not stop the start-up pass or init, and is named once", () => {
     assert.ok(!(bootPass instanceof Error), `the start-up Button pass threw: ${errorMessage(bootPass)}`);
-    const said = warned.filter((l) => l.includes('rule "no trigger at all" has no usable trigger'));
-    assert.equal(said.length, 1, `init said:\n${warned.join("\n")}`);
+    const said = warned().filter((l) => l.includes('rule "no trigger at all" has no usable trigger'));
+    assert.equal(said.length, 1, `init said:\n${warned().join("\n")}`);
     const noAction = automationEngine.listRules().find((r) => r.id === "rule-no-action");
     assert.deepEqual(noAction?.action, { id: "", params: {} }, "kept, with a step nothing runs");
   });
 
   test("a switch, cooldown, once-per-service or confirm stored as text is off, kept as saved, and named once", async () => {
-    const said = (name: string, what: string) => warned.filter((l) => l.includes(`rule "${name}" has no usable ${what}`)).length;
-    assert.equal(said("switch as text", "switch"), 1, `init said:\n${warned.join("\n")}`);
-    assert.equal(said("cooldown and once as text", "cooldown, once per service"), 1, `init said:\n${warned.join("\n")}`);
+    const said = (name: string, what: string) => warned().filter((l) => l.includes(`rule "${name}" has no usable ${what}`)).length;
+    assert.equal(said("switch as text", "switch"), 1, `init said:\n${warned().join("\n")}`);
+    assert.equal(said("cooldown and once as text", "cooldown, once per service"), 1, `init said:\n${warned().join("\n")}`);
     const byId = new Map(automationEngine.listRules().map((r) => [r.id, r]));
     assert.equal(byId.get("rule-text-switch")?.enabled, false);
     assert.deepEqual(
       [byId.get("rule-text-flags")?.enabled, byId.get("rule-text-flags")?.cooldownSec, byId.get("rule-text-flags")?.oncePerService],
       [false, 0, false],
     );
-    assert.equal(said("confirm as text", "confirm before running"), 1, `init said:\n${warned.join("\n")}`);
+    assert.equal(said("confirm as text", "confirm before running"), 1, `init said:\n${warned().join("\n")}`);
     assert.deepEqual([byId.get("rule-text-confirm")?.enabled, byId.get("rule-text-confirm")?.confirmRequired], [false, true]);
     const onDisk = JSON.parse(await fs.readFile(path.join(TMP, "automation-rules.json"), "utf-8")) as { id: string; enabled: unknown }[];
     assert.equal(onDisk.find((r) => r.id === "rule-text-switch")?.enabled, "false", "the file was rewritten at load");
@@ -348,10 +346,10 @@ describe("a restored rules file naming prototype members", () => {
     await automationEngine.updateRule("rule-good", { name: "an ordinary rule, renamed" });
     const onDisk = JSON.parse(await fs.readFile(path.join(TMP, "automation-rules.json"), "utf8")) as { id: string; trigger: unknown }[];
     assert.deepEqual(onDisk.find((r) => r.id === "rule-no-trigger")?.trigger, { id: "", params: {} });
-    const before = warned.length;
+    const before = warned().length;
     await automationEngine.init();
     assert.equal(
-      warned.slice(before).filter((l) => l.includes('rule "no trigger at all" has no usable trigger')).length,
+      warned().slice(before).filter((l) => l.includes('rule "no trigger at all" has no usable trigger')).length,
       1,
       "the restart said nothing about the rule with no trigger",
     );
@@ -370,14 +368,14 @@ describe("a restored rules file naming prototype members", () => {
 
   test("a rule that throws is named once, however many broadcasts it throws on", async () => {
     // From the restart in the case above, which starts the count over.
-    const start = warned.length;
+    const start = warned().length;
     // Entries an earlier case wrote are not this case's: count only the ones it adds.
     const before = new Set(automationLog.list());
     for (const mode of ["preservice", "item", "preservice", "item"]) {
       await automationEngine.__handleBroadcast("pco:live", live(mode), Date.now());
     }
-    const said = warned.slice(start).filter((l) => l.includes('rule "trigger that throws" failed: skipped, the other rules still run'));
-    assert.equal(said.length, 1, `said:\n${warned.join("\n")}`);
+    const said = warned().slice(start).filter((l) => l.includes('rule "trigger that throws" failed: skipped, the other rules still run'));
+    assert.equal(said.length, 1, `said:\n${warned().join("\n")}`);
     assert.match(said[0]!, /reading 'threshold'/);
     // And once in the Activity log, where an operator on /automation looks.
     assert.deepEqual(
@@ -450,8 +448,8 @@ describe("a restored rules file naming prototype members", () => {
 describe("malformed time and day values restored from disk", () => {
   const sunday = Date.parse("2026-07-26T19:00:00Z");
 
-  test("a malformed clock window blocks a triggered rule twice and warns once", async (t) => {
-    const warn = t.mock.method(console, "warn", () => {});
+  test("a malformed clock window blocks a triggered rule twice and warns once", async () => {
+    heard.lines.length = 0;
     for (const streaming of [false, true, false, true]) {
       broadcast("obs:status", { connected: true, streaming });
     }
@@ -459,7 +457,7 @@ describe("malformed time and day values restored from disk", () => {
       .filter((entry) => entry.ruleId === "rule-bad-clock").map((entry) => entry.outcome);
     await until(() => outcomes().length >= 2, "both OBS starts to reach the restored clock rule");
     assert.deepEqual(outcomes(), ["condition-not-met", "condition-not-met"]);
-    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), [
+    assert.deepEqual(heard.text("warn"), [
       '[automation] Rule "Restored clock rule" (rule-bad-clock) has invalid values for Time is between.',
     ]);
   });
@@ -467,7 +465,7 @@ describe("malformed time and day values restored from disk", () => {
   test("a malformed day list blocks a called rule on Sunday twice and warns once", async (t) => {
     setAppTimeZone("UTC");
     t.after(() => setAppTimeZone(null));
-    const warn = t.mock.method(console, "warn", () => {});
+    heard.lines.length = 0;
     const results = [];
     for (let i = 0; i < 2; i++) {
       results.push(await automationEngine.callByName("restored_days", { caller: "test", now: sunday }));
@@ -475,7 +473,7 @@ describe("malformed time and day values restored from disk", () => {
     assert.deepEqual(results.map((result) => result.status), [409, 409]);
     const outcomes = automationLog.list().filter((entry) => entry.ruleId === "rule-bad-days");
     assert.deepEqual(outcomes.map((entry) => entry.outcome), ["condition-not-met", "condition-not-met"]);
-    assert.deepEqual(warn.mock.calls.map((call) => String(call.arguments[0])).filter((line) => line.startsWith("[automation]")), [
+    assert.deepEqual(heard.text("warn").filter((line) => line.startsWith("[automation]")), [
       '[automation] Rule "Restored days rule" (rule-bad-days) has invalid values for Day of week is.',
     ]);
   });

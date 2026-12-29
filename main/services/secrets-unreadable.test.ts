@@ -13,7 +13,7 @@ import * as fs from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { beforeEach, describe, test } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-secrets-unreadable-", { home: true });
@@ -47,16 +47,17 @@ describe("a secrets.bin that cannot be used", () => {
     restart();
   });
 
-  test("one that cannot be opened refuses a save with the reason, and is left exactly as it was", { skip: process.getuid?.() === 0 }, async () => {
+  test("one that cannot be opened refuses a save with the reason, and is left exactly as it was", { skip: process.getuid?.() === 0 }, async (t) => {
+    const heard = recordConsole(t);
     await secretsStore.setSecrets("obs", { password: "keep-me" });
     const before = await fs.readFile(BIN);
     await fs.chmod(BIN, 0o000);
     restart();
     try {
-      const lines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
-        assert.deepEqual(await secretsStore.getSecrets("obs"), {});
-        await assert.rejects(secretsStore.setSecrets("obs", { password: "new" }), (err: Error) => refused(err, /could not be read \(EACCES\)/));
-      });
+      heard.lines.length = 0;
+      assert.deepEqual(await secretsStore.getSecrets("obs"), {});
+      await assert.rejects(secretsStore.setSecrets("obs", { password: "new" }), (err: Error) => refused(err, /could not be read \(EACCES\)/));
+      const lines = heard.text("log", "warn", "error");
       const said = lines.filter((l) => l.startsWith("[encryption]"));
       assert.equal(said.length, 1, lines.join("\n"));
       assert.match(said[0]!, /permissions/);
@@ -69,13 +70,14 @@ describe("a secrets.bin that cannot be used", () => {
     assert.deepEqual(await secretsStore.getSecrets("obs"), { password: "keep-me" }, "fixing the permissions recovers in place");
   });
 
-  test("one that decrypts to something not an object is set aside by rename, said where, and the save then lands", async () => {
+  test("one that decrypts to something not an object is set aside by rename, said where, and the save then lands", async (t) => {
+    const heard = recordConsole(t);
     const damaged = await getEncryptionBackend().encrypt("[1, 2]");
     await fs.writeFile(BIN, damaged);
-    const lines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
-      assert.deepEqual(await secretsStore.getSecrets("obs"), {});
-      await secretsStore.setSecrets("obs", { password: "new" });
-    });
+    heard.lines.length = 0;
+    assert.deepEqual(await secretsStore.getSecrets("obs"), {});
+    await secretsStore.setSecrets("obs", { password: "new" });
+    const lines = heard.text("log", "warn", "error");
     const kept = await aside();
     assert.equal(kept.length, 1);
     assert.deepEqual(await fs.readFile(path.join(TMP, kept[0]!)), damaged, "the damaged bytes are kept whole");
@@ -86,7 +88,8 @@ describe("a secrets.bin that cannot be used", () => {
     assert.deepEqual(await secretsStore.getSecrets("obs"), { password: "new" });
   });
 
-  test("a damaged one whose rename fails refuses the save, never writing over it", async () => {
+  test("a damaged one whose rename fails refuses the save, never writing over it", async (t) => {
+    recordConsole(t);
     const damaged = await getEncryptionBackend().encrypt("[1, 2]");
     await fs.writeFile(BIN, damaged);
     assert.deepEqual(await secretsStore.getSecrets("obs"), {});
@@ -97,9 +100,7 @@ describe("a secrets.bin that cannot be used", () => {
     };
     syncBuiltinESMExports();
     try {
-      await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
-        await assert.rejects(secretsStore.setSecrets("obs", { password: "new" }), (err: Error) => refused(err, /could not be set aside/));
-      });
+      await assert.rejects(secretsStore.setSecrets("obs", { password: "new" }), (err: Error) => refused(err, /could not be set aside/));
     } finally {
       fsp.rename = realRename;
       syncBuiltinESMExports();

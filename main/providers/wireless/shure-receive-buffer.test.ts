@@ -19,7 +19,7 @@ import { describe, it } from "node:test";
 import type { ChannelState } from "./device-provider-base.js";
 import { SHURE_MAX_RECEIVE_BUFFER } from "./shure-base.js";
 import { ShureUlxd } from "./shure-ulxd.js";
-import { captureConsole } from "../../services/fixtures/capture-console.js";
+import { recordConsole } from "../../services/fixtures/console-record.js";
 
 type Inner = {
   handleData(chunk: string): void;
@@ -42,7 +42,7 @@ function flood(p: Inner, chars: number): void {
 
 describe("a Shure receive buffer", () => {
   it("is dropped past its cap, with a line saying so", (t) => {
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const p = fresh();
     p.handleData("< ");
     flood(p, SHURE_MAX_RECEIVE_BUFFER * 3);
@@ -50,13 +50,14 @@ describe("a Shure receive buffer", () => {
       p.receiveBuffer.length <= SHURE_MAX_RECEIVE_BUFFER,
       `the buffer grew to ${p.receiveBuffer.length} chars with no frame end in sight`,
     );
-    const overflow = lines.filter((l) => /receive buffer/.test(l));
-    assert.equal(overflow.length, 1, `expected one overflow line per run, saw: ${JSON.stringify(lines)}`);
+    const warns = said.text("warn");
+    const overflow = warns.filter((l) => /receive buffer/.test(l));
+    assert.equal(overflow.length, 1, `expected one overflow line per run, saw: ${JSON.stringify(warns)}`);
     assert.match(overflow[0], /^\[shure:shure-ulxd\] /);
   });
 
   it("does not parse the tail of the dropped run as a frame", (t) => {
-    captureConsole(t, "warn", "log");
+    recordConsole(t);
     const p = fresh();
     // One chunk past the cap, so the drop leaves the buffer empty and the next
     // chunk is all that remains of the run. Flooded in smaller chunks, some
@@ -74,13 +75,12 @@ describe("a Shure receive buffer", () => {
   });
 
   it("leaves ordinary traffic alone", (t) => {
-    const lines = captureConsole(t, "warn");
-    captureConsole(t, "log");
+    const said = recordConsole(t);
     const p = fresh();
     // A frame split across chunks is the normal case, not an overflow.
     p.handleData("< REP 2 CHAN_NAME {Spl");
     p.handleData("it} >");
     assert.equal(p.channelStates.get(2)?.name, "Split");
-    assert.equal(lines.filter((l) => /receive buffer/.test(l)).length, 0);
+    assert.equal(said.text("warn").filter((l) => /receive buffer/.test(l)).length, 0);
   });
 });

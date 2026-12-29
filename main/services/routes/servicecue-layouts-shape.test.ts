@@ -7,7 +7,8 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it, mock } from "node:test";
+import { describe, it } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const dir = tempDataDir("stage-servicecue-layout-shape-", { home: true });
@@ -52,19 +53,16 @@ describe("a ServiceCue layout already stored in a shape no reader takes", () => 
 });
 
 describe("the line about a stored layout the reader skips", () => {
-  it("is not written again when layouts are added ahead of it", async () => {
+  it("is not written again when layouts are added ahead of it", async (t) => {
     // Runs after the first read, which wrote it once.
-    const warn = mock.method(console, "warn", () => undefined);
-    try {
-      for (const n of [2, 3]) {
-        const layouts = Array.from({ length: n }, (_, i) => ({ id: `ahead${i}`, name: `Ahead ${i}`, order: i, columnRoles: [] }));
-        await callRoute(serviceCueRoutes, "/api/servicecue/layouts", { method: "POST", body: { layouts } });
-        await callRoute(serviceCueRoutes, "/api/servicecue/layouts");
-      }
-      assert.deepEqual(warn.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.includes("no reader takes")), []);
-    } finally {
-      warn.mock.restore();
+    const said = recordConsole(t);
+    for (const n of [2, 3]) {
+      const layouts = Array.from({ length: n }, (_, i) => ({ id: `ahead${i}`, name: `Ahead ${i}`, order: i, columnRoles: [] }));
+      await callRoute(serviceCueRoutes, "/api/servicecue/layouts", { method: "POST", body: { layouts } });
+      await callRoute(serviceCueRoutes, "/api/servicecue/layouts");
     }
+    // At every level: a check that a line is not there.
+    assert.deepEqual(said.matching("no reader takes"), []);
   });
 });
 
@@ -88,24 +86,21 @@ describe("a view pinned to a stored layout the reader skips", () => {
 });
 
 describe("reading the layouts after a save", () => {
-  it("writes nothing: a read rewrites the file only when a migration or a slug changed it", async () => {
+  it("writes nothing: a read rewrites the file only when a migration or a slug changed it", async (t) => {
     // Watched from before the save: the save's own orphan sweep reads the list, and a read that
     // rewrote the file would do it there, inside the POST, where a watch opened after it misses it.
-    const log = mock.method(console, "log", () => undefined);
-    try {
-      const r = await callRoute(serviceCueRoutes, "/api/servicecue/layouts", {
-        method: "POST",
-        body: { layouts: [{ id: "n1", name: "Layout 1", order: 0, columnRoles: [], showMaxSpl: false, autoNamed: true }] },
-      });
-      assert.equal(r.status, 200, r.body);
-      const before = readFileSync(file, "utf8");
-      await callRoute(serviceCueRoutes, "/api/servicecue/layouts");
-      await callRoute(serviceCueRoutes, "/api/servicecue/layouts");
-      assert.equal(readFileSync(file, "utf8"), before, "a read wrote the layouts file");
-      assert.deepEqual(log.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.includes("migrated")), [], "a read after a save rewrote the file");
-    } finally {
-      log.mock.restore();
-    }
+    const said = recordConsole(t);
+    const r = await callRoute(serviceCueRoutes, "/api/servicecue/layouts", {
+      method: "POST",
+      body: { layouts: [{ id: "n1", name: "Layout 1", order: 0, columnRoles: [], showMaxSpl: false, autoNamed: true }] },
+    });
+    assert.equal(r.status, 200, r.body);
+    const before = readFileSync(file, "utf8");
+    await callRoute(serviceCueRoutes, "/api/servicecue/layouts");
+    await callRoute(serviceCueRoutes, "/api/servicecue/layouts");
+    assert.equal(readFileSync(file, "utf8"), before, "a read wrote the layouts file");
+    // At every level: a check that a line is not there.
+    assert.deepEqual(said.matching("migrated"), [], "a read after a save rewrote the file");
   });
 });
 

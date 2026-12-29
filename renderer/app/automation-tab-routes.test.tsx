@@ -18,24 +18,18 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, screen, fireEvent, act } = await appProviders();
 const { RouterProvider, createRootRoute, createRoute, createRouter, createMemoryHistory, Outlet } = await import("@tanstack/react-router");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { __resetReplayCacheForTests } = await import("../lib/api.js");
 const { AutomationRoute, AutomationTabRoute } = await import("./settings-routes.js");
 const { ALL_DESTINATIONS, NESTED_ROUTES } = await import("./destinations.js");
 
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 const REGISTRY = {
   triggers: [
@@ -62,14 +56,10 @@ fakeNetwork({
   "GET /api/state": { pcoConfigured: false, outputs: [] },
 });
 
-afterEach(async () => {
-  cleanup();
-  __resetReplayCacheForTests();
-  await settle();
-});
+afterEach(() => __resetReplayCacheForTests());
 
 async function mountAt(path: string) {
-  const root = createRootRoute({ component: () => React.createElement(Outlet) });
+  const root = createRootRoute({ component: () => <Outlet /> });
   const router = createRouter({
     routeTree: root.addChildren([
       createRoute({ getParentRoute: () => root, path: "/automation", component: AutomationRoute }),
@@ -77,14 +67,7 @@ async function mountAt(path: string) {
     ]),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router })),
-    ),
-  );
+  render(<RouterProvider router={router} />);
   await act(async () => {
     await settle();
     await settle();

@@ -20,8 +20,12 @@ import { after, afterEach, beforeEach, mock, test } from "node:test";
 
 import { installRenderDom, unmountAndTeardown } from "../../test-dom.js";
 
+import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
+// The page's log lines go to the console as well as the server; nothing here reads the
+// console. It stands above installRenderDom, whose teardown would take it out.
+recordConsole();
 const teardown = installRenderDom();
 
 const { render, cleanup, act } = await import("@testing-library/react");
@@ -38,7 +42,6 @@ const logged = () => net.logs.map(({ tag, message }) => `[${tag}] ${message}`);
 
 beforeEach(() => {
   net.requests.length = 0;
-  mock.method(console, "warn", () => {});
   __keptScreens.reset();
   __sseFallback.setShared(true);
 });

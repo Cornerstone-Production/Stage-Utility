@@ -7,9 +7,10 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+const said = recordConsole();
 const DATA = tempDataDir("messaging-cap-");
 
 const hex8 = (n: number) => n.toString(16).padStart(8, "0");
@@ -21,12 +22,10 @@ const SEED = {
 };
 fs.writeFileSync(FILE, JSON.stringify(SEED));
 
-let loaded!: typeof import("./messaging-store.js");
-const warned = await captureConsoleDuringAsync(["warn"], async () => {
-  loaded = await import("./messaging-store.js");
-  await loaded.messagingStore.init();
-});
-const { messagingStore } = loaded;
+said.lines.length = 0;
+const { messagingStore } = await import("./messaging-store.js");
+await messagingStore.init();
+const warned = said.text("warn");
 
 test("reads the first 20 groups, 24 quick messages and 12 quick replies, and says why the rest are kept aside", () => {
   const config = messagingStore.get();

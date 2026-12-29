@@ -2,9 +2,10 @@
 // Export is not covered: it navigates with window.location.assign, which jsdom cannot spy on.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../../test-dom.js";
+import { appProviders } from "../../../test-fixtures/app-providers.js";
 import { baptismState } from "../../../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
@@ -12,14 +13,11 @@ import { fakeNetwork } from "@main/services/fixtures/fake-network";
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
-const React = await import("react");
-const { TooltipProvider, Toaster } = await import("../../../components/ui/index.js");
+const { render, fireEvent, screen, within } = await appProviders();
 const { BaptismHeader, baptismReportText } = await import("./header.js");
 const { baptismFigures } = await import("./figures.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 // The header asks the server nothing for a state with no service key, so no route is declared:
 // a request would fail the test.
@@ -48,16 +46,9 @@ test("Copy report writes the report text for the figures on screen", async () =>
   });
   win.isSecureContext = true;
   try {
-    render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(BaptismHeader, { state, sessions: [], onRebuilt: () => {} }),
-        React.createElement(Toaster),
-      ),
-    );
+    const page = render(<BaptismHeader state={state} sessions={[]} onRebuilt={() => {}} />);
     await settle();
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Copy report/ })));
+    fireEvent.click(await eventually(() => within(page.container).getByRole("button", { name: /Copy report/ })));
     await eventually(() => assert.equal(writes.length, 1, "nothing was copied"));
     assert.equal(writes[0], expected);
     await eventually(() => assert.ok(screen.queryByText(/Report copied to clipboard/), "no toast said it landed"));

@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stageplots-last-name-");
@@ -179,7 +179,7 @@ describe("the edges of keeping a last name", () => {
     patchStore.loadStrict = async () => {
       throw new Error("patch.json was damaged");
     };
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     try {
       const r = await draftPut(plotId, "Old Box");
       assert.equal(r.status, 200, r.body);
@@ -187,6 +187,7 @@ describe("the edges of keeping a last name", () => {
       patchStore.loadStrict = real;
     }
     assert.equal((await stored(plotId)).lastName, "Drum Box");
+    const lines = said.text("warn");
     assert.ok(lines.some((l) => l.startsWith("[stageplots]") && l.includes("could not be read") && l.includes("patch.json was damaged")), lines.join(" / "));
   });
 
@@ -196,7 +197,7 @@ describe("the edges of keeping a last name", () => {
     await stale(plotId, "Old Box");
     const real = stageplotsStore.update.bind(stageplotsStore);
     stageplotsStore.update = () => Promise.reject(new Error("disk full"));
-    captureConsole(t, "error");
+    recordConsole(t);
     try {
       await assert.rejects(patchStore.save(patchOf([])), PatchLinksNotUpdated);
     } finally {

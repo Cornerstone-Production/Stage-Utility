@@ -17,7 +17,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { before, beforeEach, describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import type { Slot, SlotPreset, StageState } from "../types/stage.js";
 
 const DATA = tempDataDir("preset-bad-entry-", { home: true });
@@ -99,7 +99,7 @@ const ops: { name: string; run: () => Promise<unknown>; check?: (file: unknown[]
 describe("a saved layout beside an entry that is not one", () => {
   for (const op of ops) {
     it(`${op.name} works, and keeps the bad entries in presets.json`, async (t) => {
-      captureConsole(t, "log", "warn", "error");
+      recordConsole(t);
       await op.run();
       await assertKept(op.name);
       op.check?.(await onDisk());
@@ -109,19 +109,19 @@ describe("a saved layout beside an entry that is not one", () => {
   it("says a null entry once a boot, in one line, across the boot check, three list reads and a rename", async (t) => {
     // The boot's stored-file check and the readers each said it, in their own words.
     resetSkippedSlotLog();
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
     const { configSnapshot } = await import("./config-snapshot.js");
     await configSnapshot.checkOnDisk();
     for (let i = 0; i < 3; i++) readablePresets(await stageController.listPresets());
     await stageController.renamePreset("p2", "Renamed");
-    const said = lines.filter((l) => /preset|saved layout/i.test(l) && /null/.test(l));
+    const said = heard.text("log", "warn", "error").filter((l) => /preset|saved layout/i.test(l) && /null/.test(l));
     assert.deepEqual(said, ["[slots] presets.json entry 2 is null, not a saved layout, and is left out; it stays saved as it is"]);
   });
 
   it("reorder keeps two saved layouts that share an id, or have none, rather than one of each", async (t) => {
     // Keyed by id, the reorder kept only the last of each: a save that deleted
     // saved layouts.
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const twin = { ...FIRST, name: "First, again" };
     const noIdToo = { ...NO_ID, name: "No id either" };
     await presetsStore.save([NO_ID, FIRST, noIdToo, twin, SECOND] as unknown as SlotPreset[]);
@@ -130,14 +130,14 @@ describe("a saved layout beside an entry that is not one", () => {
   });
 
   it("refuses a saved layout that is not there as missing, not as a crash", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await assert.rejects(stageController.renamePreset("gone", "x"), { message: "That saved layout no longer exists." });
     await assertKept("a refused rename");
   });
 
   it("says each bad entry once, on the line the list says it on, however many readers meet it", async (t) => {
     resetSkippedSlotLog();
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
     // The list route's read, then every other reader.
     readablePresets(await stageController.listPresets());
     for (const op of ops) {
@@ -148,7 +148,7 @@ describe("a saved layout beside an entry that is not one", () => {
     await presetsStore.save(FILE as unknown as SlotPreset[]);
     await stageController.deletePreset("p1");
     readablePresets(await stageController.listPresets());
-    const said = lines.filter((l) => l.includes("presets.json entry"));
+    const said = heard.text("log", "warn", "error").filter((l) => l.includes("presets.json entry"));
     assert.deepEqual(said, ["[slots] presets.json entry 2 is null, not a saved layout, and is left out; it stays saved as it is"]);
   });
 });

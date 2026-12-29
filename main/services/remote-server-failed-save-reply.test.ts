@@ -16,6 +16,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -26,7 +27,6 @@ const TMP = tempDataDir(`stage-failed-save-reply-${"deep-".repeat(32)}`, { home:
 
 const { RemoteServer } = await import("./remote-server.js");
 const { settingsStore } = await import("./settings-store.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 let server: SocketServer;
 
@@ -62,7 +62,7 @@ const post = (pathname: string, body: unknown) =>
 
 describe("a save that fails", () => {
   it("answers 500 without the data folder's path, and the log keeps the cause", async (t) => {
-    const logged = captureConsole(t, "error");
+    const said = recordConsole(t);
     await failWrites(t);
     const answer = await post("/api/wireless/meter-rate", { ms: 2500 });
 
@@ -72,7 +72,7 @@ describe("a save that fails", () => {
     assert.ok(!/ENOTEMPTY|EISDIR|rename/.test(answer.body), `the body is the disk's own words: ${answer.body}`);
     assert.match(JSON.parse(answer.body).error, /data folder/, "the body does not say what failed");
 
-    const line = logged.find((l) => l.includes("[remote-server] handler error"));
+    const line = said.text("error").find((l) => l.includes("[remote-server] handler error"));
     assert.ok(line, "the failure was not logged");
     assert.match(line, /settings\.json/, "the log lost the file that failed");
   });
