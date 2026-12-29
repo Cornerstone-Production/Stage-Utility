@@ -17,7 +17,7 @@
 // name a different square. Every id and name below is invented.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test, type TestContext } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom, settle } from "../test-dom.js";
@@ -65,22 +65,17 @@ const React = (await import("react")).default;
 const { CalendarView } = await import("./calendar-view.js");
 const { SERVER_CLOCK_MIN_SPREAD_MS, serverClock } = await import("../lib/server-clock.js");
 
-const realNow = Date.now;
-
-beforeEach(() => {
+beforeEach((t) => {
   cleanup();
-  // The drifted wall Pi. Restored in afterEach — a leaked clock would make every
-  // file that runs after this one behave differently depending on the order.
+  // The drifted wall Pi. It is put back when the test ends.
   serverClock.reset();
-  Date.now = () => DRIFTED;
+  (t as TestContext).mock.timers.enable({ apis: ["Date"], now: DRIFTED });
 });
 afterEach(async () => {
-  Date.now = realNow;
   cleanup();
   await settle();
 });
 after(async () => {
-  Date.now = realNow;
   await settle();
   teardown();
 });
@@ -137,8 +132,8 @@ describe("the calendar on a display asks the server what day it is", () => {
       await settle();
     });
 
-    // Restore `Date.now` before asserting: the fallback the fix replaced would
-    // mark 2026-08-20 here, and that is the whole difference.
+    // The fallback the fix replaced would mark 2026-08-20 here, and that is the
+    // whole difference.
     assert.equal(
       markedToday(),
       "2026-08-14",

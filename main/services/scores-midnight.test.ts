@@ -19,7 +19,7 @@
 
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
-import { afterEach, describe, test } from "node:test";
+import { afterEach, describe, test, type TestContext } from "node:test";
 
 import { setAppTimeZone } from "./app-timezone.js";
 import { fakeNetwork } from "./fixtures/fake-network.js";
@@ -52,8 +52,6 @@ const BEFORE_MIDNIGHT = Date.parse("2026-09-01T03:50:00.000Z");
 /** 00:10 on the 1st in New York — twenty minutes later, and a day later. */
 const AFTER_MIDNIGHT = Date.parse("2026-09-01T04:10:00.000Z");
 
-const realNow = Date.now;
-
 /** The late game, gone final. Built from the fixture rather than a third file. */
 function lateSlateFinal(): unknown {
   const copy = structuredClone(LATE_SLATE);
@@ -85,8 +83,8 @@ async function settle(): Promise<void> {
 }
 
 /** One poll at `at`, reporting the `dates` values it asked ESPN for. */
-async function pollAt(at: number): Promise<string[]> {
-  Date.now = () => at;
+async function pollAt(t: TestContext, at: number): Promise<string[]> {
+  t.mock.timers.setTime(at);
   net.requests.length = 0;
   scoresService.stop();
   scoresService.start();
@@ -96,15 +94,14 @@ async function pollAt(at: number): Promise<string[]> {
 
 afterEach(() => {
   scoresService.stop();
-  Date.now = realNow;
   setAppTimeZone(null);
   lateSlate = LATE_SLATE;
 });
 
 describe("the day stamps a poll asks for", () => {
-  test("yesterdayStamp is the app zone's previous day, not the host's", () => {
+  test("yesterdayStamp is the app zone's previous day, not the host's", (t) => {
     setAppTimeZone(ZONE);
-    Date.now = () => AFTER_MIDNIGHT;
+    t.mock.timers.enable({ apis: ["Date"], now: AFTER_MIDNIGHT });
     // The host is very likely not in New York, and on a UTC box this instant is
     // already the 1st — which is precisely the split that makes the stamp wrong
     // when it is taken off the host clock.
@@ -112,28 +109,29 @@ describe("the day stamps a poll asks for", () => {
     assert.equal(yesterdayStamp(), "20260831");
   });
 
-  test("crossing a DST spring-forward is still exactly one day back", () => {
+  test("crossing a DST spring-forward is still exactly one day back", (t) => {
     setAppTimeZone(ZONE);
     // 00:30 on 2026-03-09, the morning after New York loses an hour. `now minus
     // 86_400_000` lands at 23:30 on the 7th here, which is the wrong day.
-    Date.now = () => Date.parse("2026-03-09T05:30:00.000Z");
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-03-09T04:30:00.000Z") });
     assert.equal(todayStamp(), "20260309");
     assert.equal(yesterdayStamp(), "20260308");
   });
 });
 
 describe("a followed game running past local midnight", () => {
-  test("THE GUARD: it is still on the board after the date rolls", async () => {
+  test("THE GUARD: it is still on the board after the date rolls", async (t) => {
     setAppTimeZone(ZONE);
     scoresService.configure([FOLLOWED]);
     await settle();
 
     // Before midnight: one slate, one live game. The state this starts from.
-    assert.deepEqual(await pollAt(BEFORE_MIDNIGHT), ["20260831"]);
+    t.mock.timers.enable({ apis: ["Date"], now: BEFORE_MIDNIGHT });
+    assert.deepEqual(await pollAt(t, BEFORE_MIDNIGHT), ["20260831"]);
     assert.equal(scoresService.getLatest().games.length, 1);
 
     // Twenty minutes later, and a day later.
-    const stamps = await pollAt(AFTER_MIDNIGHT);
+    const stamps = await pollAt(t, AFTER_MIDNIGHT);
 
     const latest = scoresService.getLatest();
     assert.equal(
@@ -153,37 +151,40 @@ describe("a followed game running past local midnight", () => {
     );
   });
 
-  test("the carry stops once that game is over, and does not become a second request for ever", async () => {
+  test("the carry stops once that game is over, and does not become a second request for ever", async (t) => {
     setAppTimeZone(ZONE);
     scoresService.configure([FOLLOWED]);
     await settle();
 
-    await pollAt(BEFORE_MIDNIGHT);
-    await pollAt(AFTER_MIDNIGHT);
+    t.mock.timers.enable({ apis: ["Date"], now: BEFORE_MIDNIGHT });
+    await pollAt(t, BEFORE_MIDNIGHT);
+    await pollAt(t, AFTER_MIDNIGHT);
 
     // The game goes final. This poll still asks for both days — the carry is
     // decided by the previous poll — and the final score lands on the board.
     lateSlate = lateSlateFinal();
-    assert.deepEqual(await pollAt(AFTER_MIDNIGHT), ["20260831", "20260901"]);
+    assert.deepEqual(await pollAt(t, AFTER_MIDNIGHT), ["20260831", "20260901"]);
     assert.equal(scoresService.getLatest().games[0].state, "post");
 
     // And the one after it is back to a single request.
     assert.deepEqual(
-      await pollAt(AFTER_MIDNIGHT),
+      await pollAt(t, AFTER_MIDNIGHT),
       ["20260901"],
       "yesterday's slate is still being fetched with nothing live on it",
     );
     assert.equal(scoresService.getLatest().games.length, 0);
   });
 
-  test("an ordinary poll asks for ONE day", async () => {
+  test("an ordinary poll asks for ONE day", async (t) => {
     // The other half of the guard: the extra request exists only across the
     // handover, so a normal day's polling costs exactly what it did.
     setAppTimeZone(ZONE);
     scoresService.configure([FOLLOWED]);
     await settle();
 
-    const stamps = await pollAt(Date.parse("2026-08-31T18:00:00.000Z"));
+    const middayOn31st = Date.parse("2026-08-31T18:00:00.000Z");
+    t.mock.timers.enable({ apis: ["Date"], now: middayOn31st });
+    const stamps = await pollAt(t, middayOn31st);
     assert.deepEqual(stamps, ["20260831"], `a midday poll asked ESPN for ${JSON.stringify(stamps)}`);
   });
 });

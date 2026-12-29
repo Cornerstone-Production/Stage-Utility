@@ -435,12 +435,11 @@ describe("the default clock these take", () => {
   // ones that would measure a LIVE service against the browser's clock. A default
   // is not untestable, and calling it one was wrong: seed the page's clock, leave
   // the argument off, and read the figure that depends on it.
-  test("an in-progress item is measured on the SERVER's clock, not the browser's", () => {
-    const realNow = Date.now;
+  test("an in-progress item is measured on the SERVER's clock, not the browser's", (t) => {
     try {
       // The console is an hour fast. The server is not.
       const serverNow = Date.parse("2026-07-26T10:01:00Z");
-      Date.now = () => serverNow + 3_600_000;
+      t.mock.timers.enable({ apis: ["Date"], now: serverNow + 3_600_000 });
       serverClock.reset();
       serverClock.observe(serverNow, 20); // a round-trip-measured reading syncs at once
 
@@ -454,7 +453,6 @@ describe("the default clock these take", () => {
         `an in-progress item was measured against the browser clock: actual=${Math.round(s.actual)}s, expected ~60s`,
       );
     } finally {
-      Date.now = realNow;
       serverClock.reset();
     }
   });

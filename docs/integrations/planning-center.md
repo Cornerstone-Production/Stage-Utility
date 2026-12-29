@@ -77,8 +77,15 @@ before then runs at the nearer end, with a `[timers]` line). Two things run fast
 that setting: the live countdown, which updates continuously, and the **team
 roster**, which is re-pulled once a minute while a service window is open so a
 last-minute substitution reaches a stage display in about a minute rather than
-waiting up to two hours. Outside a window the roster makes no extra requests at
-all and moves on the configured interval exactly as before.
+waiting up to two hours. Outside a window the roster makes no extra requests and
+moves on the configured interval, except after a start that could not read it, below.
+
+A server that starts while Planning Center does not answer has the plan it last
+followed but no names for its slots, which are not saved. It asks again every minute,
+whatever the interval, until the plan is chosen or held and its roster is read. Two
+`[stage-controller]` lines say so: `the first Planning Center refresh failed; trying
+again every minute until one succeeds: <why>`, then `Planning Center refreshed, <n>
+min after the first refresh failed`.
 
 ### Which plan the screens follow
 

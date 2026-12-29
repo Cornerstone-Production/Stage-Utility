@@ -9,7 +9,7 @@
 // stage-controller.upcoming-cache (the switcher's list).
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 import { recordConsole } from "./fixtures/console-record.js";
 import { fakeNetwork } from "./fixtures/fake-network.js";
 import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
@@ -33,10 +33,8 @@ const T0 = Date.parse("2026-03-01T14:00:00.000Z");
 const A = { appId: "app-a", secret: "secret-a" };
 const B = { appId: "app-b", secret: "secret-b" };
 
-let now = T0;
 let asked: string[] = [];
 let failing: string[] = [];
-const realNow = Date.now;
 
 function respond(url: string): unknown {
   asked.push(url);
@@ -45,11 +43,10 @@ function respond(url: string): unknown {
   return { data: [], included: [] };
 }
 
-beforeEach(() => {
-  now = T0;
+beforeEach((t) => {
+  (t as TestContext).mock.timers.enable({ apis: ["Date"], now: T0 });
   asked = [];
   failing = [];
-  Date.now = () => now;
   // Well outside every window, so MEDIUM is its three minutes.
   serviceWindow.setSchedule({ ...DEFAULT_RECONNECT_SCHEDULE });
   serviceWindow.setWindows([{ open: T0 + 48 * 60 * MIN, close: T0 + 49 * 60 * MIN }]);
@@ -59,7 +56,6 @@ beforeEach(() => {
   stubPcoRequest(pcoHttp, respond);
 });
 afterEach(() => {
-  Date.now = realNow;
   restorePcoRequest(pcoHttp);
 });
 
@@ -71,19 +67,19 @@ async function cost(call: () => Promise<unknown>): Promise<number> {
 }
 
 describe("Planning Center's read cache: tiers", () => {
-  it("serves a LONG read for exactly fifteen minutes, and asks again a millisecond later", async () => {
+  it("serves a LONG read for exactly fifteen minutes, and asks again a millisecond later", async (t) => {
     assert.equal(await cost(() => pcoServicesApi.listServiceTypes()), 1);
-    now = T0 + 15 * MIN;
+    t.mock.timers.setTime(T0 + 15 * MIN);
     assert.equal(await cost(() => pcoServicesApi.listServiceTypes()), 0, "a LONG read expired at its fifteen minutes");
-    now = T0 + 15 * MIN + 1;
+    t.mock.timers.setTime(T0 + 15 * MIN + 1);
     assert.equal(await cost(() => pcoServicesApi.listServiceTypes()), 1, "a LONG read outlived its fifteen minutes");
   });
 
-  it("serves a MEDIUM read for exactly three minutes outside a window, and asks again a millisecond later", async () => {
+  it("serves a MEDIUM read for exactly three minutes outside a window, and asks again a millisecond later", async (t) => {
     assert.equal(await cost(() => pcoServicesApi.listUpcomingPlans("1")), 1);
-    now = T0 + 3 * MIN;
+    t.mock.timers.setTime(T0 + 3 * MIN);
     assert.equal(await cost(() => pcoServicesApi.listUpcomingPlans("1")), 0, "a MEDIUM read expired at its three minutes");
-    now = T0 + 3 * MIN + 1;
+    t.mock.timers.setTime(T0 + 3 * MIN + 1);
     assert.equal(await cost(() => pcoServicesApi.listUpcomingPlans("1")), 1, "a MEDIUM read outlived its three minutes");
   });
 
@@ -92,10 +88,10 @@ describe("Planning Center's read cache: tiers", () => {
     const OPEN = "POST https://api.planningcenteronline.com/services/v2/service_types/1/plans/2/all_attachments/3/open";
     const net = fakeNetwork({ [OPEN]: { data: { id: "1", type: "AttachmentActivity", attributes: { attachment_url: "https://files.invalid/x" } } } }, t);
     await pcoServicesApi.openAttachment("1", "2", "3");
-    now = T0 + 2 * MIN;
+    t.mock.timers.setTime(T0 + 2 * MIN);
     await pcoServicesApi.openAttachment("1", "2", "3");
     assert.equal(net.sent(OPEN).length, 1, "a signed link expired at its two minutes");
-    now = T0 + 2 * MIN + 1;
+    t.mock.timers.setTime(T0 + 2 * MIN + 1);
     await pcoServicesApi.openAttachment("1", "2", "3");
     assert.equal(net.sent(OPEN).length, 2, "a signed link outlived its two minutes");
   });
@@ -109,14 +105,14 @@ describe("Planning Center's read cache: failures", () => {
     assert.equal(asked.filter((u) => u.includes("/items")).length, 2, "a failed plan-items read was held");
   });
 
-  it("holds a failed LONG read for exactly thirty seconds, then asks again", async () => {
+  it("holds a failed LONG read for exactly thirty seconds, then asks again", async (t) => {
     failing = ["/plan_times"];
     await assert.rejects(pcoLive.listPlanServiceTimes("1", "2"), /503/);
-    now = T0 + 30 * SEC;
+    t.mock.timers.setTime(T0 + 30 * SEC);
     await assert.rejects(pcoLive.listPlanServiceTimes("1", "2"), /503/);
     assert.equal(asked.length, 1, "a held failure was asked again inside its thirty seconds");
     failing = [];
-    now = T0 + 30 * SEC + 1;
+    t.mock.timers.setTime(T0 + 30 * SEC + 1);
     assert.deepEqual(await pcoLive.listPlanServiceTimes("1", "2"), []);
     assert.equal(asked.length, 2, "a held failure outlived its thirty seconds");
   });
@@ -242,12 +238,12 @@ describe("Planning Center's read cache: one account's answers", () => {
 });
 
 describe("Planning Center's read cache: the calendar's tiers", () => {
-  it("serves an empty calendar list for exactly thirty seconds", async () => {
+  it("serves an empty calendar list for exactly thirty seconds", async (t) => {
     // Empty first: the stub lists no calendars.
     await pcoCalendarService.listCalendars();
-    now = T0 + 30 * SEC;
+    t.mock.timers.setTime(T0 + 30 * SEC);
     assert.equal(await cost(() => pcoCalendarService.listCalendars()), 0, "an empty list expired before its thirty seconds");
-    now = T0 + 30 * SEC + 1;
+    t.mock.timers.setTime(T0 + 30 * SEC + 1);
     assert.equal(await cost(() => pcoCalendarService.listCalendars()), 1, "an empty list outlived its thirty seconds");
   });
 });
@@ -353,11 +349,11 @@ describe("the controller's plan reads", () => {
       return ["Tech"];
     };
     for (let i = 0; i < 3; i++) {
-      now = T0 + i * MIN;
+      t.mock.timers.setTime(T0 + i * MIN);
       await ctl.noteCategoryOrder("81");
     }
     down = false;
-    now = T0 + 5 * MIN;
+    t.mock.timers.setTime(T0 + 5 * MIN);
     await ctl.noteCategoryOrder("81");
     await ctl.noteCategoryOrder("81");
     const said = lines().filter((l) => l.includes("[pco] note categories for service type 81"));
@@ -466,10 +462,10 @@ describe("the controller's plan reads", () => {
     // A window no other case asks for: the list is one slot, whatever window filled it.
     await stageController.getUpcomingPlanList(61);
     // A millisecond either side: beta and the shared cache disagree on the exact instant.
-    now = T0 + UPCOMING_CACHE_MS - 1;
+    t.mock.timers.setTime(T0 + UPCOMING_CACHE_MS - 1);
     await stageController.getUpcomingPlanList(61);
     assert.equal(asked.length, 1, "the list expired before its five minutes");
-    now = T0 + UPCOMING_CACHE_MS + 1;
+    t.mock.timers.setTime(T0 + UPCOMING_CACHE_MS + 1);
     await stageController.getUpcomingPlanList(61);
     assert.equal(asked.length, 2, "the list outlived its five minutes");
   });
@@ -485,7 +481,7 @@ describe("the controller's plan reads", () => {
     svc.listUpcomingPlans = async () => [];
     svc.listRecentPlans = async () => [];
     await stageController.getUpcomingPlanList(66);
-    now = T0 + UPCOMING_CACHE_MS;
+    t.mock.timers.setTime(T0 + UPCOMING_CACHE_MS);
     const list = await stageController.getUpcomingPlanList(66);
     assert.equal(asked.length, 1, "the list expired at exactly its five minutes");
     assert.equal(list.cacheAgeMs, UPCOMING_CACHE_MS, "its age is not counted on the clock its expiry runs on");
@@ -525,7 +521,7 @@ describe("the controller's plan reads", () => {
     };
     for (let i = 0; i < 2; i++) {
       // Past the fifteen minutes after which a run that is still failing is said again.
-      now = T0 + i * 16 * MIN;
+      t.mock.timers.setTime(T0 + i * 16 * MIN);
       await ctl.noteCategoryOrder("88");
     }
     const said = lines().filter((l) => l.includes("[pco] note categories for service type 88"));
@@ -542,7 +538,7 @@ describe("the controller's plan reads", () => {
     await stageController.getUpcomingPlanList(64);
     await stageController.getUpcomingPlanList(65);
     const asks = asked.length;
-    now = T0 + SEC;
+    t.mock.timers.setTime(T0 + SEC);
     await stageController.getUpcomingPlanList(64);
     assert.equal(asked.length, asks + 1, "an older window's hold outlived the newer failure that replaced it");
   });
@@ -560,16 +556,16 @@ describe("the controller's plan reads", () => {
     svc.listRecentPlans = async () => [];
     await stageController.getUpcomingPlanList(62);
     typesFail = true;
-    now = T0 + MIN;
+    t.mock.timers.setTime(T0 + MIN);
     const down = await stageController.getUpcomingPlanList(63);
     assert.equal(down.unavailable, "Planning Center returned 429");
     assert.deepEqual(down.plans.map((p) => p.planId), ["9"], "the unavailable answer dropped the list last read for another window");
     assert.equal(down.cacheAgeMs, MIN);
     const asks = asked.length;
-    now = T0 + MIN + UPCOMING_OUTAGE_CACHE_MS - 1;
+    t.mock.timers.setTime(T0 + MIN + UPCOMING_OUTAGE_CACHE_MS - 1);
     assert.equal((await stageController.getUpcomingPlanList(63)).unavailable, "Planning Center returned 429");
     assert.equal(asked.length, asks, "the unavailable answer was not held");
-    now = T0 + MIN + UPCOMING_OUTAGE_CACHE_MS + 1;
+    t.mock.timers.setTime(T0 + MIN + UPCOMING_OUTAGE_CACHE_MS + 1);
     await stageController.getUpcomingPlanList(63);
     assert.equal(asked.length, asks + 1, "the unavailable answer outlived its thirty seconds");
   });

@@ -303,7 +303,7 @@ test("an ffmpeg file that cannot be looked at is reported, not taken for one tha
 });
 
 test("a converter that cannot launch makes the server look for ffmpeg again, at most once a minute", async (t) => {
-  t.mock.method(Date, "now", () => 1_000_000);
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const good: FfmpegResult = { ...FFMPEG_OK, resolvedPath: process.execPath } as FfmpegResult;
   const f = useFfmpeg(good);
   const id = await addFeed({ name: "No launch" });
