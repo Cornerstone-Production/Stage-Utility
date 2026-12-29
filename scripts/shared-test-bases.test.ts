@@ -305,10 +305,7 @@ const BASES: Base[] = [
     byHand: [
       "main/services/archive/rebuild-baptism-roundtrip.test.ts",
       "main/services/calendar-broadcaster.test.ts",
-      "main/services/fixtures/sensource-stub.ts",
       "main/services/messages-service.test.ts",
-      "main/services/servicecue-deployer.test.ts",
-      "main/services/stage-controller.plan-outage.test.ts",
       "renderer/main/stage-view-presence.test.tsx",
     ],
     exceptions: {},

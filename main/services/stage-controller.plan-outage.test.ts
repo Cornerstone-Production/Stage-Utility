@@ -17,7 +17,7 @@
 // controller.
 
 import assert from "node:assert/strict";
-import { after, beforeEach, describe, it } from "node:test";
+import { after, beforeEach, describe, it, type TestContext } from "node:test";
 import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { PcoReadCache } from "./pco-read-cache.js";
@@ -351,9 +351,8 @@ describe("a followed plan that is already over", () => {
   });
 
   it("a rollover that moves nothing is tried again, after a backoff, not on every tick", async (t) => {
-    let now = Date.now();
-    t.mock.method(Date, "now", () => now);
-    liveSvc.getServiceEnd = async (_t: string, planId: string) => (planId === "p-held" ? new Date(now - 3 * 60 * 60_000).toISOString() : null);
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    liveSvc.getServiceEnd = async (_t: string, planId: string) => (planId === "p-held" ? new Date(Date.now() - 3 * 60 * 60_000).toISOString() : null);
     let typeReads = 0;
     let down = true;
     pco.listServiceTypes = async () => {
@@ -369,16 +368,16 @@ describe("a followed plan that is already over", () => {
     await stageController.maybeAutoAdvance();
     assert.equal(typeReads, 1, "a rollover that failed was tried again on the very next tick");
 
-    now += 61_000;
+    t.mock.timers.tick(61_000);
     await stageController.maybeAutoAdvance();
     assert.equal(typeReads, 2, "a rollover that moved nothing was spent, and never tried again");
 
-    now += 61_000;
+    t.mock.timers.tick(61_000);
     await stageController.maybeAutoAdvance();
     assert.equal(typeReads, 2, "the second retry did not back off further");
 
     down = false;
-    now += 2 * 61_000;
+    t.mock.timers.tick(2 * 61_000);
     await stageController.maybeAutoAdvance();
     assert.equal(ctl.state.planId, "p-wed", "the retry did not roll over once Planning Center answered");
   });
@@ -386,12 +385,13 @@ describe("a followed plan that is already over", () => {
 
 describe("a rollover that cannot move", () => {
   /** A rollover from an ended plan while every service type fails, with the
-   *  clock under the test's hand. Returns the clock and how often the types were asked. */
-  function failingRollover(t: { mock: { method: (o: object, n: string, f: () => number) => unknown } }) {
-    const clock = { now: Date.now(), typeReads: 0, down: true };
-    t.mock.method(Date, "now", () => clock.now);
+   *  clock under the test's hand (`t.mock.timers`). Returns how often the types were asked,
+   *  and whether they are down. */
+  function failingRollover(t: TestContext) {
+    const clock = { typeReads: 0, down: true };
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     liveSvc.getServiceEnd = async (_t: string, planId: string) =>
-      planId === "p-held" ? new Date(clock.now - 3 * 60 * 60_000).toISOString() : null;
+      planId === "p-held" ? new Date(Date.now() - 3 * 60 * 60_000).toISOString() : null;
     pco.listServiceTypes = async () => {
       clock.typeReads++;
       if (clock.down) throw new Error("Planning Center returned 503");
@@ -406,11 +406,11 @@ describe("a rollover that cannot move", () => {
     await stageController.maybeAutoAdvance();
     // Waits of 60, 120, 240 and 480 s; the fifth would be 960 s uncapped.
     for (const wait of [60, 120, 240, 480]) {
-      clock.now += wait * 1000 + 1000;
+      t.mock.timers.tick(wait * 1000 + 1000);
       await stageController.maybeAutoAdvance();
     }
     assert.equal(clock.typeReads, 5);
-    clock.now += 15 * 60_000 + 1000;
+    t.mock.timers.tick(15 * 60_000 + 1000);
     await stageController.maybeAutoAdvance();
     assert.equal(clock.typeReads, 6, "the wait between tries grew past fifteen minutes");
   });
@@ -420,7 +420,7 @@ describe("a rollover that cannot move", () => {
     const clock = failingRollover(t);
     await stageController.maybeAutoAdvance();
     for (const wait of [60, 120, 240]) {
-      clock.now += wait * 1000 + 1000;
+      t.mock.timers.tick(wait * 1000 + 1000);
       await stageController.maybeAutoAdvance();
     }
     assert.equal(clock.typeReads, 4);
@@ -430,7 +430,7 @@ describe("a rollover that cannot move", () => {
     await stageController.fetchLive();
     assert.ok(lines().some((l) => l.includes("[pco] live state known again")));
     clock.down = false;
-    clock.now += 1000;
+    t.mock.timers.tick(1000);
     await stageController.maybeAutoAdvance();
     assert.equal(ctl.state.planId, "p-wed", "the rollover waited out its backoff after Planning Center answered again");
   });
@@ -681,7 +681,7 @@ describe("the rollover grace boundary", () => {
 
   it("is one answer: at exactly the end plus the grace, nothing rolls over", async (t) => {
     heard.lines.length = 0;
-    t.mock.method(Date, "now", () => END + GRACE);
+    t.mock.timers.enable({ apis: ["Date"], now: END + GRACE });
     let typeReads = 0;
     pco.listServiceTypes = async () => {
       typeReads++;
@@ -695,14 +695,14 @@ describe("the rollover grace boundary", () => {
   });
 
   it("rolls over a millisecond later", async (t) => {
-    t.mock.method(Date, "now", () => END + GRACE + 1);
+    t.mock.timers.enable({ apis: ["Date"], now: END + GRACE + 1 });
     await stageController.maybeAutoAdvance();
     assert.equal(ctl.state.planId, "p-wed", "a plan over by more than the grace was not rolled over from");
   });
 
   it("says once, not every tick, that a plan's end cannot be read, and when it can again", async (t) => {
     heard.lines.length = 0;
-    t.mock.method(Date, "now", () => END + GRACE - 1);
+    t.mock.timers.enable({ apis: ["Date"], now: END + GRACE - 1 });
     const answers = liveSvc.getServiceEnd as (...a: string[]) => Promise<string | null>;
     liveSvc.getServiceEnd = async () => {
       throw new Error("Planning Center returned 503");
