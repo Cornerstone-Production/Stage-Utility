@@ -18,7 +18,7 @@ import { combineLeq } from "./spl-leq.js";
  */
 class SplHistoryStore extends KeyedRecordStore<ServiceSplHistory> {
   constructor() {
-    super("spl-history", "spl-history.json", (r) => r.startedAt, "runtime");
+    super("spl-history", "spl-history.json", (r) => r.startedAt, "runtime", true);
   }
 
   /**

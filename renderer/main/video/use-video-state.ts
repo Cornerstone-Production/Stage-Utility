@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { invoke } from "../../lib/api";
-import { useStatusChannel, type StatusChannelResult } from "../use-status-channel";
+import { useStatusChannel, type StatusChannelRead } from "../use-status-channel";
 import type { VideoProbeState, VideoState } from "@main/types/video";
 
 /** Subscribes to video:state only where something shows feeds or a screen's
@@ -18,7 +18,7 @@ export function useVideoState(): VideoState | null {
 
 /** useVideoState plus `failed`, for the page that must tell "still loading"
  *  from "the read failed". */
-export function useVideoStatus(): StatusChannelResult<VideoState> {
+export function useVideoStatus(): StatusChannelRead<VideoState> {
   const read = useCallback(() => invoke<VideoState>("video:state"), []);
   return useStatusChannel<VideoState>(read, "video:state");
 }

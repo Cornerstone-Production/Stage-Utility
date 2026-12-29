@@ -2164,12 +2164,14 @@ const channelListeners = new Map<string, SseListener>();
  * state frame from the case above it, and pass or fail on test ORDER.
  *
  * Reads still in flight go with it, for the same reason: a case that holds a
- * read open must not hand it to the next case's first read of that path.
+ * read open must not hand it to the next case's first read of that path. So does
+ * the stream's status: a cold page's stream has never been up.
  */
 export function __resetReplayCacheForTests(): void {
   lastPayload.clear();
   readsInFlight.clear();
   contentAt.clear();
+  streamStatus = { up: false, downSince: null };
 }
 
 /** "?serviceTypeId=…&planId=…" for the boards reads that take a target, or "". */

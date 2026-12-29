@@ -568,6 +568,15 @@ describe("at desk width", () => {
     assert.equal(screen.queryAllByRole("table").length, 0);
   });
 
+  /** Move the mocked timers on, inside act, and let what they started finish. */
+  const tick = async (ms: number) => {
+    await act(async () => {
+      mock.timers.tick(ms);
+    });
+    await settle();
+    await settle();
+  };
+
   describe("a patch that has not been read", () => {
     const EMPTY = "No patch has been set up yet.";
     /** /api/patch answers through `patch`. */
@@ -656,13 +665,6 @@ describe("at desk width", () => {
 
     describe("read again on its own", () => {
       afterEach(() => mock.timers.reset());
-      const tick = async (ms: number) => {
-        await act(async () => {
-          mock.timers.tick(ms);
-        });
-        await settle();
-        await settle();
-      };
 
       test("after the first wait, with the failure still up while that read is out, and the patch drawn when it answers", async () => {
         mock.timers.enable({ apis: ["setTimeout"] });
@@ -738,6 +740,129 @@ describe("at desk width", () => {
         await tick(PATCH_REREAD.firstMs * 4);
         assert.equal(reads(), 1);
       });
+    });
+  });
+
+  // The patch is not in the connect-time snapshot, so a patch saved while the stream was down is
+  // announced to nobody: the page reads again when the stream returns. The stream is told to drop
+  // and open the way the browser does (FakeEventSource.drop / open).
+  describe("when the stream returns", () => {
+    const reads = () => net.sent("GET /api/patch").length;
+    const piano = () => {
+      const edited = analog();
+      edited.endpoints.push(ep("alpha", "in", 7, { label: "Piano", consoleChannel: "17", path: via("snake", "7") }));
+      return file(edited);
+    };
+    const hasPiano = () => sources(tableFor("Alpha Rack")).includes("Piano");
+    /** The stream is up, then drops: the page is on a stream that has been lost. */
+    const lose = async () => {
+      FakeEventSource.last!.open();
+      FakeEventSource.last!.drop();
+      await settle();
+    };
+    const comeBack = async () => {
+      await act(async () => FakeEventSource.last!.open());
+      await settle();
+    };
+    afterEach(() => {
+      FakeEventSource.last?.drop(); // stops the stream's silence clock, a mocked timer the next case would clear by its number
+      mock.timers.reset();
+    });
+
+    test("a patch saved while it was down is drawn without a reload, within the jitter", async (t) => {
+      t.mock.method(Math, "random", () => 0); // the longest wait
+      mock.timers.enable({ apis: ["setTimeout"] });
+      await mount();
+      await lose();
+      patchRoute = piano;
+      await comeBack();
+      await tick(1999);
+      assert.equal(reads(), 1, "read before the jitter was up");
+      await tick(1);
+      assert.equal(reads(), 2, "the patch was not read again when the stream returned");
+      assert.ok(hasPiano(), "the patch saved during the outage is not on screen");
+    });
+
+    test("so is one saved while it was down, on a page opened during the outage", async () => {
+      mock.timers.enable({ apis: ["setTimeout"] });
+      await mount();
+      await lose();
+      cleanup();
+      await mount();
+      patchRoute = piano;
+      await comeBack();
+      await tick(2000);
+      assert.ok(hasPiano(), "the patch saved during the outage is not on screen");
+    });
+
+    test("a first read that failed is read again when the stream first connects, not on the backoff", async () => {
+      mock.timers.enable({ apis: ["setTimeout"] });
+      patchRoute = () => reply(500, { error: "the patch file is unreadable" });
+      await mount();
+      assert.match(alerts(), /Couldn't load the patch/);
+      let answer: (r: unknown) => void = () => {};
+      patchRoute = () => new Promise((resolve) => (answer = resolve));
+      await comeBack();
+      await tick(2000);
+      assert.equal(reads(), 2);
+      assert.match(alerts(), /Couldn't load the patch/, "the failure went away while the read was out");
+      assert.equal(screen.queryByText("Loading…"), null, "the page blinked to Loading");
+      await act(async () => answer(ok(FILE)));
+      await settle();
+      assert.equal(alerts(), "");
+      assert.ok(sources(tableFor("Alpha Rack")).includes("Kick"));
+    });
+
+    test("the page's first connect, and a hello, add no read to the one the page made", async () => {
+      mock.timers.enable({ apis: ["setTimeout"] });
+      await mount();
+      await comeBack();
+      await act(async () => FakeEventSource.last!.push("server:hello", { version: "9.9.9" }));
+      await tick(PATCH_REREAD.maxMs);
+      assert.equal(reads(), 1);
+    });
+
+    test("one outage is one read, however long the wait after it", async () => {
+      mock.timers.enable({ apis: ["setTimeout"] });
+      await mount();
+      await lose();
+      await comeBack();
+      await tick(PATCH_REREAD.maxMs);
+      assert.equal(reads(), 2);
+    });
+
+    test("what is on screen stays while the read is out, and a patch pushed meanwhile is not overwritten by its answer", async () => {
+      mock.timers.enable({ apis: ["setTimeout"] });
+      await mount();
+      await lose();
+      let answer: (r: unknown) => void = () => {};
+      patchRoute = () => new Promise((resolve) => (answer = resolve));
+      await comeBack();
+      await tick(2000);
+      assert.equal(reads(), 2);
+      assert.equal(screen.queryByText("Loading…"), null, "the page blinked to Loading");
+      assert.ok(sources(tableFor("Alpha Rack")).includes("Kick"), "the patch left the screen while the read was out");
+      await act(async () => FakeEventSource.last!.push("patch:updated", piano()));
+      await act(async () => answer(ok(FILE))); // older than the push
+      await settle();
+      assert.ok(hasPiano(), "an older answer replaced the pushed patch");
+    });
+
+    test("a read that fails keeps the last patch on screen, with no failure shown over it", async () => {
+      mock.timers.enable({ apis: ["setTimeout"] });
+      await mount();
+      await lose();
+      patchRoute = () => reply(500, { error: "the patch file is unreadable" });
+      await comeBack();
+      await tick(2000);
+      assert.equal(reads(), 2);
+      assert.equal(alerts(), "");
+      assert.ok(sources(tableFor("Alpha Rack")).includes("Kick"), "the patch left the screen when the read failed");
+      // The backoff goes on from there: the patch on screen is the last good one, not a pushed one.
+      patchRoute = piano;
+      await tick(PATCH_REREAD.firstMs);
+      assert.equal(reads(), 3, "the failed read was not asked again");
+      assert.ok(hasPiano(), "the patch saved meanwhile is not on screen");
     });
   });
 

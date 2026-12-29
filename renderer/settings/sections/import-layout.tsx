@@ -10,6 +10,7 @@ import type { VideoFeed } from "@main/types/video";
 import type { ImportReport } from "@main/types/view-bundle";
 
 import { Button, ErrorNote } from "../../components/ui";
+import type { ListRead } from "../../components/integration-row-list";
 import { invoke } from "../../lib/api";
 import { cn } from "../../lib/cn";
 import { isOpen, mergeReports, openFiles, sendFiles, type BatchFile, type BatchReport, type FileResult, type ImportRequest } from "../../lib/import-batch";
@@ -22,9 +23,12 @@ type Showing = { is: "export" } | { is: "review"; files: BatchFile[] } | { is: "
 
 const sendOne = (request: ImportRequest) => invoke<ImportReport>("views:import", request);
 
-export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null, outputs, views, allViews, feeds, feedsFailed = false, onOpenScreen, children }: {
+export function ImportLayout({ serviceTypes = [], serviceTypesRead, currentServiceTypeId = null, outputs, views, allViews, feeds, feedsFailed = false, onOpenScreen, children }: {
   /** This machine's service types, for a plan file's type picker. */
   serviceTypes?: ServiceTypeDTO[];
+  /** How reading them is going, for the picker to say so; undefined while Planning Center
+   *  is off. Never left out, so a caller that forgets it does not compile. */
+  serviceTypesRead: ListRead | undefined;
   currentServiceTypeId?: string | null;
   /** The video feeds here, or null until they have been read. */
   feeds: readonly VideoFeed[] | null;
@@ -161,6 +165,7 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null, o
           <PlanReview
             bundle={{ ...plan.bundle, plan: plan.bundle.plan! }}
             serviceTypes={serviceTypes}
+            serviceTypesRead={serviceTypesRead}
             currentServiceTypeId={currentServiceTypeId}
             busy={busy}
             error={error}

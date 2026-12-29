@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 
 import { invoke } from "../lib/api";
-import { useStatusChannel } from "./use-status-channel";
+import { useStatusChannel, type StatusChannelRead } from "./use-status-channel";
 
 /** Stable identity, so a hook with nothing yet does not hand a new array out per render. */
 const NO_CHANNELS: ProdcomChannelDTO[] = [];
@@ -14,7 +14,13 @@ const NO_CHANNELS: ProdcomChannelDTO[] = [];
  * channel, and available to anything else that wants ProdCom's own colors.
  */
 export function useProdcomChannels(enabled = true): ProdcomChannelDTO[] {
+  return useProdcomChannelsRead(enabled).channels;
+}
+
+/** useProdcomChannels plus whether the read has answered, failed, and how to ask again:
+ *  for the list that must tell "none yet" from "could not be read". */
+export function useProdcomChannelsRead(enabled = true): Omit<StatusChannelRead<ProdcomChannelDTO[]>, "value"> & { channels: ProdcomChannelDTO[] } {
   const read = useCallback(() => invoke<ProdcomChannelDTO[]>("prodcom:getChannels"), []);
-  const { value: channels } = useStatusChannel<ProdcomChannelDTO[]>(read, "prodcom:channels", enabled);
-  return Array.isArray(channels) ? channels : NO_CHANNELS;
+  const { value, ...rest } = useStatusChannel<ProdcomChannelDTO[]>(read, "prodcom:channels", enabled);
+  return { channels: Array.isArray(value) ? value : NO_CHANNELS, ...rest };
 }

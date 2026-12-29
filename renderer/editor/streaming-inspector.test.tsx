@@ -27,13 +27,18 @@ const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 after(teardown);
 
 let devices: ResiDevice[] | null;
+let unread: boolean;
 beforeEach(async () => {
+  unread = false;
   devices = [encoder(), decoder({ site: "" })];
   await resetClientCaches();
 });
 const net = fakeNetwork({
   "GET /api/state": DEFAULT_STAGE_STATE,
-  "GET /api/resi/devices": () => ({ rev: 1, connected: true, updatedAt: null, devices }),
+  "GET /api/resi/devices": () => {
+    if (unread) throw new TypeError("fetch failed");
+    return { rev: 1, connected: true, updatedAt: null, devices };
+  },
 });
 
 /** Mounts the Inspector on one object and returns what it is asked to write. */
@@ -107,6 +112,18 @@ describe("Streaming: a Resi device", () => {
     assert.equal(await chosen(), "Device no longer watched");
     devices = null;
     assert.equal(await chosen(), "Waiting for Resi");
+  });
+
+  test("a list that could not be read says so in the picker's place, and Retry brings the picker back", async () => {
+    unread = true;
+    const m = await mount({ type: "stream-status", platform: "resi", deviceId: "encoder:enc-slate" });
+    assert.equal(m.queryByRole("combobox", { name: "Device" }) === null, true);
+    assert.match(m.container.textContent ?? "", /Couldn’t load the Resi devices/);
+    unread = false;
+    fireEvent.click(m.getByRole("button", { name: "Retry" }));
+    await settle();
+    await settle();
+    assert.match(select(m, "Device").selectedOptions[0].textContent ?? "", /Slate Encoder/);
   });
 
   test("a switch the object does not draw is disabled", async () => {

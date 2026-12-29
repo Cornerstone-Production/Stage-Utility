@@ -7,7 +7,8 @@
 //
 // useStatusChannel keeps the order: a read never puts back a document older than
 // a broadcast that went out while it was on its way. refresh() opens a fresh
-// window (subscribed again, read again). A failed read is said on /log.
+// window (subscribed again, read again), and so does the stream's return from a drop:
+// the connect-time snapshot does not carry the document. A failed read is said on /log.
 
 import { useCallback, useState } from "react";
 
@@ -30,7 +31,7 @@ const onReadFailure = (err: unknown) => logReadFailure("stageplots", "the stage 
 
 export function useStagePlots(): StagePlotsState {
   const [reads, setReads] = useState(0);
-  const { value, known, failed } = useStatusChannel(stageplotsApi.get, STAGEPLOTS_CHANNEL, true, { resubscribeKey: reads, onReadFailure });
+  const { value, known, failed } = useStatusChannel(stageplotsApi.get, STAGEPLOTS_CHANNEL, true, { resubscribeKey: reads, onReadFailure, rereadOnReconnect: true });
   const refresh = useCallback(() => setReads((n) => n + 1), []);
   return { doc: value, loading: !known && value === null, error: failed, refresh };
 }

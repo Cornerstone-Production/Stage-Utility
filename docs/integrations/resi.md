@@ -251,7 +251,8 @@ With **Source** on **Resi**, **Streaming status** and Home's **Streaming** have 
 settings, in the layout editor and in a Home card's right-click menu:
 
 - **Device**: **Any**, or one [watched](#devices-to-watch) encoder or decoder. The object
-  then carries the device's name and answers for it alone.
+  then carries the device's name and answers for it alone. If the list cannot
+  be read, the layout editor says so with **Retry** in place of the picker.
 - **Appearance**: **Status** is the widget above. **Compact metrics** is a tile with the
   device's site, name, state and elapsed time, two readings (input format and bandwidth for
   an encoder, buffer and bandwidth for a decoder) and any problem. With **Any** it counts what

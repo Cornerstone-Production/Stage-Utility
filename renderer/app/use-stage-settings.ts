@@ -25,6 +25,7 @@ import { invoke as ipc, lockedReasons, type ApiError, type IpcChannel } from "..
 import { errorMessage } from "@main/services/errors";
 import { installReply, writeOptimistic, writeTo as writeToKey } from "../lib/optimistic";
 import { toast, confirm } from "../components/ui";
+import { queryReadState } from "../components/integration-row-list";
 import { logFailure, unreadBoardsSentence } from "../lib/report-failure";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { changeViewRole } from "../settings/view-role-change";
@@ -179,8 +180,15 @@ export function useStageSettings(pinnedViewId?: string) {
 
   const { state: liveState, isLoading: stageLoading } = useStageState();
   const stageState = liveState ?? undefined;
-  const { data: serviceTypes = [] } = useServiceTypes(stageState);
-  const { data: plans = [] } = usePlans(stageState);
+  const serviceTypesQuery = useServiceTypes(stageState);
+  const serviceTypes = serviceTypesQuery.data ?? [];
+  const plansQuery = usePlans(stageState);
+  const plans = plansQuery.data ?? [];
+  // How each read is going, only while Planning Center is on: a query keeps its last
+  // error once it is switched off, where "none" is the truth.
+  const pcoOn = !!stageState?.pcoConfigured;
+  const serviceTypesRead = pcoOn ? queryReadState(serviceTypesQuery) : undefined;
+  const plansRead = pcoOn ? queryReadState(plansQuery) : undefined;
   const { data: wirelessChannels = [] } = useWirelessChannels();
   const { data: layoutTemplates = [] } = useLayoutTemplates();
   const { data: slotPresets = [] } = useSlotPresets();
@@ -729,7 +737,9 @@ export function useStageSettings(pinnedViewId?: string) {
     stageState,
     stageLoading,
     serviceTypes,
+    serviceTypesRead,
     plans,
+    plansRead,
     wirelessChannels,
     layoutTemplates,
     slotPresets,

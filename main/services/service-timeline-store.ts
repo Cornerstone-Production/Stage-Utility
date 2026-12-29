@@ -12,4 +12,5 @@ export const serviceTimelineStore = new KeyedRecordStore<ServiceTimeline>(
   "service-timeline.json",
   (r) => r.startedAt,
   "runtime",
+  true,
 );

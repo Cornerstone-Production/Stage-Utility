@@ -9,7 +9,7 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
-import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, resetClientCaches } from "../test-dom.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
 
@@ -55,15 +55,21 @@ const CHANNELS: ProdcomChannelDTO[] = [
   { id: "CH-C", name: "Cues", color: "#9437ff" },
 ];
 
+/** How the channel list read answers: the list, an empty one, a 500, or never. */
+let channelsRead: "ok" | "empty" | "fail" | "held";
 let state: { captionChannelColors: Record<string, string>; followProdcomColors: boolean };
 function resetState(): void {
   state = { captionChannelColors: {}, followProdcomColors: false };
 }
 
-fakeNetwork({
+const net = fakeNetwork({
   ...idleReads("GET /api/prodcom/transcript"),
   "GET /api/state": () => state,
-  "GET /api/prodcom/channels": () => CHANNELS,
+  "GET /api/prodcom/channels": () => {
+    if (channelsRead === "held") return new Promise(() => {});
+    if (channelsRead === "fail") return reply(500, { error: "ProdCom unreachable" });
+    return channelsRead === "empty" ? [] : CHANNELS;
+  },
   "POST /api/caption-colors": (req) => {
     const { channel, color } = req.body as { channel: string; color: string | null };
     if (color) state.captionChannelColors = { ...state.captionChannelColors, [channel]: color };
@@ -101,6 +107,7 @@ beforeEach(async () => {
   await resetClientCaches();
   listeners.clear();
   resetState();
+  channelsRead = "ok";
 });
 after(async () => {
   await settle();
@@ -125,6 +132,58 @@ describe("every ProdCom channel is listed", () => {
     for (const c of CHANNELS) {
       assert.ok(screen.queryByText(c.name!), `"${c.name}" is not on the panel`);
     }
+  });
+});
+
+describe("a channel list that is not there", () => {
+  /** Render and open, without waiting for rows. The panel's text, not the element. */
+  async function openUnread(read: typeof channelsRead) {
+    channelsRead = read;
+    render(React.createElement(CaptionColorsPanel));
+    await settle();
+    act(() => {
+      screen.getByText("Transcription colors").click();
+    });
+    await settle();
+  }
+  const text = () => document.body.textContent ?? "";
+
+  test("before the answer it says neither none nor failed", async () => {
+    await openUnread("held");
+    assert.doesNotMatch(text(), /No channels yet|Couldn.t load/);
+  });
+
+  test("an empty answer says none", async () => {
+    await openUnread("empty");
+    await eventually(() => assert.match(text(), /No channels yet/));
+    assert.doesNotMatch(text(), /Couldn.t load/);
+  });
+
+  test("a failed read says so with the reason, and Retry asks again and lists the channels", async () => {
+    const reads = () => net.sent("GET /api/prodcom/channels").length;
+    const before = reads();
+    await openUnread("fail");
+    await eventually(() => assert.match(text(), /Couldn.t load ProdCom's channels\./));
+    assert.match(text(), /ProdCom unreachable/);
+    assert.doesNotMatch(text(), /No channels yet/, "a failed read was called empty");
+    assert.equal(reads(), before + 1);
+    channelsRead = "ok";
+    act(() => {
+      screen.getByRole("button", { name: "Retry" }).click();
+    });
+    await eventually(() => assert.ok(screen.queryByText(CHANNELS[0].name!), "Retry did not bring the channels"));
+    assert.equal(reads(), before + 2, "Retry did not read again");
+    assert.deepEqual(net.logs.map((l) => l.message).filter((m) => m.includes("prodcom:channels")), ["could not read the prodcom:channels channel: ProdCom unreachable"], "one failure, one line");
+  });
+
+  test("a failed read leaves the channels known from a saved color", async () => {
+    state.captionChannelColors = { "Old TB": "#123456" };
+    const lines = net.logs.length;
+    await openUnread("fail");
+    await eventually(() => assert.ok(net.logs.length > lines, "the failure never landed"));
+    await settle();
+    assert.match(text(), /Old TB/);
+    assert.doesNotMatch(text(), /Couldn.t load|No channels yet/);
   });
 });
 

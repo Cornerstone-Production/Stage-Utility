@@ -124,6 +124,8 @@ let holdAfterWrite: Promise<void> | null = null;
 let holdBoardWrite: Promise<void> | null = null;
 /** While set, the next read of the saved layouts answers (with the bank as it was when it arrived) only once it resolves. */
 let holdPresetsRead: Promise<void> | null = null;
+/** The reason GET /api/presets answers 500 with, while set. */
+let failPresetsRead: string | null = null;
 /** How the next saved-layout reorders go, in order, once `until` resolves: refused, written then, or written at once and answered then. */
 let nextReorder: { late: "refused" | "written" | "answered"; until: Promise<void> }[] = [];
 /** While set, a copy, revert or promote answers only once it resolves. */
@@ -198,6 +200,7 @@ const routes: Record<string, (req: FakeRequest) => unknown> = {
   "GET /api/boards/check?planId&serviceTypeId": checkOf,
   "GET /api/plans/upcoming?days": () => ({ plans: upcomingPlans, cacheAgeMs: 0 }),
   "GET /api/presets": async () => {
+    if (failPresetsRead) return reply(500, { error: failPresetsRead });
     const held = holdPresetsRead;
     holdPresetsRead = null;
     const snapshot = presets; // what the server held when the read arrived
@@ -324,6 +327,7 @@ beforeEach(async () => {
   holdBoardAction = null;
   nextReorder = [];
   holdPresetsRead = null;
+  failPresetsRead = null;
   wirelessStatuses = [];
   chargerBays = [];
   withWidgets = false;
@@ -743,6 +747,41 @@ describe("saved layouts", () => {
     await mount();
     await click(screen.getByRole("button", { name: "Saved layouts" }));
     assert.ok(screen.getByRole("button", { name: "Recall Easter" }).textContent!.includes("Right wall"));
+  });
+});
+
+describe("saved layouts that could not be read", () => {
+  const popover = () => screen.getByRole("dialog", { name: "Saved layouts" }).textContent ?? "";
+  const reads = () => requests().filter((r) => r.method === "GET" && r.url.endsWith("/api/presets")).length;
+
+  test("an empty answer says none yet; a read still out says neither none nor failed", async () => {
+    let release!: () => void;
+    holdPresetsRead = new Promise<void>((r) => (release = r));
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    assert.doesNotMatch(popover(), /No saved layouts yet|Couldn.t load/, "an unanswered read said none or failed");
+    release();
+    await settle();
+    assert.match(popover(), /No saved layouts yet/);
+  });
+
+  test("a failed read says so with the reason, and Retry asks again and lists the layouts", async () => {
+    failPresetsRead = "presets store unreadable";
+    presets = [{ id: "p1", name: "Easter", slots: board("q"), createdAt: "2026-04-02T00:00:00Z", boardId: "b-right" }];
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    assert.match(popover(), /Couldn.t load the saved layouts\./);
+    assert.match(popover(), /presets store unreadable/);
+    assert.doesNotMatch(popover(), /No saved layouts yet/, "a failed read was called empty");
+    const first = reads();
+    const failedLines = () => net.logs.filter((l) => l.message.includes("the saved layouts")).length;
+    assert.equal(failedLines(), first, "each failed request is one /log line, not one per render");
+    failPresetsRead = null;
+    await click(screen.getByRole("button", { name: "Retry" }));
+    await settle();
+    assert.equal(reads(), first + 1, "Retry did not read again");
+    assert.ok(screen.getByRole("button", { name: "Recall Easter" }));
+    assert.equal(failedLines(), first, "the answered retry added a failure line");
   });
 });
 
