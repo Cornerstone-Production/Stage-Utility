@@ -99,7 +99,7 @@ export function useAllTeamPositions(enabled: boolean) {
 export function useWirelessChannels(enabled = true) {
   return useQuery({
     queryKey: QUERY_KEYS.wirelessChannels,
-    queryFn: () => ipc<WirelessChannel[]>("wireless:listChannels"),
+    queryFn: () => loggedRead("the wireless channels", () => ipc<WirelessChannel[]>("wireless:listChannels")),
     enabled,
   });
 }
@@ -108,7 +108,7 @@ export function useWirelessChannels(enabled = true) {
 export function useLayoutTemplates() {
   return useQuery({
     queryKey: QUERY_KEYS.layoutTemplates,
-    queryFn: () => ipc<LayoutTemplate[]>("layoutTemplates:list"),
+    queryFn: () => loggedRead("the saved layouts", () => ipc<LayoutTemplate[]>("layoutTemplates:list")),
   });
 }
 

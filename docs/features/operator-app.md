@@ -8,6 +8,11 @@ There is no separate settings window and no separate tool pages. Moving between
 pages does not reload the browser, so the event stream and the cached plan
 survive a navigation.
 
+A page whose connection to the server drops, a tablet out of Wi-Fi for a moment,
+catches up by itself within a few seconds of its return. The states of the
+integrations, what each Button is called and whether it is on, and the services in
+History are read again then, on Home, consoles and screens alike.
+
 ## Getting started
 
 A fresh install puts a four-step checklist at the top of Home:

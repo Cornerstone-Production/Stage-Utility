@@ -31,6 +31,7 @@ import { useSearchParam, useRouterHandle } from "../../lib/use-search-param";
 import { errorMessage } from "@main/services/errors";
 import { plural } from "@main/services/plural";
 import { useSlotPresets, useWirelessChannels } from "../queries";
+import { queryReadState } from "../../components/integration-row-list";
 import { applyDrop, columnLead, itemsOf, isSpacer, stackState } from "./board-model";
 import { ChargerLayoutDialog, CopyFromDialog, DeleteBoardDialog, NewBoardDialog } from "./board-dialogs";
 import { BoardSection, type BoardDialogs } from "./board-section";
@@ -65,7 +66,8 @@ export function MicSlotsLeaveGuard({ dirty, count }: { dirty: boolean; count: nu
 export function MicSlotsPage() {
   const mic = useMicSlots();
   const { data: presets = [] } = useSlotPresets();
-  const { data: wirelessChannels = [] } = useWirelessChannels();
+  const wirelessQuery = useWirelessChannels();
+  const wirelessChannels = wirelessQuery.data ?? [];
   const router = useRouterHandle();
   const [linked, setLinked] = useSearchParam("board");
 
@@ -285,6 +287,7 @@ export function MicSlotsPage() {
                   sharesWith={makeSharesWith(mic.boardsMap[sel.boardId] ?? [])(mic.selectedSlot)}
                   planLabel={mic.side === "plan" ? mic.label : null}
                   wirelessChannels={wirelessChannels}
+                  wirelessRead={queryReadState(wirelessQuery)}
                   onChange={(fn) => mic.updateSlot(sel.slotId, fn)}
                   onToggleStack={() => mic.toggleStack(sel.slotId)}
                   onDuplicate={() => mic.duplicateSlot(sel.slotId)}

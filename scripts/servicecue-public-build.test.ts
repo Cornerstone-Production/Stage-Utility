@@ -214,6 +214,7 @@ describe("what is in the bundle", () => {
       "renderer/lib/use-now.ts",
       "renderer/lib/use-resync-on.ts",
       "renderer/lib/use-search-param.ts",
+      "renderer/lib/use-stream-return.ts",
       "renderer/lib/use-theme.ts",
     ]);
   });

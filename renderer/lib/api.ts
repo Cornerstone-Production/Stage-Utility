@@ -101,7 +101,8 @@ function httpError(status: number, statusText: string, body: ErrorBody | null): 
 //
 // ONLY the paths in SHARED_READ_PATHS, and only a plain GET. Each is the
 // snapshot a live channel also carries, read once to hydrate: nobody reads one
-// of them again to catch a change, because the push carries the change, and
+// of them again to catch a change, because the push carries the change (after the
+// stream returns from a drop they do, so a return stops the joining too), and
 // every consumer already orders its read against pushes that overtake it (a
 // rev, or "a push arrived first, drop the read"). A read that re-asks BECAUSE
 // something changed must never join one sent before the change, which is why
@@ -2258,6 +2259,8 @@ const streamStatusListeners = new Set<() => void>();
 function noteStream(up: boolean): void {
   if (streamStatus.up === up) return;
   if (!up) streamDrops++;
+  // A change made while the stream was down may be missing from a read sent before its return.
+  else if (streamStatus.downSince !== null) sharedReader.invalidate();
   streamStatus = up ? { up: true, downSince: null } : { up: false, downSince: Date.now() };
   for (const cb of streamStatusListeners) cb();
 }

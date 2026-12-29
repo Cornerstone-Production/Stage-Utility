@@ -88,6 +88,7 @@ async function mount(t: TestContext, serveOpts: Parameters<typeof buttonServer>[
         : React.createElement(ViewLayoutEditor, {
             view: { ...VIEW, layoutRev: opened },
             templates: [],
+            templatesRead: { loading: false, error: null, hasRows: true, onRetry: () => {} },
             startEditing: true,
             handlers: {
               handleSetViewLayout: async (_id: string, layout: { objects: LayoutObject[] }, rev?: number) => {

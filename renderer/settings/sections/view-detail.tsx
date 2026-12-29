@@ -53,11 +53,12 @@ export function ViewDetail({
   startEditing,
   stageState,
   layoutTemplates,
+  layoutTemplatesRead,
   canDelete,
   handlers,
 }: Pick<
   SectionProps,
-  "stageState" | "layoutTemplates" | "handlers"
+  "stageState" | "layoutTemplates" | "layoutTemplatesRead" | "handlers"
 > & { view: View; canDelete: boolean; startEditing?: boolean }) {
   // Parent remounts this component on view change (key={view.id}), so local
   // field state initializes fresh per view.
@@ -223,7 +224,7 @@ export function ViewDetail({
           all other kinds get the read-only live preview. */}
       {view.kind === "custom" ? (
         <div className="flex-1 min-h-0">
-          <ViewLayoutEditor key={view.id} view={view} startEditing={startEditing} templates={layoutTemplates} handlers={handlers} />
+          <ViewLayoutEditor key={view.id} view={view} startEditing={startEditing} templates={layoutTemplates} templatesRead={layoutTemplatesRead} handlers={handlers} />
         </div>
       ) : (
         <div className="flex flex-col gap-2">
