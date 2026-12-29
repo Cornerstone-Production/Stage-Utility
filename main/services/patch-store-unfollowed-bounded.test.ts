@@ -4,19 +4,15 @@
 // retry stamps, folded once there are a few, and the retry still stamps a device removed long ago.
 
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { test } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+recordConsole();
 tempDataDir("patch-unfollowed-");
 
 const { patchStore } = await import("./patch-store.js");
 type PatchFile = import("../types/patch.js").PatchFile;
-
-const quiet = console.error;
-console.error = () => undefined;
-after(async () => {
-  console.error = quiet;
-});
 
 const device = (id: string, name: string) => ({ id, name, kind: "snake" as const, inputs: 8, outputs: 0, color: "#112233" });
 const file = (devices: ReturnType<typeof device>[]): PatchFile => ({

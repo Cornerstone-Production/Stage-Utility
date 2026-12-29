@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-screen-roles-interrupted-", { home: true });
@@ -66,8 +66,8 @@ describe("a start that dies after saving a copy, before the screens are written"
       if ("outputs" in partial) throw new Error("the process died");
       return real(partial);
     };
-    const lines = captureConsole(t, "log");
-    captureConsole(t, "warn");
+    const said = recordConsole(t);
+    const lines = () => said.text("log");
     try {
       await assert.rejects(() => stageController.init(), /the process died/);
       const savedViews = JSON.parse(await fs.readFile(path.join(TMP, "views.json"), "utf8")) as { name: string }[];
@@ -77,7 +77,7 @@ describe("a start that dies after saving a copy, before the screens are written"
         "the interrupted start was meant to leave its two copies on disk",
       );
       settingsStore.patch = real;
-      lines.length = 0;
+      said.lines.length = 0;
       await stageController.init();
     } finally {
       settingsStore.patch = real;
@@ -95,12 +95,12 @@ describe("a start that dies after saving a copy, before the screens are written"
     assert.equal(viewSurface(wall), "display");
     assert.equal(outputs.find((o) => o.id === "display-1")!.viewId, wall.id);
     assert.deepEqual(
-      lines.filter((l) => l.startsWith("[screens] reused")),
+      lines().filter((l) => l.startsWith("[screens] reused")),
       [
         '[screens] reused the copy left by an interrupted upgrade: "Booth controls (wall)"',
         '[screens] reused the copy left by an interrupted upgrade: "Hall loop (control surface)"',
       ],
     );
-    assert.match(lines.find((l) => l.includes("role from view:")) ?? "", /0 copies made/);
+    assert.match(lines().find((l) => l.includes("role from view:")) ?? "", /0 copies made/);
   });
 });

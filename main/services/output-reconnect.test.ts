@@ -13,6 +13,7 @@
 import assert from "node:assert/strict";
 import * as net from "node:net";
 import { test, type TestContext } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { until } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -30,18 +31,10 @@ async function refusingPort(): Promise<number> {
   return port;
 }
 
-/** Capture console.warn lines tagged `[tag]` for the life of the test. */
-function warnsTagged(t: TestContext, tag: string): string[] {
-  const lines: string[] = [];
-  const real = console.warn;
-  console.warn = (...a: unknown[]) => {
-    const line = a.map(String).join(" ");
-    if (line.startsWith(`[${tag}]`)) lines.push(line);
-  };
-  t.after(() => {
-    console.warn = real;
-  });
-  return lines;
+/** The warn lines tagged `[tag]` so far, read afresh each call: the recorder goes on growing. */
+function warnsTagged(t: TestContext, tag: string): () => string[] {
+  const said = recordConsole(t);
+  return () => said.text("warn").filter((line) => line.startsWith(`[${tag}]`));
 }
 
 /** Walk `failures` refused connects, firing each queued retry by hand.
@@ -75,9 +68,9 @@ test("RossTalk: an unreachable switcher is logged once per outage, not on every 
 
   assert.deepEqual(delays, CEILING_STEPS, "the fixed 30 s ceiling is deliberate and must survive");
   assert.equal(
-    warns.length,
+    warns().length,
     1,
-    `${CEILING_STEPS.length} refused connects wrote ${warns.length} lines:\n${warns.join("\n")}`,
+    `${CEILING_STEPS.length} refused connects wrote ${warns().length} lines:\n${warns().join("\n")}`,
   );
 });
 
@@ -104,8 +97,8 @@ test("TSL: the same fixed 30 s ceiling, and the outage reaches the log once", as
   assert.deepEqual(delays, CEILING_STEPS);
   // TSL only reported the state, and the integration manager stores it without
   // logging, so a dark tally output said nothing at all in /log.
-  assert.equal(warns.length, 1, `${CEILING_STEPS.length} refused connects wrote ${warns.length} lines:\n${warns.join("\n")}`);
-  assert.match(warns[0], /unreachable/);
+  assert.equal(warns().length, 1, `${CEILING_STEPS.length} refused connects wrote ${warns().length} lines:\n${warns().join("\n")}`);
+  assert.match(warns()[0], /unreachable/);
 });
 
 // A restart destroys the old socket, and its `close` arrives AFTER start() has

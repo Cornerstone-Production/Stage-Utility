@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { afterEach, describe, mock, test, beforeEach } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stageplots-restore-drive-", { home: true });
@@ -211,11 +211,13 @@ describe("a live stageplots.json that cannot be read", () => {
     for (const x of publishers.splice(0)) await x.stop();
     // Cut short mid-write: it does not parse, though the page its link was on can still be read.
     await fs.writeFile(path.join(TMP, "stageplots.json"), `{"venues":[{"id":"v-1","publish":{"secret":"${s}","origin":"${origin}"`, "utf8");
-    const lines = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     await restoreAndRestart(b);
-    const said = lines.find((l) => l.startsWith("[config-snapshot] the live stageplots.json does not parse")) ?? "";
-    assert.ok(said.includes(`any stage plots links in it (on ${new URL(origin).host}) cannot be removed from here and are lost to this box`), said || lines.join(" / "));
-    assert.equal(said.includes(s), false, "the warning names a secret");
+    const warned = heard.text("warn");
+    const said = warned.find((l) => l.startsWith("[config-snapshot] the live stageplots.json does not parse")) ?? "";
+    assert.ok(said.includes(`any stage plots links in it (on ${new URL(origin).host}) cannot be removed from here and are lost to this box`), said || warned.join(" / "));
+    // Every line at every level, not only that warning.
+    assert.equal(heard.text().join("\n").includes(s), false, "the log names a secret");
     assert.equal((await venue()).publish, undefined, "a link the live file may have revoked came back published");
     assert.equal(await visit(s), 404, "the backup's link, queued for removal, is still live");
     await noUnknownLinks();
@@ -235,12 +237,13 @@ describe("a live stageplots.json that cannot be read", () => {
     live.venues.push({ id: "v-9", publish: { secret: "not-a-secret", origin } }, { id: "v-8", publish: { secret: `${"Z".repeat(42)}E`, origin: "nowhere" } });
     live.pendingRemovals = [{ secret: "short", origin, since: "2026-11-13T10:00:00.000Z", reason: "regenerated" }];
     await fs.writeFile(path.join(TMP, "stageplots.json"), JSON.stringify(live), "utf8");
-    const lines = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     await configSnapshot.apply(b, { replacesOriginal: false });
     quiet();
     const written = JSON.parse(await fs.readFile(path.join(TMP, "stageplots.json"), "utf8"));
     const checked = checkStagePlotsDoc(written);
     assert.deepEqual(checked.pendingRemovals.map((e) => [e.secret === s, e.origin === origin, e.reason]), [[true, true, "restored over"]]);
+    const lines = heard.text("warn");
     assert.ok(lines.some((l) => l.includes("3 links in it with a malformed secret or page address")), lines.join(" / "));
     await stageplotsStore.update(() => checked);
     const r = publisher();
@@ -252,7 +255,7 @@ describe("a live stageplots.json that cannot be read", () => {
 
 describe("a restore that cannot quiet a background writer", () => {
   for (const which of ["the live poller", "the stage controller", "the stage plots publisher"] as const) {
-    test(`is refused when ${which} cannot be paused, with nothing written and the others resumed`, async () => {
+    test(`is refused when ${which} cannot be paused, with nothing written and the others resumed`, async (t) => {
       await box(OWN);
       const before = await fs.readFile(path.join(TMP, "stageplots.json"), "utf8");
       const resumed: string[] = [];
@@ -265,12 +268,11 @@ describe("a restore that cannot quiet a background writer", () => {
         mock.method(stageController, "pauseBackgroundWork", pausing("the stage controller")),
         mock.method(instance, "pause", pausing("the stage plots publisher")),
       ];
-      const quietLog = mock.method(console, "error", () => undefined);
+      recordConsole(t);
       try {
         await assert.rejects(configSnapshot.apply(await bundle(OWN)), new RegExp(`^Error: The restore was refused: ${which} \\(it would not stop\\) could not be paused`));
       } finally {
         for (const sp of spies) sp.mock.restore();
-        quietLog.mock.restore();
       }
       assert.equal(await fs.readFile(path.join(TMP, "stageplots.json"), "utf8"), before, "a refused restore wrote");
       assert.deepEqual(resumed.sort(), ["the live poller", "the stage controller", "the stage plots publisher"].filter((n) => n !== which));
