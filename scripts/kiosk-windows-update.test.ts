@@ -31,6 +31,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
+import { TEST_ENV } from "./run-tests.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const KIOSK = path.join(HERE, "kiosk");
@@ -122,7 +123,7 @@ const updateToNew = (want = sha(NEW)): Record<string, unknown> => ({
 
 function pwsh(args: string[], env: Record<string, string>): Promise<{ status: number | null; out: string; err: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn("pwsh", ["-NoProfile", ...args], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env } });
+    const child = spawn("pwsh", ["-NoProfile", ...args], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...TEST_ENV, ...env } });
     let out = "";
     let err = "";
     child.stdout.on("data", (d: Buffer) => (out += d.toString()));
