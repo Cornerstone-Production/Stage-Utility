@@ -250,7 +250,10 @@ function setConnStatus(ok) {
 
 // ── Apply state ───────────────────────────────────────────────────────────────
 function applyState(s) {
+  const planChanged = state?.planId !== s.planId;
   state = s;
+  // Only on a change: a poll answered while a pick is on its way would put the old plan back.
+  if (planChanged) selectFollowedPlan();
   // Plan mode buttons
   document.getElementById('mode-auto').classList.toggle('active', s.planMode === 'auto');
   document.getElementById('mode-manual').classList.toggle('active', s.planMode === 'manual');
@@ -312,6 +315,12 @@ document.getElementById('svc-select').addEventListener('change', async (e) => {
 });
 
 // ── Plans ─────────────────────────────────────────────────────────────────────
+/** Point the dropdown at the plan being followed; at "pick a plan" when it is not in the list. */
+function selectFollowedPlan() {
+  const listed = plans.some((p) => p.id === state?.planId);
+  document.getElementById('plan-select').value = listed ? state.planId : '';
+}
+
 async function loadPlans(serviceTypeId) {
   try {
     plans = await api('GET', '/api/plans?serviceTypeId=' + encodeURIComponent(serviceTypeId));
@@ -321,9 +330,9 @@ async function loadPlans(serviceTypeId) {
       const opt = document.createElement('option');
       opt.value = p.id;
       opt.textContent = (p.title || 'Untitled') + (p.dates ? ' — ' + p.dates : '');
-      if (state && p.id === state.planId) opt.selected = true;
       sel.appendChild(opt);
     });
+    selectFollowedPlan();
   } catch (err) {
     console.error('loadPlans', err);
   }
@@ -337,6 +346,7 @@ document.getElementById('plan-select').addEventListener('change', async (e) => {
     applyState(s);
     sayUnread('The plan changed.', s);
   } catch (err) {
+    selectFollowedPlan(); // the pick was refused
     alert('Error: ' + err.message);
   }
 });
