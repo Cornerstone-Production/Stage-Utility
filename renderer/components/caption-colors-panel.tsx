@@ -2,7 +2,8 @@ import { useState } from "react";
 import { invoke } from "../lib/api";
 import { useStageState } from "../main/use-stage-state";
 import { useTranscript } from "../main/use-transcript";
-import { useProdcomChannels } from "../main/use-prodcom-channels";
+import { useProdcomChannelsRead } from "../main/use-prodcom-channels";
+import { listLoadState } from "./integration-row-list";
 import { resolveChannelColor, mergeChannels, savedColor } from "../main/channel-color";
 import { Button, InfoHint, toast } from "./ui";
 import { ColorField } from "./ui/color-field";
@@ -21,11 +22,13 @@ export function CaptionColorsPanel() {
   const [open, setOpen] = useState(false);
   const { state } = useStageState();
   const lines = useTranscript();
-  const channels = useProdcomChannels();
+  const { channels, known, failed, error, retry } = useProdcomChannelsRead();
   const saved = state?.captionChannelColors ?? {};
   const following = state?.followProdcomColors ?? false;
 
   const rows = mergeChannels(channels, lines, saved);
+  // Rows also come from transcript lines and saved colors, so a failed read leaves them.
+  const unread = listLoadState({ loading: !known, error: failed ? error : null, hasRows: rows.length > 0, onRetry: retry, noun: "ProdCom's channels" });
 
   async function save(channel: string, color: string | null) {
     try {
@@ -75,9 +78,11 @@ export function CaptionColorsPanel() {
             </InfoHint>
           </div>
 
-          {rows.length === 0 ? (
+          {unread ? (
+            unread
+          ) : rows.length === 0 ? (
             <p className="text-caption1 text-gray-9">
-              No channels yet — this fills in once ProdCom's channel list loads.
+              No channels yet — they appear here as ProdCom reports them.
             </p>
           ) : (
             <div className="flex flex-col gap-1.5">
