@@ -7,19 +7,21 @@
 // reason). A real v1.21.1 binary given a malformed pull source echoed the
 // whole credentialed URL back, garbled by its own Go formatting, in both.
 
+import { hasUserinfo } from "../http-origin.js";
+
 /** A query parameter's name is split into words (on `_`, `-`, `.` and a
  *  lowercase-to-uppercase step, after percent-decoding), and its value is a
  *  credential when any word is one of these (or the name run together is one,
  *  as `PassWord` is) ... */
 const ANY_WORD = new Set([
   "password", "passwd", "pwd", "passphrase", "secret", "token", "signature", "sig", "apikey", "authorization",
-  "credential", "credentials",
+  "credential", "credentials", "hdnea", "hdntl", "hdnts", "hmac", "jwt", "loginpas",
 ]);
 /** ... or when the LAST word is one of these: `streamKey`, `wmsAuthSign`,
  *  `user_pass`, but not `auth_mode` or `key_frame`, whose last word says what
  *  the value is. Whole words only, so bypass, keyframe, author, passive,
  *  sigma and tokens are left alone. */
-const LAST_WORD = new Set(["key", "auth", "pass", "sign"]);
+const LAST_WORD = new Set(["key", "auth", "pass", "pw", "sign"]);
 
 function isCredentialName(raw: string): boolean {
   let name = raw;
@@ -90,4 +92,67 @@ export function withoutCredentials(text: string): string {
  *  a passphrase with a space in it leaves no tail behind. */
 export function urlWithoutCredentials(url: string): string {
   return strip(url, WHOLE_URL);
+}
+
+/** What stands between two pairs in an address: `&` and `;`, and the `,`, `:`, `_` and
+ *  `~` some cameras, SRT stream ids and signed links use. */
+const PAIR_SEP = "(?:[&;,:_~]|%26|%3B|%2C|%3A|%5F|%7E)";
+/** The next pair's name and `=`, which may itself hold a `_` (`access_token`). */
+const NEXT_PAIR = new RegExp(`(${PAIR_SEP})((?:(?!%26|%3B|%2C|%3A|%3D|%7E)[^&;,:=~])+)(?:=|%3D)`, "i");
+const FIRST_PAIR = new RegExp(NEXT_PAIR.source.replace(PAIR_SEP, "^"), "i");
+/** Where a credential's value ends: at a name with no `_` in it, so a `_` or a `:` in the
+ *  value goes with it rather than being left behind. */
+const VALUE_END = /(?:[&;,_~]|%26|%3B|%2C|%5F|%7E)[a-z][a-z0-9-]*(?:=|%3D)/i;
+
+/**
+ * `part` of an address without its `name=value` pairs whose name says credential. With
+ * `whole`, a part that starts with one goes entirely: between two `&` of a query there is
+ * nothing but that value, whatever is in it.
+ */
+function withoutCredentialPairs(part: string, whole: boolean): string {
+  let out = "";
+  let rest = part;
+  for (let pair = FIRST_PAIR.exec(rest) ?? NEXT_PAIR.exec(rest); pair; pair = NEXT_PAIR.exec(rest)) {
+    const after = rest.slice(pair.index + pair[0].length);
+    if (!isCredentialName(pair[2]!)) {
+      out += rest.slice(0, rest.length - after.length);
+      rest = after;
+      continue;
+    }
+    const end = whole && pair[1] === "" ? -1 : after.search(VALUE_END);
+    out += rest.slice(0, pair.index);
+    rest = end === -1 ? "" : after.slice(end);
+    if (out === "") rest = rest.replace(new RegExp(`^${PAIR_SEP}`, "i"), "");
+  }
+  return out + rest;
+}
+
+/** The user and password of a `publish:<path>:<user>:<password>` or `read:` stream id. */
+const STREAMID_LOGIN = /^(streamid=(?:publish|read)(?::|%3A)(?:(?!%3A)[^:])*)(?::|%3A)(?:(?!%3A)[^:])*(?::|%3A).+/i;
+
+/** The parts of `text` between `sep`, each without its credentials, those left empty by it dropped. */
+const cleanParts = (text: string, sep: string, clean: (part: string) => string): string =>
+  text.split(sep).flatMap((part) => clean(part) || (part === "" ? [""] : [])).join(sep);
+
+/**
+ * A feed's address with the login this recognises taken out, and the rest left as it was
+ * typed: for a file somebody carries to another server. Taken out: a user name and password
+ * before the host, a `name=value` in the path, query, fragment or an SRT stream id whose
+ * name says credential (isCredentialName), and the login of a publish or read stream id. A
+ * secret under any other name, or under none, cannot be told from the rest and stays. Where
+ * urlWithoutCredentials() takes too much on purpose, this leaves an `@` in a path. An
+ * address with none of those is answered exactly as it was given.
+ */
+export function addressWithoutLogin(address: string): string {
+  const parts = /^([a-z][a-z0-9+.-]*:[/\\]*[^/\\?#]*)([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/is.exec(address);
+  if (!parts) return urlWithoutCredentials(address);
+  const [, origin = "", path = "", query, hash] = parts;
+  const user = origin.lastIndexOf("@");
+  const host = user === -1 ? origin : origin.replace(/^([^:]*:[/\\]*).*$/s, "$1") + origin.slice(user + 1);
+  const pairs = (text: string): string => cleanParts(text, "&", (part) => withoutCredentialPairs(part.replace(STREAMID_LOGIN, "$1"), true));
+  const kept = [["", cleanParts(path, "/", (part) => withoutCredentialPairs(part, false)), path], ["?", query && pairs(query), query], ["#", hash && pairs(hash), hash]] as const;
+  // A `?` or `#` goes only with what was after it: one that had nothing after it stays.
+  const out = host + kept.map(([mark, clean, given]) => (given === undefined || (given !== "" && clean === "") ? "" : mark + clean)).join("");
+  // Not an address, or one whose login holds a `\` this did not read as the parser does.
+  return URL.canParse(out) && !hasUserinfo(new URL(out)) ? out : urlWithoutCredentials(address);
 }

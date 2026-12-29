@@ -9,6 +9,7 @@
 // reconcile and publish machinery) and the log lines.
 
 import { pkgVersion } from "../app-version.js";
+import { choiceList } from "../automation-param-validation.js";
 import { settingsStore } from "../settings-store.js";
 import {
   type FeedDifference,
@@ -95,7 +96,7 @@ export function parseFeedIds(
   localIds: ReadonlySet<string>,
 ): { ok: true; ids: string[] | null } | { ok: false; error: string } {
   if (raw === null) return { ok: true, ids: null };
-  const ids = raw.split(",").map((s) => s.trim()).filter((s) => s !== "");
+  const ids = choiceList(raw);
   if (ids.length === 0) return { ok: false, error: "feeds names no feed; leave it out to export every feed." };
   const unknown = ids.filter((id) => !localIds.has(id));
   if (unknown.length) {
