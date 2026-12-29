@@ -15,10 +15,14 @@ import assert from "node:assert/strict";
 import * as dgram from "node:dgram";
 import { after, before, test } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { udpPort } from "./fixtures/free-port.js";
 import { until } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// The server and the responder say what they are doing; no test reads it.
+recordConsole();
 
 tempDataDir("stage-discovery-wiring-", { home: true });
 
@@ -34,15 +38,11 @@ let peer: dgram.Socket;
 let responderPort = 0;
 const checks: DiscoveryProbe[] = [];
 const replies: string[] = [];
-const realLog = console.log;
-const realWarn = console.warn;
 
 /** The id discovery minted on start, as the stage state should then hold it. */
 let OWN = "";
 
 before(async () => {
-  console.log = () => {};
-  console.warn = () => {};
   responderPort = await udpPort();
   // A fresh install switching discovery on: no id yet, so the start mints one.
   await settingsStore.patch({ kioskDiscovery: true, kioskDiscoveryPort: responderPort, serverId: null });
@@ -83,8 +83,6 @@ after(async () => {
   stopKioskResponder();
   await new Promise<void>((resolve) => peer.close(() => resolve()));
   await server.close();
-  console.log = realLog;
-  console.warn = realWarn;
 });
 
 test("STARTING DISCOVERY MINTS THE ID AND PUTS IT IN THE STAGE STATE", async () => {

@@ -18,7 +18,7 @@ import * as net from "node:net";
 import { afterEach, beforeEach, describe, it, mock, type TestContext } from "node:test";
 
 import { setSubscriberCheck } from "../../services/broadcaster.js";
-import { captureConsole } from "../../services/fixtures/capture-console.js";
+import { recordConsole } from "../../services/fixtures/console-record.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "../../services/service-window.js";
 import { DeviceProviderBase } from "./device-provider-base.js";
 import { SennheiserEwDx } from "./sennheiser-ewdx.js";
@@ -74,13 +74,13 @@ function stubSockets(): { dials: number } {
   return seen;
 }
 
-async function shure(t: TestContext): Promise<{ p: RecordedShure; seen: { dials: number }; lines: string[] }> {
-  const lines = captureConsole(t, "log", "warn");
+async function shure(t: TestContext): Promise<{ p: RecordedShure; seen: { dials: number }; said: ReturnType<typeof recordConsole> }> {
+  const said = recordConsole(t);
   const seen = stubSockets();
   const p = new RecordedShure();
   t.after(() => p.disconnect());
   await p.connect({ host: "192.0.2.10", port: 2202, channels: 2 });
-  return { p, seen, lines };
+  return { p, seen, said };
 }
 
 /** The receiver refuses the open socket; resolves once its close has queued the retry. */
@@ -156,13 +156,13 @@ describe("a Shure receiver's reconnect back-off", () => {
   });
 
   it("writes an outage once, then its recovery once it has held", async (t) => {
-    const { p, lines } = await shure(t);
+    const { p, said } = await shure(t);
     for (let i = 0; i < 3; i++) await refuseAndRetry(p);
     p.sock!.emit("connect");
     mock.timers.tick(2 * MIN);
     p.sock!.emit("data", "< REP 1 CHAN_NAME {Vox} >");
     // The link's own lines; what the receiver reports once up is not this test's.
-    assert.deepEqual(lines.filter((l) => !/init commands|ch1 name/.test(l)), [
+    assert.deepEqual(said.text("log", "warn").filter((l) => !/init commands|ch1 name/.test(l)), [
       "[shure:shure-ulxd] connecting to 192.0.2.10:2202",
       "[shure:shure-ulxd] socket error: connect ECONNREFUSED 192.0.2.10:2202",
       "[shure:shure-ulxd] socket closed",
@@ -230,7 +230,7 @@ function retryAndFire(p: RecordedEwDx | RecordedSpectera): void {
 for (const kind of SENNHEISER) {
   describe(`${kind.name}'s reconnect back-off`, () => {
     async function driver(t: TestContext): Promise<RecordedEwDx | RecordedSpectera> {
-      captureConsole(t, "log", "warn");
+      recordConsole(t);
       const p = kind.make();
       t.after(() => p.disconnect());
       // No address: nothing is opened, and each retry finds none and queues nothing.
