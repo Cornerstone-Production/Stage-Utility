@@ -275,7 +275,6 @@ const BASES: Base[] = [
     word: /mkdtemp|STAGE_UTILITY_DATA/,
     byHandIn: (file, text) => makesFolder(file, text) || setsDataDir(file, text),
     byHand: [
-      "scripts/is-main.test.ts",
       "scripts/lint-shell.test.ts",
       "scripts/release-assets.test.ts",
       "scripts/release-latest.test.ts",
@@ -342,8 +341,6 @@ const BASES: Base[] = [
     word: "mode",
     byHandIn: writesProgram,
     byHand: [
-      "main/services/fixtures/launchctl-stub.ts",
-      "scripts/beta-release-wait-workflow.test.ts",
       "scripts/changed-files-test-helpers.ts",
       "scripts/lint-shell.test.ts",
       "scripts/release-tag-commit-workflow.test.ts",
@@ -351,7 +348,9 @@ const BASES: Base[] = [
       "scripts/update-homebrew-formula.test.ts",
       "scripts/update-scripts.test.ts",
     ],
-    exceptions: {},
+    exceptions: {
+      "main/services/fixtures/launchctl-stub.ts": "refusingLaunchctl writes the launchctl every test process shares, into a folder that is never removed; writeShim removes a file before it writes one, and a process running launchctl in that gap would find the real one",
+    },
   },
 ];
 
