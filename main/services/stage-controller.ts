@@ -101,7 +101,7 @@ import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, LayoutO
 import { isReadFor } from "../types/live.js";
 import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL, type DeviceStatus } from "../types/devices.js";
 import { broadcast, channelHasSubscribers, channelInDemand } from "./broadcaster.js";
-import { type PcoAccount, pcoHttp } from "./pco-http.js";
+import { type PcoAccount, PcoNotFoundError, pcoHttp } from "./pco-http.js";
 import { pcoLive } from "./pco-live.js";
 import { pcoServicesApi } from "./pco-services-api.js";
 import { presetsStore } from "./presets-store.js";
@@ -763,7 +763,10 @@ export class StageController {
   private autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
   /** Remembered so pauseBackgroundWork can restart at the same cadence. */
   private autoRefreshIntervalMs = 60 * 60 * 1000;
-  private isRefreshing = false;
+  /** Refreshes running now, whoever asked: a background one never starts beside another. */
+  private refreshesRunning = 0;
+  /** When the start's refresh failed, until one succeeds. See retryFirstRefresh. */
+  private firstRefreshFailedAt: number | null = null;
   /** Roster-only re-pull, and only while a service window is open. */
   private rosterRefreshTimer: ReturnType<typeof setInterval> | null = null;
   /** A roster tick is in flight — a slow one must not overlap the next. */
@@ -6477,6 +6480,19 @@ export class StageController {
   }
 
   async refresh(full = true): Promise<StageState> {
+    return this.counted(() => this.pullPlan(full));
+  }
+
+  private async counted<T>(refresh: () => Promise<T>): Promise<T> {
+    this.refreshesRunning++;
+    try {
+      return await refresh();
+    } finally {
+      this.refreshesRunning--;
+    }
+  }
+
+  private async pullPlan(full: boolean): Promise<StageState> {
     console.log(`[stage-controller] refresh (${scrub(full ? "full" : "targeted")})`);
     // Manual "Refresh now" (full) drops the whole cache for a clean re-pull. The
     // unattended periodic tick only invalidates the active plan, so static
@@ -6511,6 +6527,56 @@ export class StageController {
     return this.state;
   }
 
+  /**
+   * The refresh a start makes. The roster is not saved, so until one succeeds the
+   * slots have no names, and the next refresh may be a day away: a failure is
+   * retried every minute (retryFirstRefresh).
+   */
+  async firstRefresh(): Promise<void> {
+    const failed = await this.counted(() => this.refreshFailure(true));
+    if (!failed) return;
+    this.firstRefreshFailedAt = Date.now();
+    console.warn("[stage-controller] the first Planning Center refresh failed; trying again every minute until one succeeds:", scrubError(failed.err));
+  }
+
+  /**
+   * Refresh, and hand back what Planning Center did not answer, if anything: the
+   * scan that chooses the plan, or the followed plan's roster. A failed roster read
+   * does not throw, so the roster is asked for by its key. What failed here (a save,
+   * a board) is said, and is no reason to ask Planning Center again.
+   */
+  private async refreshFailure(full: boolean): Promise<{ err: unknown } | null> {
+    const scanned = this.applied.scan;
+    const chose = (): boolean => this.state.planMode !== "auto" || this.applied.scan !== scanned;
+    let failed: { err: unknown } | null = null;
+    try {
+      await this.pullPlan(full);
+    } catch (err) {
+      if (chose()) console.error("[stage-controller] Planning Center was read, but the refresh did not finish:", scrubError(err));
+      else failed = { err };
+    }
+    const { serviceTypeId, planId } = this.state;
+    if (!serviceTypeId || !planId) return failed;
+    const key = `${serviceTypeId}:${planId}`;
+    if (!chose()) {
+      // The followed plan stays, held or because the scan failed, and nothing read its
+      // roster. Every time, not once: the roster's own minute is this retry's meanwhile.
+      await this.fetchTeamMembers(serviceTypeId, planId);
+      this.recomputeResolved();
+      this.broadcast();
+    }
+    return failed ?? (this.teamMembersKey === key ? null : { err: "the plan's team could not be read" });
+  }
+
+  /** One retry, from the roster timer's minute. Its failures are not said again:
+   *  firstRefresh said the retrying began, and the reads say what they could not read. */
+  private async retryFirstRefresh(failedAt: number): Promise<void> {
+    if (this.refreshesRunning > 0 || !this.state.pcoConfigured) return;
+    if (await this.counted(() => this.refreshFailure(false))) return;
+    this.firstRefreshFailedAt = null;
+    console.log(`[stage-controller] Planning Center refreshed, ${scrub(Math.round((Date.now() - failedAt) / 60_000))} min after the first refresh failed`);
+  }
+
   // ── Auto-refresh ───────────────────────────────────────────────────────
 
   startAutoRefresh(intervalMs = 60 * 60 * 1000): void {
@@ -6527,14 +6593,15 @@ export class StageController {
     this.autoRefreshTimer.unref();
     // The roster timer ticks at a fixed cadence but only does work inside a
     // service window, so it costs nothing the rest of the week (see
-    // rosterRefreshTick).
+    // rosterRefreshTick), or while the start's refresh is still owed.
     this.rosterRefreshTimer = setInterval(() => {
       // The process boundary, where autoRefreshTick and updateCheckTick also
       // report and continue. There is no caller to hand a failure back to, and an
       // unhandled rejection out of a timer would take the server down mid-service.
       // The roster read itself already reports its own failure and keeps the
       // last-known names on screen rather than blanking them.
-      void this.rosterRefreshTick().catch((err) => {
+      const owedSince = this.firstRefreshFailedAt;
+      void (owedSince === null ? this.rosterRefreshTick() : this.retryFirstRefresh(owedSince)).catch((err) => {
         console.error("[stage-controller] roster refresh failed:", scrubError(err));
       });
     }, ROSTER_WINDOW_INTERVAL_MS);
@@ -6577,16 +6644,13 @@ export class StageController {
   }
 
   private async autoRefreshTick(): Promise<void> {
-    if (this.isRefreshing) return;
+    if (this.refreshesRunning > 0) return;
     if (!this.state.pcoConfigured || !this.state.serviceTypeId) return;
-    this.isRefreshing = true;
     try {
       console.log("[stage-controller] auto-refresh tick");
       await this.refresh(false);
     } catch (err) {
       console.error("[stage-controller] auto-refresh failed:", scrubError(err));
-    } finally {
-      this.isRefreshing = false;
     }
   }
 
@@ -6620,7 +6684,7 @@ export class StageController {
     // still be in flight — listTeamMembers paginates and backs off on a 429, so a
     // slow window can outlast the 60s cadence. Either way, two writers racing over
     // this.teamMembers is what we are avoiding.
-    if (this.isRefreshing || this.rosterRefreshing) return;
+    if (this.refreshesRunning > 0 || this.rosterRefreshing) return;
     if (!this.state.pcoConfigured || !pcoHttp.configured) return;
     const { serviceTypeId, planId } = this.state;
     if (!serviceTypeId || !planId) return;
@@ -7284,7 +7348,8 @@ export class StageController {
     }
     console.error("[stage-controller] fetchTeamMembers error:", scrubError(err));
     this.teamMembers = [];
-    this.teamMembersKey = null;
+    // A plan that is not there is an answer: nobody is on it, and asking again changes nothing.
+    this.teamMembersKey = err instanceof PcoNotFoundError ? key : null;
   }
 
   /**
