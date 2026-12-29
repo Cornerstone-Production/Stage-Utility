@@ -19,6 +19,8 @@ export class FakeEventSource {
   static last: FakeEventSource | null = null;
   readyState = 1;
   private readonly listeners = new Map<string, Set<(e: MessageEvent) => void>>();
+  onopen: (() => void) | null = null;
+  onerror: ((e: unknown) => void) | null = null;
   constructor() {
     FakeEventSource.last = this;
   }
@@ -31,6 +33,14 @@ export class FakeEventSource {
     this.listeners.get(name)?.delete(fn);
   }
   close(): void {}
+  /** The stream connects, as the browser reports it to `onopen`. */
+  open(): void {
+    this.onopen?.();
+  }
+  /** The stream drops and the browser retries by itself, as it reports to `onerror`. */
+  drop(): void {
+    this.onerror?.({});
+  }
   push(channel: string, payload: unknown): void {
     for (const fn of this.listeners.get(channel) ?? []) fn({ data: JSON.stringify(payload) } as MessageEvent);
   }

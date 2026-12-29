@@ -426,7 +426,7 @@ When the device is no longer on the sheet the point reads **unlinked · device r
 when the patch sheet cannot be read, **unlinked · patch sheet unavailable**. Either way it
 shows the name and colour it last saved, a tap lists its own inputs, and the plot still
 saves. An unavailable sheet is followed again once it can be read (an open page reads it
-again on a backoff, from a minute up to fifteen, and at once on any patch save); a removed device needs
+again on a backoff, from a minute up to fifteen, within about two seconds of the page's live connection returning, and at once on any patch save); a removed device needs
 **Unlink**, and a new link if one is wanted.
 
 ### The legend

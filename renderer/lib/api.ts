@@ -2233,6 +2233,9 @@ let streamStatus: StreamStatus = { up: false, downSince: null };
 let streamDrops = 0;
 const streamStatusListeners = new Set<() => void>();
 
+/** How many times this tab's stream has gone down. Two readings tell a caller whether it came back from an outage between them. */
+export const streamDropCount = (): number => streamDrops;
+
 function noteStream(up: boolean): void {
   if (streamStatus.up === up) return;
   if (!up) streamDrops++;

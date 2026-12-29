@@ -13,6 +13,9 @@
 // (`void attempt`) was compiled away, so no read again ever went out in the browser while the
 // jsdom suite, which is not compiled, passed.
 //
+// The stream's return reads again too (rereadOnReconnect): a patch saved while it was down is
+// announced to nobody, and the connect-time snapshot does not carry the patch.
+//
 // While a read again is out, `known` and `failed` keep what the last answer said, so a failure
 // stays on screen and does not blink to Loading. A failure is logged once per run of failures,
 // and again when its reason changes, not on every attempt.
@@ -56,7 +59,7 @@ export function usePatchFile(read: () => Promise<PatchFile | null | undefined>, 
       logReadFailure(tag, what, err);
     }
   };
-  const { value: file, known, failed } = useStatusChannel<PatchFile>(read, "patch:updated", true, { resubscribeKey: attempt, onReadFailure });
+  const { value: file, known, failed } = useStatusChannel<PatchFile>(read, "patch:updated", true, { resubscribeKey: attempt, onReadFailure, rereadOnReconnect: true });
 
   // What the last answer said, held while a read again is out (a fresh window reports unknown).
   const [held, setHeld] = useState({ known: false, failed: false });
