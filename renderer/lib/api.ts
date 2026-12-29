@@ -153,6 +153,7 @@ export const SHARED_READ_PATHS: ReadonlyMap<string, { channel: string; rev: bool
   ["/api/pvp/status", { channel: "pvp:status", rev: true }],
   ["/api/reaper/status", { channel: "reaper:status", rev: true }],
   ["/api/resi/devices", { channel: "resi:devices", rev: true }],
+  ["/api/resi/feeds", { channel: "resi:feeds", rev: true }],
   ["/api/resi/status", { channel: "resi:status", rev: true }],
   ["/api/scores/status", { channel: "scores:status", rev: true }],
   ["/api/service-timeline/current", { channel: "service-timeline:history", rev: false }],
@@ -731,6 +732,7 @@ export type IpcChannel =
   | "reaper:getStatus"
   | "resi:getStatus"
   | "resi:getDevices"
+  | "resi:getFeeds"
   | "resi:history"
   | "resi:inventory"
   | "resi:playback"
@@ -1181,6 +1183,8 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return apiFetch<T>("/api/resi/status");
     case "resi:getDevices":
       return apiFetch<T>("/api/resi/devices");
+    case "resi:getFeeds":
+      return apiFetch<T>("/api/resi/feeds");
     case "resi:history":
       return apiFetch<T>(`/api/resi/history?minutes=${Number(p.minutes)}`);
     case "resi:playback":

@@ -10,6 +10,7 @@ import { stageController } from "../stage-controller.js";
 import { integrationManager } from "../integration-manager.js";
 import { obsService } from "../obs-service.js";
 import { resiDevices } from "../resi-devices.js";
+import { resiFeeds } from "../resi-feeds.js";
 import { RESI_HISTORY_DAYS, resiHistory } from "../resi-history-store.js";
 import { resiService } from "../resi-service.js";
 import { youtubeService } from "../youtube-service.js";
@@ -121,6 +122,11 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
+    if (method === "GET" && pathname === "/api/resi/feeds") {
+      json(res, resiFeeds.getLatest());
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/resi/history") {
       const minutes = c.url.searchParams.has("minutes") ? queryNumber(c.url, "minutes") : 15;
       const most = RESI_HISTORY_DAYS * 24 * 60;
@@ -138,7 +144,8 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
         error(res, 'kind must be "encoder" or "decoder"');
         return;
       }
-      const at = resiDevices.playback(kind, c.url.searchParams.get("id") ?? "");
+      const id = c.url.searchParams.get("id") ?? "";
+      const at = resiFeeds.playback(kind, id) ?? resiDevices.playback(kind, id);
       if (at) json(res, at);
       else error(res, "No running stream was found for this device", 404);
       return;

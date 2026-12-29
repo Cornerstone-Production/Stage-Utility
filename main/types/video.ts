@@ -3,6 +3,8 @@
 // A feed is defined once and a layout's Video widget names it by id. The id is
 // permanent; renaming changes only `name`, so a layout never loses its feed.
 
+import type { ResiDeviceKind } from "./resi.js";
+
 export const PUSH_PROTOCOLS = ["srt", "rtmp", "whip"] as const;
 export type PushProtocol = (typeof PUSH_PROTOCOLS)[number];
 
@@ -33,7 +35,10 @@ export type VideoSource =
   /** The platform's own iframe player. `ref` is a channel id, video id or Resi URL. */
   | { kind: "embed"; player: EmbedPlayer; ref: string }
   /** Something else already serves WHEP or HLS; screens play it as given. */
-  | { kind: "external"; url: string };
+  | { kind: "external"; url: string }
+  /** What an encoder or decoder on the Resi account is sending or playing. Its address is
+   *  looked up when a screen plays it, so a new event needs no edit. */
+  | { kind: "resi"; device: ResiDeviceKind; id: string };
 
 export type VideoSourceKind = VideoSource["kind"];
 
@@ -92,7 +97,7 @@ export type FfmpegStatus =
   | { ok: true; version: string; source: "automatic" | "homebrew" | "configured" }
   | { ok: false; reason: string; hint: string };
 
-/** null state: an external feed, which Stage Utility cannot see. */
+/** null state: an external feed, which Stage Utility cannot see, or a Resi one, whose state is on "resi:feeds". */
 export type FeedState = "live" | "delayed" | "standby" | "waiting" | "offline" | "embed";
 
 export interface FeedStatus {
@@ -127,7 +132,9 @@ export function relayPlayback(path: string): { whep: string; hls: string } {
 export type FeedPlay =
   | { via: "relay"; whep: string; hls: string }
   | { via: "external"; url: string; protocol: "whep" | "hls" }
-  | { via: "embed"; src: string };
+  | { via: "embed"; src: string }
+  /** The screen asks for the address itself: see use-resi-feed.ts. */
+  | { via: "resi"; device: ResiDeviceKind; id: string };
 
 /** What a feed's sound is, and where a listener should read it. `listenPath` is
  *  the relay path to play: the feed's own id, or its `-listen` sibling that holds
@@ -357,7 +364,7 @@ export type ImportFeedStatus = "new" | "same" | "differs" | "invalid";
  *  means the file sets one, which replaces this server's: it carries no values
  *  and is never compared with the stored one. */
 export interface FeedDifference {
-  field: "name" | "kind" | "url" | "substreamUrl" | "username" | "protocol" | "player" | "ref" | "password" | "audioConversion" | "audioSourceUrl";
+  field: "name" | "kind" | "url" | "substreamUrl" | "username" | "protocol" | "player" | "ref" | "password" | "audioConversion" | "audioSourceUrl" | "device" | "id";
   here?: string;
   file?: string;
 }

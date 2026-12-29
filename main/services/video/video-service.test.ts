@@ -3486,3 +3486,39 @@ test("a stored pull feed with no username is served with an empty one, as its ty
     await videoFeedsStore.save(before);
   }
 });
+
+test("a Resi feed carries its device and no address, through a save, the page, an export, an import and a restore", async () => {
+  const { videoFeedsStore } = await import("./feed-store.js");
+  const { restoreCheckFor } = await import("../stores.js");
+  const before = await videoFeedsStore.load();
+  const source = { kind: "resi", device: "encoder", id: "enc-slate" } as const;
+  try {
+    const added = await videoService.addFeed({ name: "Slate Encoder", source });
+    assert.ok(added.ok);
+    const { id } = added.feed;
+    assert.deepEqual([added.feed.play, added.feed.status, added.feed.sourceLine], [{ via: "resi", device: "encoder", id: "enc-slate" }, { state: null }, "Resi stream · Encoder"]);
+
+    const exported = await videoService.exportBundle(id, false, false);
+    assert.ok(exported.ok);
+    const file = exported.bundle;
+    assert.deepEqual(file.feeds, [{ id, name: "Slate Encoder", source }]);
+    const review = async (bundle: unknown) => {
+      const r = await videoService.previewImport(bundle);
+      assert.ok(r.ok);
+      return r.preview.feeds[0]!;
+    };
+    assert.equal((await review(file)).status, "same");
+    const other = { ...file, feeds: [{ ...file.feeds[0]!, source: { ...source, device: "decoder", id: "ven-juniper" } }] };
+    assert.deepEqual((await review(other)).differences, [{ field: "device", here: "encoder", file: "decoder" }, { field: "id", here: "enc-slate", file: "ven-juniper" }]);
+
+    await videoService.removeFeed(id);
+    assert.ok((await videoService.importFeeds({ bundle: file })).ok);
+    const stored = await videoFeedsStore.load();
+    assert.deepEqual(stored.feeds.find((f) => f.id === id)?.source, source);
+    const restored = await restoreCheckFor("video-feeds.json")!({ ...stored, feeds: stored.feeds.filter((f) => f.id === id) });
+    assert.ok(restored.ok);
+    assert.deepEqual((restored.value as typeof stored).feeds.find((f) => f.id === id)?.source, source);
+  } finally {
+    await videoFeedsStore.save(before);
+  }
+});

@@ -8,9 +8,11 @@
 // NOT covered: the segmented control's look. jsdom loads no stylesheet.
 
 import { strict as assert } from "node:assert";
-import { after, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
-import { settle, installRenderDom, mountInAct } from "../test-dom.js";
+import type { ResiDevice } from "@main/types/resi";
+import { settle, installRenderDom, mountInAct, resetClientCaches } from "../test-dom.js";
+import { decoder, encoder } from "../test-fixtures/resi-devices.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
@@ -24,7 +26,20 @@ const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 
 after(teardown);
 
-fakeNetwork({ "GET /api/state": DEFAULT_STAGE_STATE });
+let devices: ResiDevice[] | null;
+let unread: boolean;
+beforeEach(async () => {
+  unread = false;
+  devices = [encoder(), decoder({ site: "" })];
+  await resetClientCaches();
+});
+const net = fakeNetwork({
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/resi/devices": () => {
+    if (unread) throw new TypeError("fetch failed");
+    return { rev: 1, connected: true, updatedAt: null, devices };
+  },
+});
 
 /** Mounts the Inspector on one object and returns what it is asked to write. */
 async function mount(config: Record<string, unknown>) {
@@ -62,4 +77,75 @@ describe("Streaming: Source", () => {
       assert.doesNotMatch(m.container.textContent ?? "", /Updates automatically/);
     });
   }
+});
+
+describe("Streaming: a Resi device", () => {
+  const select = (m: Awaited<ReturnType<typeof mount>>, name: string) => m.getByRole("combobox", { name }) as HTMLSelectElement;
+
+  for (const type of ["home-streaming", "stream-status"]) {
+    test(`${type} offers the watched devices by kind, and stores the one picked`, async () => {
+      const m = await mount({ type, platform: "resi" });
+      const device = select(m, "Device");
+      assert.deepEqual([...device.querySelectorAll("optgroup")].map((g) => [g.label, ...[...g.children].map((o) => o.textContent)]), [
+        ["Encoders", "Slate Encoder \u00b7 Larkspur Hall"],
+        ["Decoders", "Quill Decoder"],
+      ]);
+      assert.equal(device.selectedOptions[0].textContent, "Any");
+      fireEvent.change(device, { target: { value: "decoder:ven-juniper" } });
+      assert.deepEqual(m.writes.at(-1), { type, platform: "resi", deviceId: "decoder:ven-juniper" });
+      fireEvent.change(select(m, "Appearance"), { target: { value: "compact" } });
+      assert.deepEqual(m.writes.at(-1), { type, platform: "resi", appearance: "compact" });
+    });
+  }
+
+  test("one no longer watched stays selected and says so, once the devices are known", async () => {
+    const config = { type: "stream-status", platform: "resi", deviceId: "encoder:gone" };
+    const chosen = async () => {
+      const m = await mount(config);
+      const text = select(m, "Device").selectedOptions[0].textContent;
+      // Last, and under neither kind.
+      assert.equal([...select(m, "Device").children].at(-1)!.textContent, text);
+      m.unmount();
+      await resetClientCaches();
+      return text;
+    };
+    assert.equal(await chosen(), "Device no longer watched");
+    devices = null;
+    assert.equal(await chosen(), "Waiting for Resi");
+  });
+
+  test("a list that could not be read says so in the picker's place, and Retry brings the picker back", async () => {
+    unread = true;
+    const m = await mount({ type: "stream-status", platform: "resi", deviceId: "encoder:enc-slate" });
+    assert.equal(m.queryByRole("combobox", { name: "Device" }) === null, true);
+    assert.match(m.container.textContent ?? "", /Couldn’t load the Resi devices/);
+    unread = false;
+    fireEvent.click(m.getByRole("button", { name: "Retry" }));
+    await settle();
+    await settle();
+    assert.match(select(m, "Device").selectedOptions[0].textContent ?? "", /Slate Encoder/);
+  });
+
+  test("a switch the object does not draw is disabled", async () => {
+    const cases = [
+      [{ appearance: "status" }, false, false],
+      [{ appearance: "compact" }, true, true],
+      [{ appearance: "compact", deviceId: "encoder:enc-slate" }, true, false],
+      [{ deviceId: "decoder:ven-juniper" }, false, true],
+    ] as const;
+    for (const [config, fill, elapsed] of cases) {
+      const m = await mount({ type: "stream-status", platform: "resi", ...config });
+      const off = (name: string) => (m.getByRole("switch", { name }) as HTMLButtonElement).disabled;
+      assert.deepEqual([off("Fill green when live"), off("Show elapsed")], [fill, elapsed], JSON.stringify(config));
+      m.unmount();
+    }
+  });
+
+  test("another platform has neither row, and no device read", async () => {
+    net.requests.length = 0;
+    const m = await mount({ type: "stream-status", platform: "youtube", appearance: "compact" });
+    assert.equal(m.queryByRole("combobox", { name: "Device" }) === null, true);
+    assert.equal((m.getByRole("switch", { name: "Fill green when live" }) as HTMLButtonElement).disabled, false);
+    assert.deepEqual(net.sent("GET /api/resi/devices"), []);
+  });
 });

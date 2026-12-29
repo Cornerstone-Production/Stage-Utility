@@ -541,6 +541,9 @@ export type LayoutObjectConfig =
   | {
       type: "home-streaming";
       platform?: string;
+      /** As on "stream-status". */
+      deviceId?: string;
+      appearance?: "status" | "compact";
       hideWhenIdle?: boolean;
       fillWhenLive?: boolean;
       showElapsed?: boolean;
@@ -739,6 +742,10 @@ export type LayoutObjectConfig =
   | {
       type: "stream-status";
       platform?: "any" | "resi" | "youtube" | "obs";
+      /** For Resi: one watched device, as "encoder:<id>" or "decoder:<id>". Absent or "any" is no one device. */
+      deviceId?: string;
+      /** For Resi: "compact" is a tile with the site, state, readings and problems. Absent is "status". */
+      appearance?: "status" | "compact";
       showElapsed?: boolean;
       hideWhenIdle?: boolean;
       /** Paint the whole widget green while live, rather than colouring the

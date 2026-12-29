@@ -27,6 +27,7 @@ import type { VideoFeedView } from "@main/types/video";
 import { Button, ErrorNote, FieldSet } from "../../components/ui";
 import { toggleIntegration } from "../../components/integrations-panel";
 import { useIntegrations } from "../../main/use-integration-states";
+import { useResiFeeds } from "../../main/video/use-resi-feed";
 import { useVideoProbe, useVideoStatus } from "../../main/video/use-video-state";
 import { flashTarget } from "../flash";
 import { VIDEO_PORTS_FLASH_ID } from "../../settings/sections/video-relay-ports";
@@ -47,6 +48,9 @@ export function VideoFeedsRoute() {
   // stream, so it lives here and nowhere else: only while this page is open.
   const { probe, receivedAt: probeReceivedAt } = useVideoProbe();
   const { states } = useIntegrations();
+  // As with the cameras: this page being open is what has the server ask Resi.
+  const resiOn = states.find((s) => s.id === "resi")?.enabled === true;
+  const { value: resi } = useResiFeeds(resiOn);
   const router = useRouter();
   const [toggling, setToggling] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -134,6 +138,7 @@ export function VideoFeedsRoute() {
       }}
       onCancelNew={() => setCreatingNew(false)}
       onDraftChange={setDraftRow}
+      resi={resi}
     />
   );
   let right = editor;
@@ -171,6 +176,7 @@ export function VideoFeedsRoute() {
           probeReceivedAt={probeReceivedAt}
           screens={state.screens}
           selectedId={selected?.id ?? null}
+          resi={resi}
           onSelect={(id) => {
             setPanel(null);
             setCreatingNew(false);

@@ -71,6 +71,8 @@ import { screensListViews } from "@main/services/home-view";
 import { useVideoState } from "../main/video/use-video-state";
 import { gameOptions } from "../main/scores-object";
 import { STREAMER_FOR, sourceOptions } from "../app/recording-status";
+import { isResiObject, resiSwitches } from "../main/resi-object-config";
+import { ResiDeviceRows } from "./resi-device-rows";
 import { formatClock, formatDate } from "../lib/clock-format";
 import {
   isKnownObjectType,
@@ -1432,14 +1434,17 @@ export function Inspector({
               onChange={(v) => onConfig({ ...c, platform: v as "any" | "resi" | "youtube" | "obs" })}
             />
           )}
+          {isResiObject(c) && <ResiDeviceRows config={c} onConfig={onConfig} />}
           <RowSwitch
             label="Fill green when live"
+            disabled={isResiObject(c) && !resiSwitches(c).fill}
             hint="Off colors the word. On paints the whole widget — a signal that carries across a room."
             checked={c.fillWhenLive ?? FILL_WHEN_ACTIVE}
             onChange={(v) => onConfig({ ...c, fillWhenLive: v })}
           />
           <RowSwitch
             label="Show elapsed"
+            disabled={isResiObject(c) && !resiSwitches(c).elapsed}
             hint="Off shows just LIVE. Some platforms cannot say when a stream started, and there the elapsed time is measured from when this app first saw it."
             checked={c.showElapsed ?? true}
             onChange={(v) => onConfig({ ...c, showElapsed: v })}

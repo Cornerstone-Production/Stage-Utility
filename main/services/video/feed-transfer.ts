@@ -172,6 +172,9 @@ function sourceDifferences(here: VideoSource, file: VideoSource): FeedDifference
     diff("ref", here.ref, file.ref);
   } else if (here.kind === "external" && file.kind === "external") {
     diff("url", here.url, file.url);
+  } else if (here.kind === "resi" && file.kind === "resi") {
+    diff("device", here.device, file.device);
+    diff("id", here.id, file.id);
   }
   return out;
 }

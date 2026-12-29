@@ -109,3 +109,28 @@ export interface ResiPlaybackDTO {
   dash: string | null;
   hls: string | null;
 }
+
+/** One encoder or decoder as a video feed of it plays. */
+export interface ResiFeedDevice {
+  id: string;
+  /** What the operator typed for it, "" for one that is not watched. */
+  site: string;
+  /** "no-stream" is running with no stream found to play. "off-air" is also a decoder that is playing nothing. */
+  state: "live" | "off-air" | "stopped-reporting" | "no-stream";
+  /** The broadcast a decoder says it is playing. */
+  event: string | null;
+  /** Names the running stream, and nothing about it: another one is another address to ask for. */
+  stream: string | null;
+  format: ResiStreamFormat | null;
+}
+
+/**
+ * Pushed on "resi:feeds" when it changes: what each device on the account is sending or
+ * playing, watched or not. "unread" until something has asked for it. A list is null
+ * until it has been read.
+ */
+export interface ResiFeedsDTO extends RevisionedStatus {
+  account: "off" | "unread" | "unreachable" | "connected";
+  encoders: ResiFeedDevice[] | null;
+  decoders: ResiFeedDevice[] | null;
+}

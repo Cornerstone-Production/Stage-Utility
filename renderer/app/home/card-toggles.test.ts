@@ -67,6 +67,17 @@ describe("what a widget offers", () => {
 });
 
 describe("the state a toggle reports", () => {
+  test("a Resi object drops the switches it does not draw", () => {
+    const keys = (over: object) => togglesFor(card({ type: "home-streaming", platform: "resi", ...over } as never)).map((t) => t.key);
+    const every = ["showElapsed", "hideWhenIdle", "fillWhenLive"];
+    assert.deepEqual(keys({ deviceId: "encoder:a" }), every);
+    assert.deepEqual(keys({ deviceId: "encoder:a", appearance: "compact" }), ["showElapsed", "hideWhenIdle"]);
+    assert.deepEqual(keys({ appearance: "compact" }), ["hideWhenIdle"]);
+    assert.deepEqual(keys({ deviceId: "decoder:b" }), ["hideWhenIdle", "fillWhenLive"]);
+    // Kept from when it was Resi's, and doing nothing.
+    assert.deepEqual(keys({ platform: "obs", appearance: "compact" }), every);
+  });
+
   test("reads the STORED value when the object has one", () => {
     const t = togglesFor(card({ type: "clock", showSeconds: false })).find((x) => x.key === "showSeconds");
     assert.equal(t?.checked, false);

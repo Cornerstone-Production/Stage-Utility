@@ -34,3 +34,10 @@ test("a restore keeps a feed's audio fields as a save would store them", async (
   assert.equal(stored.audioSourceUrl, "http://192.0.2.5/0.ts", "the address is stored trimmed, as a save stores it");
   assert.equal("audioConversion" in stored, false, "the default conversion is left out");
 });
+
+test("a stored Resi stream with no usable device is kept aside, and a good one is not", async () => {
+  const feed = (id: string, source: object) => ({ id, name: id, source: { kind: "resi", ...source } });
+  await fs.writeFile(path.join(TMP, "video-feeds.json"), JSON.stringify({ feeds: [feed("none", {}), feed("screen", { device: "screen", id: "x" }), feed("good", { device: "decoder", id: "ven-juniper" })] }));
+  await videoFeedsStore.reload();
+  assert.deepEqual((await loadFeedsFile()).feeds.map((f) => f.id), ["good"]);
+});

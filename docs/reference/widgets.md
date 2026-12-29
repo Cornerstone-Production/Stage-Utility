@@ -235,6 +235,11 @@ live viewer count beside the elapsed clock, and turns amber when a scheduled
 broadcast is past its start time with nothing going out — only YouTube reports
 either, and only on its public path. See [YouTube](../integrations/youtube.md).
 
+With **Source** on **Resi**, both also offer **Device** (one watched encoder or decoder)
+and **Appearance**: **Status**, or **Compact metrics**, a tile with the device's site,
+state, readings and problems. See
+[One device, or its readings](../integrations/resi.md#one-device-or-its-readings).
+
 **Live scores** shows one game: a team you follow, or **any followed team**, which
 picks whichever of them is playing and prefers the one that scored most recently.
 Nobody is standing at a wall display to choose, so that is the default. **Show
@@ -275,7 +280,8 @@ the screen presentation, which is the only one that fills or hides.
 
 Right-click a Home tile — or tap and hold it — to choose what it answers for:
 **Platform** on **Streaming** (any, Resi, YouTube, OBS) and **Recorder** on
-**Recording** (every recorder, OBS, REAPER). Both also offer **Elapsed time**. A
+**Recording** (every recorder, OBS, REAPER). Both also offer **Elapsed time**.
+**Streaming** on Resi also offers [**Device** and **Appearance**](../integrations/resi.md#one-device-or-its-readings). A
 **Timer** offers **Red on overrun**, **Show the next item** (Service source) and
 **Hide when idle**; a Baptism Timer offers only the last.
 
@@ -838,8 +844,9 @@ drops too many frames, unless the screen's **Video quality** says otherwise.
 
 A YouTube or Resi feed plays in the platform's own player. A feed pointed at
 another WebRTC or HLS address plays over HLS when the address ends in `.m3u8`,
-or over WebRTC otherwise. Stage Utility cannot see whether either kind's
-source is live, so a failed attempt retries the same method rather than
+or over WebRTC otherwise, and a [Resi
+stream](../integrations/video-feeds.md#resi-stream) over HLS. Stage Utility cannot see whether
+the picture of any of these is arriving, so a failed attempt retries the same method rather than
 switching to the other, after a delay that starts at 1 second and doubles to
 30, each wait shortened at random by up to half so that screens which dropped
 together do not retry together; playback that holds for 10 seconds starts the
@@ -885,6 +892,7 @@ Listen button.
 | Live | The picture |
 | Live, over HLS | The picture, with a badge counting how many seconds behind live it is |
 | Offline | Your **When the feed is offline** setting |
+| Off air, or no stream | Your **When the feed is offline** setting, whose message says why: a [Resi stream](../integrations/video-feeds.md#resi-stream) feed whose device is running nothing that can be played |
 | Can't play here | "This screen can't play video" and "\<feed name\> plays on the other screens" |
 
 A picture that stops moving is not left frozen on its last frame. Once a
@@ -959,7 +967,7 @@ chooses which; with one, it is not shown.
 | **Record status** | **Recorder** (any, OBS only or REAPER only), **Recording text**, **Idle text**, **Offline text** (blank uses `RECORDING`, `STANDBY` and `NO RECORDER`), **Fill red while recording** (on), **Hide when idle** (off) |
 | **OBS status** | **Show** (Recording, Streaming or Virtual camera), **Active text**, **Idle text**, **Offline text**, **Fill red when active** (on), **Show timecode** (off; recording only), **Hide when idle** (off) |
 | **REAPER status** | **Recording text**, **Idle text**, **Offline text**, **Fill red when recording** (on), **Show position** (off), **Hide when idle** (off) |
-| **Streaming status** | **Source** (Any, Resi, YouTube or OBS), **Fill green when live** (on), **Show elapsed** (on), **Hide when idle** (off) |
+| **Streaming status** | **Source** (Any, Resi, YouTube or OBS), for Resi **Device** (Any) and **Appearance** (Status or Compact metrics), **Fill green when live** (on), **Show elapsed** (on), **Hide when idle** (off) |
 | **Integration status** | **Integration** (First available, or one), **Show label** (on) and **Label** |
 | **Live scores** | **Game** (any followed team, or one), **Show sport detail** (on) |
 | **ProVideoPlayer layers**, **ProVideoPlayer now** | See [ProVideoPlayer](#provideoplayer) |

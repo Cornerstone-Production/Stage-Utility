@@ -232,9 +232,11 @@ const FIELD_LABEL: Record<FeedDifference["field"], string> = {
   password: "password",
   audioConversion: "audio conversion",
   audioSourceUrl: "audio source address",
+  device: "device",
+  id: "Resi id",
 };
 
-const KIND_WORD: Record<string, string> = { pull: "pulled", push: "pushed", embed: "embed", external: "other address" };
+const KIND_WORD: Record<string, string> = { pull: "pulled", push: "pushed", embed: "embed", external: "other address", resi: "Resi stream" };
 
 function shown(field: FeedDifference["field"], v: string | undefined): string {
   if (v === undefined || v === "") return "(none)";

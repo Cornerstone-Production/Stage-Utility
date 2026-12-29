@@ -7,9 +7,11 @@
 // the operator would see and what a click would save.
 
 import type { HomeCardSize, HomeVisibility, LayoutObject } from "@main/types/views";
+import type { ResiDevice } from "@main/types/resi";
 import type { ContextMenuItem } from "../../components/ui/context-menu";
 import { cueEntry, type CuesLive } from "../../main/use-cue-live";
 import { gameOptions } from "../../main/scores-object";
+import { ANY_DEVICE, isResiObject, resiDeviceOptions } from "../../main/resi-object-config";
 import { preferredSplMetric } from "../../settings/sections/overview-data";
 import { metricOptions, meterOptions, sourceOptions, type SplMeters } from "../recording-status";
 import { PICK_OPTIONS, pickedValue, togglesFor, withToggle } from "./card-toggles";
@@ -25,6 +27,8 @@ export interface CardMenuDeps {
   spl: SplMeters;
   /** History's per-service summaries, for Recent services' Metric submenu. */
   splSummary: SplServiceSummary[] | undefined;
+  /** The watched Resi devices, for a streaming card's Device submenu. null while they are not read. */
+  resiDevices: readonly ResiDevice[] | null;
   /** Open the sheet that chooses what a Button presses. */
   choosePress: (card: LayoutObject) => void;
   /** The command manifest, to name what a Button presses on its menu row. null while it is not read. */
@@ -41,6 +45,15 @@ function pressedName(card: LayoutObject, cues: CuesLive | null): string | undefi
   return cue ? (cueEntry(cues, cue)?.row.name ?? cue) : undefined;
 }
 
+function deviceRows(card: LayoutObject, devices: readonly ResiDevice[] | null, choose: (key: "deviceId", value: string) => () => void): ContextMenuItem[] {
+  const current = pickedValue(card, "deviceId") ?? ANY_DEVICE;
+  const options = resiDeviceOptions(devices, current);
+  return options.flatMap((o, i) => [
+    ...(o.group === options[i - 1]?.group || i === 0 ? [] : [o.group ? { heading: true, label: o.group } : { separator: true }]),
+    { label: o.label, checked: current === o.value, onSelect: choose("deviceId", o.value) },
+  ]);
+}
+
 /**
  * The right-click menu for one card.
  *
@@ -51,7 +64,7 @@ function pressedName(card: LayoutObject, cues: CuesLive | null): string | undefi
  * The settings themselves are derived — see card-toggles.
  */
 export function buildCardMenu(card: LayoutObject, deps: CardMenuDeps): ContextMenuItem[] {
-  const { scoresFavourites, spl, splSummary, choosePress, cues, save, close } = deps;
+  const { scoresFavourites, spl, splSummary, resiDevices, choosePress, cues, save, close } = deps;
   const type = (card.config as { type: string }).type;
   // A retired timer is named as the Timer it opens as.
   const label = cardLabel(card);
@@ -109,13 +122,14 @@ export function buildCardMenu(card: LayoutObject, deps: CardMenuDeps): ContextMe
   for (const [key, label, anyLabel] of [
     ["recorder", "Recorder", "Every recorder"],
     ["platform", "Platform", "Every platform"],
+    ["appearance", "Appearance", ""],
     ["lines", "Lines", ""],
     ["weekday", "Weekday", ""],
     ["month", "Month", ""],
   ] as const) {
     const current = pickedValue(card, key);
     const map = PICK_OPTIONS[key];
-    if (current == null || !map) continue;
+    if (current == null || !map || (key === "appearance" && !isResiObject(card.config))) continue;
     items.push({
       label,
       items: sourceOptions(map, anyLabel).map((o) => ({
@@ -124,6 +138,8 @@ export function buildCardMenu(card: LayoutObject, deps: CardMenuDeps): ContextMe
         onSelect: choose(key, o.value),
       })),
     });
+    // Which of Resi's devices, right under the platform that has them.
+    if (key === "platform" && isResiObject(card.config)) items.push({ label: "Device", items: deviceRows(card, resiDevices, choose) });
   }
   // The PVP "now" card's Layout choice, and its Label while Compact — see
   // pvpNowMenuItems.

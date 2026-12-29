@@ -22,6 +22,7 @@ function feedProblem(f: unknown): string | null {
   if (!isRecord(s)) return "no source";
   if (s.kind === "embed" && (typeof s.player !== "string" || typeof s.ref !== "string" || (s.player === "resi" && !URL.canParse(s.ref)))) return "an embed with no usable player or reference";
   if (s.kind === "external" && (typeof s.url !== "string" || !URL.canParse(s.url))) return "an external feed with no usable address";
+  if (s.kind === "resi" && ((s.device !== "encoder" && s.device !== "decoder") || typeof s.id !== "string")) return "a Resi stream with no usable device";
   return null;
 }
 

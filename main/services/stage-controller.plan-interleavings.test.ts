@@ -12,6 +12,8 @@
 // Planning Center reads was let go, with what answer) and applies the rules:
 //   R1/R3 a scan applies only in Auto, and only if nothing that started after
 //         it (a scan, a pick, a service type, a mode change) has applied;
+//         and the rollover's scan only if no pick or service type has left a
+//         plan followed since the rollover began, older ones included;
 //   R2    a pick, Next plan or service type applies only if no pick, Next plan
 //         or service type that started after it has applied; one that fails or
 //         does nothing applies nothing;
@@ -405,11 +407,14 @@ function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>
   type Machine = { expect: string | null; on: (label: string, fails: boolean) => void };
   const machines = new Map<number, Machine>();
 
-  const decide = (kind: "choice" | "scan", start: number, want: Pair): void => {
+  /** `due`: for the rollover's scan, how many operations had applied when it began. */
+  const decide = (kind: "choice" | "scan", start: number, want: Pair, due?: number): void => {
     asked.add(name(want));
     if (kind === "scan" && mode !== "auto") return;
     const newer = applied.some((a) => a.start > start && (kind === "scan" || a.kind === "choice"));
     if (newer) return;
+    // A plan chosen since the rollover began stays, whichever of the two began first.
+    if (due !== undefined && pair.p !== null && applied.slice(due).some((a) => a.kind === "choice")) return;
     pair = want;
     applied.push({ start, kind });
   };
@@ -418,7 +423,7 @@ function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>
   };
 
   /** A scan from Planning Center: its reads, then the rules. */
-  const scan = (m: Machine, start: number): void => {
+  const scan = (m: Machine, start: number, due?: number): void => {
     const failed = new Set<string>();
     const nearest: { t: string; p: Plan }[] = [];
     let candidates = TYPES;
@@ -441,7 +446,7 @@ function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>
       const best = [...nearest].sort((a, b) => a.p.sortDate.localeCompare(b.p.sortDate))[0] ?? null;
       const finish = (): void => {
         done(m);
-        decide("scan", start, best ? { t: best.t, p: best.p.id } : { t: pair.t, p: null });
+        decide("scan", start, best ? { t: best.t, p: best.p.id } : { t: pair.t, p: null }, due);
       };
       if (!best && failed.size > 0) return overSaid((over) => (over ? finish() : done(m)));
       const heldType = pair.t && pair.p ? failed.has(pair.t) : false;
@@ -549,11 +554,12 @@ function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>
       rollover = true;
       if (mode === "auto" && pair.t && pair.p) {
         const p0 = pair.p;
+        const due = applied.length;
         m.expect = `end ${p0}`;
         m.on = () => {
           done(m);
           // The rollover's scan is as old as the rollover.
-          if (pair.p === p0 && p0 === HELD.id) scan(m, start);
+          if (pair.p === p0 && p0 === HELD.id) scan(m, start, due);
         };
       }
     } else if (opName === "save boards") {
@@ -868,6 +874,20 @@ it("on paper (N4a): a pick made after the rollover began is not replaced by the 
   await Promise.all([rolling, pick.catch(() => null)]);
   await settle();
   assert.equal(followedNow(), "1:2003", "the rollover's scan replaced a pick made after the rollover began");
+});
+
+it("on paper (R7-3b): a pick pressed just before the rollover, landing while it scans, is not replaced by it", async () => {
+  scripted("auto");
+  const pick = start("pick 2003");
+  await settle();
+  const rolling = start("rollover");
+  await settle();
+  await release("end 2001"); // ended over an hour ago: the rollover's scan starts reading
+  await release("upcoming 1", "pick 2003"); // the pick applies
+  await drain(); // the scan lands
+  await Promise.all([rolling, pick.catch(() => null)]);
+  await settle();
+  assert.equal(followedNow(), "1:2003", "the rollover's scan replaced the pick");
 });
 
 it("on paper (R6): a newer roster read that fails does not keep an older good one off the screen", async () => {

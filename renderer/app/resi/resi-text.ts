@@ -57,6 +57,9 @@ export function problemText(p: ResiProblem): string {
   }
 }
 
+/** Amber for one nobody can see the inside of, red for one that is seen to be wrong. */
+export const problemTone = (p: ResiProblem): "warn" | "fault" => (p.kind === "stopped-reporting" ? "warn" : "fault");
+
 /** The part of a problem's line that changes by the minute, or null when it has none. */
 export const problemAge = (p: ResiProblem, now: number): string | null => (p.kind === "stopped-reporting" ? formatAge((now - Date.parse(p.since)) / 1000, { ago: true }) : null);
 
@@ -72,10 +75,20 @@ const mbps = (v: number | null): string => (v === null ? DASH : v === 0 ? "0 Mbp
 const flag = (v: boolean | null, yes: string, no: string): string => (v === null ? DASH : v ? yes : no);
 const GB = 1024 ** 3;
 
+const inputFormat = (d: ResiEncoderDevice): string => (d.inputPresent === false ? "No signal" : or(d.inputFormat));
+const buffer = (d: ResiDecoderDevice): string => or(d.bufferSec === null ? null : Math.round(d.bufferSec), " s");
+
+/** "1080p59.94", or "" when the size is not given. */
+const sizeText = ({ height, fps }: NonNullable<ResiStreamFormat["video"]>): string => (height ? `${height}p${fps ? Number(fps.toFixed(2)) : ""}` : "");
+
 function videoText(s: ResiStreamFormat | null): string {
   if (!s?.video) return DASH;
-  const { codec, height, fps } = s.video;
-  return `${codec}${height ? ` ${height}p${fps ? Number(fps.toFixed(2)) : ""}` : ""}`;
+  return [s.video.codec, sizeText(s.video)].filter(Boolean).join(" ");
+}
+
+/** What a stream carries, short: "1080p59.94 HEVC, 8 ch". */
+export function formatText({ video, audio }: ResiStreamFormat): string {
+  return [video ? [sizeText(video), video.codec].filter(Boolean).join(" ") : "", audio?.channels ? `${audio.channels} ch` : ""].filter(Boolean).join(", ");
 }
 
 function videoRate(s: ResiStreamFormat | null): string {
@@ -100,7 +113,7 @@ function encoderGroups(d: ResiEncoderDevice): Group[] {
       title: "Signal",
       rows: [
         { label: "Input", value: or(d.input) },
-        { label: "Input format", value: d.inputPresent === false ? "No signal" : or(d.inputFormat), bad: lost("no-input") },
+        { label: "Input format", value: inputFormat(d), bad: lost("no-input") },
       ],
     },
     {
@@ -133,7 +146,7 @@ function decoderGroups(d: ResiDecoderDevice): Group[] {
       rows: [
         { label: "Event", value: or(d.event) },
         { label: "Position", value: d.positionSec === null ? DASH : clock(d.positionSec) },
-        { label: "Held in buffer", value: or(d.bufferSec === null ? null : Math.round(d.bufferSec), " s") },
+        { label: "Held in buffer", value: buffer(d) },
       ],
     },
     {
@@ -156,6 +169,12 @@ function decoderGroups(d: ResiDecoderDevice): Group[] {
 }
 
 export const groupsOf = (d: ResiDevice): Group[] => (d.kind === "encoder" ? encoderGroups(d) : decoderGroups(d));
+
+/** The two readings a layout's Compact metrics has room for. */
+export function compactReadings(d: ResiDevice): Row[] {
+  const first = d.kind === "encoder" ? { label: "Input format", value: inputFormat(d) } : { label: "Buffer", value: buffer(d) };
+  return [first, { label: "Bandwidth", value: mbps(d.mbps) }];
+}
 
 /** 00:18:42 */
 export const clock = (sec: number): string => formatHms(sec, { round: "floor", hours: "always", padHours: true });
