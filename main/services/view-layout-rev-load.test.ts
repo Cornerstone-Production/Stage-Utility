@@ -17,8 +17,10 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { before, describe, it } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+const said = recordConsole();
 
 const TMP = tempDataDir("stage-view-layout-rev-load-", { home: true });
 
@@ -56,7 +58,9 @@ describe("views.json from an older build holding a layout revision as text", () 
       JSON.stringify([view("wall", "Wall", "3"), view("lobby", "Lobby", "abc"), view("hall", "Hallway")]),
       "utf8",
     );
-    lines.push(...(await captureConsoleDuringAsync(["log", "warn"], () => stageController.init())));
+    said.lines.length = 0;
+    await stageController.init();
+    lines.push(...said.text("log", "warn"));
   });
 
   const rev = (id: string) => stageController.getState().views.find((v) => v.id === id)?.layoutRev;
@@ -68,9 +72,9 @@ describe("views.json from an older build holding a layout revision as text", () 
   });
 
   it("says once, at load, which revisions it read as a number", () => {
-    const said = lines.filter((l) => l.includes("layoutRev"));
-    assert.equal(said.length, 1, said.join("\n"));
-    assert.match(said[0], /2 views/);
+    const revLines = lines.filter((l) => l.includes("layoutRev"));
+    assert.equal(revLines.length, 1, revLines.join("\n"));
+    assert.match(revLines[0], /2 views/);
   });
 
   it("exports as a number, and that export imports", async () => {

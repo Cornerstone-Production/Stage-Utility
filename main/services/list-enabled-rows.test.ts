@@ -27,6 +27,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { IntegrationState } from "../types/integrations.js";
 
@@ -247,8 +248,7 @@ describe("health and Home attention read the row's own list", () => {
 describe("a row with no switch of its own refuses to be switched", () => {
   for (const [id, on] of [["wireless", true], ["osc", false], ["rosstalk", true], ["companion", false]] as const) {
     it(`${id}: 409, said on [integration-manager], and nothing written`, async (t) => {
-      const warned: string[] = [];
-      t.mock.method(console, "warn", (...a: unknown[]) => warned.push(a.join(" ")));
+      const said = recordConsole(t);
       const before = row(id)?.enabled;
       await assert.rejects(integrationManager.setEnabled(id, on), (err: unknown) => {
         assert.ok(err instanceof Refused, `not a refusal: ${String(err)}`);
@@ -256,8 +256,8 @@ describe("a row with no switch of its own refuses to be switched", () => {
         return true;
       });
       assert.ok(
-        warned.some((l) => l.includes("[integration-manager] refused to switch") && l.includes(id)),
-        `no log line: ${warned.join(" | ")}`,
+        said.text("warn").some((l) => l.includes("[integration-manager] refused to switch") && l.includes(id)),
+        `no log line: ${said.text("warn").join(" | ")}`,
       );
       assert.equal(row(id)?.enabled, before, "the row moved");
       assert.deepEqual(stored(), STORED, "the refusal wrote the stored switches");

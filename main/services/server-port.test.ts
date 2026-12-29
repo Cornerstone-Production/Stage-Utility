@@ -8,9 +8,10 @@
 
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
-import { describe, mock, test } from "node:test";
+import { describe, test } from "node:test";
 
 import { APP_ROOT } from "./app-root.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { DEFAULT_SERVER_PORT, serverPort } from "./server-port.js";
 
 describe("serverPort", () => {
@@ -30,23 +31,19 @@ describe("serverPort", () => {
 });
 
 describe("serverPort rejects a value listen() would throw on", () => {
-  test("out-of-range and trailing-junk values fall back and say so once", () => {
-    const warn = mock.method(console, "warn", () => {});
-    try {
-      for (const v of ["99999", "65536", "-1", "8799x", "80.5", "1e3", "0x50", "123456"]) {
-        const env = { STAGE_UTILITY_PORT: v } as NodeJS.ProcessEnv;
-        assert.equal(serverPort(env), DEFAULT_SERVER_PORT, `"${v}" did not fall back`);
-        assert.equal(serverPort(env), DEFAULT_SERVER_PORT);
-      }
-      assert.equal(serverPort({ STAGE_UTILITY_PORT: "65535" } as NodeJS.ProcessEnv), 65535);
-      assert.equal(serverPort({ STAGE_UTILITY_PORT: "1" } as NodeJS.ProcessEnv), 1);
-      const lines = warn.mock.calls.map((c) => String(c.arguments[0]));
-      assert.equal(lines.length, 8, "one line per distinct bad value, not per call");
-      assert.match(lines[0], /^\[server\] .*"99999".*using 8788/);
-      assert.match(lines[3], /"8799x"/);
-    } finally {
-      warn.mock.restore();
+  test("out-of-range and trailing-junk values fall back and say so once", (t) => {
+    const said = recordConsole(t);
+    for (const v of ["99999", "65536", "-1", "8799x", "80.5", "1e3", "0x50", "123456"]) {
+      const env = { STAGE_UTILITY_PORT: v } as NodeJS.ProcessEnv;
+      assert.equal(serverPort(env), DEFAULT_SERVER_PORT, `"${v}" did not fall back`);
+      assert.equal(serverPort(env), DEFAULT_SERVER_PORT);
     }
+    assert.equal(serverPort({ STAGE_UTILITY_PORT: "65535" } as NodeJS.ProcessEnv), 65535);
+    assert.equal(serverPort({ STAGE_UTILITY_PORT: "1" } as NodeJS.ProcessEnv), 1);
+    const lines = said.text("warn");
+    assert.equal(lines.length, 8, "one line per distinct bad value, not per call");
+    assert.match(lines[0], /^\[server\] .*"99999".*using 8788/);
+    assert.match(lines[3], /"8799x"/);
   });
 });
 
