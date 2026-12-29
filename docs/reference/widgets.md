@@ -235,6 +235,11 @@ live viewer count beside the elapsed clock, and turns amber when a scheduled
 broadcast is past its start time with nothing going out — only YouTube reports
 either, and only on its public path. See [YouTube](../integrations/youtube.md).
 
+With **Source** on **Resi**, both also offer **Device** (one watched encoder or decoder)
+and **Appearance**: **Status**, or **Compact metrics**, a tile with the device's site,
+state, readings and problems. See
+[One device, or its readings](../integrations/resi.md#one-device-or-its-readings).
+
 **Live scores** shows one game: a team you follow, or **any followed team**, which
 picks whichever of them is playing and prefers the one that scored most recently.
 Nobody is standing at a wall display to choose, so that is the default. **Show
@@ -275,7 +280,8 @@ the screen presentation, which is the only one that fills or hides.
 
 Right-click a Home tile — or tap and hold it — to choose what it answers for:
 **Platform** on **Streaming** (any, Resi, YouTube, OBS) and **Recorder** on
-**Recording** (every recorder, OBS, REAPER). Both also offer **Elapsed time**. A
+**Recording** (every recorder, OBS, REAPER). Both also offer **Elapsed time**.
+**Streaming** on Resi also offers [**Device** and **Appearance**](../integrations/resi.md#one-device-or-its-readings). A
 **Timer** offers **Red on overrun**, **Show the next item** (Service source) and
 **Hide when idle**; a Baptism Timer offers only the last.
 
@@ -959,7 +965,7 @@ chooses which; with one, it is not shown.
 | **Record status** | **Recorder** (any, OBS only or REAPER only), **Recording text**, **Idle text**, **Offline text** (blank uses `RECORDING`, `STANDBY` and `NO RECORDER`), **Fill red while recording** (on), **Hide when idle** (off) |
 | **OBS status** | **Show** (Recording, Streaming or Virtual camera), **Active text**, **Idle text**, **Offline text**, **Fill red when active** (on), **Show timecode** (off; recording only), **Hide when idle** (off) |
 | **REAPER status** | **Recording text**, **Idle text**, **Offline text**, **Fill red when recording** (on), **Show position** (off), **Hide when idle** (off) |
-| **Streaming status** | **Source** (Any, Resi, YouTube or OBS), **Fill green when live** (on), **Show elapsed** (on), **Hide when idle** (off) |
+| **Streaming status** | **Source** (Any, Resi, YouTube or OBS), for Resi **Device** (Any) and **Appearance** (Status or Compact metrics), **Fill green when live** (on), **Show elapsed** (on), **Hide when idle** (off) |
 | **Integration status** | **Integration** (First available, or one), **Show label** (on) and **Label** |
 | **Live scores** | **Game** (any followed team, or one), **Show sport detail** (on) |
 | **ProVideoPlayer layers**, **ProVideoPlayer now** | See [ProVideoPlayer](#provideoplayer) |

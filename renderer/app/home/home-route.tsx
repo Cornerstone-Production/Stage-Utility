@@ -36,6 +36,8 @@ import { pickedValue } from "./card-toggles";
 import { buildCardMenu } from "./card-menu";
 import { ButtonPressSheet, buttonConfigOf } from "./button-press-sheet";
 import { useCueLive } from "../../main/use-cue-live";
+import { isResiObject } from "../../main/resi-object-config";
+import { useResiDevices } from "../../main/use-resi-devices";
 import { useSplState } from "../../main/use-spl-state";
 import { invoke } from "../../lib/api";
 import { logToServer } from "../../lib/client-log";
@@ -221,12 +223,14 @@ export function HomeRoute() {
   const { list: queued, adopt, edit, pending: saving } = useListSaves(io);
 
   const hasHome = homeView != null;
+  // The card the open menu belongs to, read fresh. A card removed from under an
+  // open menu closes it rather than leaving a menu of dead actions.
+  const menuCard = menu ? (((saving > 0 ? queued : uniqueObjects) ?? []).find((o) => o.id === menu.cardId) ?? null) : null;
   // The commands, for the name beside Presses… in a Button's menu. Read only while that
   // menu is open on a Button: Home with no Button on it opens no cue channel at all.
-  const menuIsButton =
-    menu !== null &&
-    ((saving > 0 ? queued : uniqueObjects) ?? []).some((o) => o.id === menu.cardId && buttonConfigOf(o) !== null);
-  const menuCues = useCueLive(menuIsButton);
+  const menuCues = useCueLive(!!menuCard && buttonConfigOf(menuCard) !== null);
+  // Resi's devices likewise: only while the menu of a card that can name one is open.
+  const { value: resiDevices } = useResiDevices(!!menuCard && isResiObject(menuCard.config));
   /**
    * The followed teams, for the "Game" submenu on a scores card.
    *
@@ -383,6 +387,7 @@ export function HomeRoute() {
       scoresFavourites: scoresConfig?.favourites ?? [],
       spl,
       splSummary,
+      resiDevices: resiDevices?.devices ?? null,
       choosePress: (c) => setPressingId(c.id),
       cues: menuCues,
       save,
@@ -397,9 +402,6 @@ export function HomeRoute() {
   // outcome and the reason it is not a default are written down.
   const cards: LayoutObject[] | null = editing ? objects : cardsForNow(objects, mode);
 
-  // The card the open menu belongs to, read fresh. A card removed from under an
-  // open menu closes it rather than leaving a menu of dead actions.
-  const menuCard = menu ? (objects.find((o) => o.id === menu.cardId) ?? null) : null;
   // The Button the Presses sheet is open on, read fresh: a card removed under an open sheet closes it.
   const pressingCard = pressingId ? (objects.find((o) => o.id === pressingId && buttonConfigOf(o) !== null) ?? null) : null;
 

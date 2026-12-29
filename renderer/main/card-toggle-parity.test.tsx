@@ -36,6 +36,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import { fakeNetwork, ok, type FakeRequest } from "@main/services/fixtures/fake-network";
 import { attendanceRecord, older, olderItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { eventually, installDom, readLedger, settle } from "../test-dom.js";
+import { encoder } from "../test-fixtures/resi-devices.js";
 import { pvpView } from "../test-fixtures/pvp-view.js";
 
 const teardown = installDom();
@@ -314,6 +315,8 @@ fakeNetwork({
   "GET /api/obs/status": read(() => pick(OBS_LIVE, OBS_IDLE)),
   "GET /api/reaper/status": read(() => pick(REAPER_LIVE, REAPER_IDLE)),
   "GET /api/resi/status": read(() => pick(STREAM_LIVE, STREAM_IDLE)),
+  "GET /api/resi/devices": read(() => ({ rev: 1, connected: true, updatedAt: SINCE, devices: [encoder({ state: happening ? "live" : "off-air" })] })),
+  "GET /api/integrations": read(() => ({ descriptors: [], states: [{ id: "resi", enabled: true, connection: "connected", message: null, config: {} }] })),
   "GET /api/youtube/status": read(() => pick(YT_LIVE, YT_IDLE)),
   "GET /api/pvp/status": read(() => pick(activePvpLive, PVP_IDLE)),
   "GET /api/spl/metrics": read(() => pick(SPL_LIVE, SPL_IDLE)),
@@ -396,6 +399,9 @@ const PREREQ: Record<string, Record<string, unknown>> = {
   // Label only has an effect in compact mode — the normal composition's value
   // stays the media name regardless of it.
   nowLabel: { layout: "compact" },
+  // Both are Resi's.
+  deviceId: { platform: "resi" },
+  appearance: { platform: "resi" },
 };
 
 /**
@@ -514,6 +520,8 @@ const PICK_VALUES: Record<string, [unknown, unknown]> = {
   recorder: ["any", "reaper"],
   // Same idea: "any" answers for all three streamers, "youtube" for one.
   platform: ["any", "youtube"],
+  deviceId: ["any", "encoder:enc-slate"],
+  appearance: ["status", "compact"],
   // Two metrics whose levels are nowhere near each other, so the line moves.
   splMetric: ["LAeq 10", "SPL C Fast"],
   // The fixture layer's cue name and its file name (minus extension) are

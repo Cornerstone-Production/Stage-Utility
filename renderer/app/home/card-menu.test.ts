@@ -8,6 +8,7 @@ import { describe, test } from "node:test";
 import type { LayoutObject } from "@main/types/views";
 import { buildCardMenu, type CardMenuDeps } from "./card-menu.js";
 import { pickedValue } from "./card-toggles.js";
+import { decoder, encoder } from "../../test-fixtures/resi-devices.js";
 import type { ContextMenuItem } from "../../components/ui/context-menu.js";
 
 const spl = {
@@ -31,6 +32,7 @@ function page(over: Partial<CardMenuDeps> = {}) {
     scoresFavourites: [],
     spl,
     splSummary: undefined,
+    resiDevices: null,
     choosePress: (card) => chosen.push(card.id),
     cues: null,
     save: (update) => saved.push(update([c])),
@@ -137,6 +139,7 @@ describe("Size on a page arranged by hand", () => {
       scoresFavourites: [],
       spl,
       splSummary: undefined,
+      resiDevices: null,
       choosePress: () => {},
       cues: null,
       save: (update) => (written = update(pageCards)),
@@ -186,5 +189,44 @@ describe("the Date card's right-click menu", () => {
     assert.deepEqual([ticked("Lines"), ticked("Weekday"), ticked("Month")], [["Two"], ["Sunday"], ["Dec"]]);
     menu.find((i) => i.label === "Weekday")!.items!.find((i) => i.label === "Off")!.onSelect!();
     assert.equal(pickedValue(p.saved[0]![0]!, "weekday"), "off");
+  });
+});
+
+describe("the Streaming card's Resi choices", () => {
+  const streaming = (over: object) => card({ type: "home-streaming", platform: "resi", ...over });
+  const devices = [encoder(), decoder()];
+  const row = (c: LayoutObject, label: string, over: Partial<CardMenuDeps> = {}) => buildCardMenu(c, page({ resiDevices: devices, ...over }).deps(c)).find((i) => i.label === label);
+
+  test("Device and Appearance sit under Platform, for Resi alone", () => {
+    const labels = (platform: string) => shape(buildCardMenu(streaming({ platform }), page().deps(streaming({ platform })))).filter((l) => ["Platform", "Device", "Appearance"].includes(l!));
+    assert.deepEqual(labels("resi"), ["Platform", "Device", "Appearance"]);
+    assert.deepEqual(labels("any"), ["Platform"]);
+    assert.deepEqual(labels("youtube"), ["Platform"]);
+  });
+
+  test("Device lists the watched devices by kind, and a click stores one", () => {
+    const c = streaming({});
+    assert.deepEqual(row(c, "Device")!.items!.map((i) => [i.label, !!i.heading, !!i.checked]), [
+      ["Any", false, true],
+      ["Encoders", true, false],
+      ["Slate Encoder \u00b7 Larkspur Hall", false, false],
+      ["Decoders", true, false],
+      ["Quill Decoder \u00b7 Juniper Room", false, false],
+    ]);
+    const p = page({ resiDevices: devices });
+    const pick = (menu: string, label: string) => buildCardMenu(c, p.deps(c)).find((i) => i.label === menu)!.items!.find((i) => i.label === label)!.onSelect!();
+    pick("Device", "Quill Decoder \u00b7 Juniper Room");
+    pick("Appearance", "Compact metrics");
+    assert.deepEqual(p.saved.map((s) => s[0]!.config), [
+      { type: "home-streaming", platform: "resi", deviceId: "decoder:ven-juniper" },
+      { type: "home-streaming", platform: "resi", appearance: "compact" },
+    ]);
+  });
+
+  test("one no longer watched stays ticked, and is only called that once the devices are known", () => {
+    const ticked = (resiDevices: typeof devices | null) => row(streaming({ deviceId: "encoder:gone" }), "Device", { resiDevices })!.items!.filter((i) => i.checked).map((i) => i.label);
+    assert.deepEqual([ticked(devices), ticked(null)], [["Device no longer watched"], ["Waiting for Resi"]]);
+    const rows = shape(row(streaming({ deviceId: "encoder:gone" }), "Device")!.items!);
+    assert.deepEqual(rows.slice(-3), ["Quill Decoder \u00b7 Juniper Room", "-", "Device no longer watched"], "it reads as one of the decoders");
   });
 });
