@@ -110,7 +110,7 @@ export function ImportResult({ report, feeds, nameOfType, onOpenScreen, onClose 
       ref={ref}
       label="Import report"
       status
-      title={landed === "nothing" && report.unsure.length > 0 ? "The server did not answer in time" : <Mono text={`Imported ${landed}`} />}
+      title={landed === "nothing" && report.unsure.length > 0 ? "The server did not answer" : <Mono text={`Imported ${landed}`} />}
       footer={
         <>
           {seconds !== null && (
@@ -136,7 +136,7 @@ export function ImportResult({ report, feeds, nameOfType, onOpenScreen, onClose 
       {report.unsure.length > 0 && (
         <Group title={<span className="text-fg">May have come in, check before importing again</span>} danger>
           {report.unsure.map((name, i) => (
-            <Row key={i} label={mono(name)} sub="The server did not answer in time. Look for its screens and views above." tone="danger" />
+            <Row key={i} label={mono(name)} sub="The server did not answer. Look for its screens and views above." tone="danger" />
           ))}
         </Group>
       )}

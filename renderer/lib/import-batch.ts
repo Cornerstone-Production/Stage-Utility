@@ -15,7 +15,7 @@ import type { VideoFeed } from "@main/types/video";
 import type { BundleFeed, BundleScreen, ImportReport, UnresolvableRef, ViewBundle } from "@main/types/view-bundle";
 import type { Output } from "@main/types/views";
 
-import { isTimeoutError } from "./api";
+import type { ApiError } from "./api";
 import type { BundleSelection } from "./bundle-selection";
 import { readBundleFile } from "./read-bundle-file";
 
@@ -178,7 +178,7 @@ export function linksLeftOff(files: readonly OpenFile[], here: readonly Pick<Out
   return out;
 }
 
-/** `unsure`: the server did not answer in time, so the file may have come in all the same. */
+/** `unsure`: the server did not answer, so the file may have come in all the same. */
 export type FileResult = { name: string; report: ImportReport } | { name: string; error: string; unsure?: true };
 
 /** What one file's import is sent with: a plan file's own choices, or what is ticked. */
@@ -206,13 +206,14 @@ export async function sendFiles(
     const include = includeOf(file);
     if (include.screens.length + include.views.length === 0) continue;
     if (unanswered) {
-      out.push({ name, error: `Not sent, because the server did not answer in time about ${unanswered}.` });
+      out.push({ name, error: `Not sent, because the server did not answer about ${unanswered}.` });
       continue;
     }
     try {
       out.push({ name, report: await send({ bundle: file.bundle, include, feeds }) });
     } catch (err) {
-      const unsure = isTimeoutError(err);
+      // An answer carries its status. Out of time or cut off, the server may have finished it.
+      const unsure = (err as ApiError).status === undefined;
       if (unsure) unanswered = name;
       out.push({ name, error: errorMessage(err), ...(unsure ? { unsure } : {}) });
     }
@@ -222,7 +223,7 @@ export async function sendFiles(
 
 /** One report over every file of an import. */
 export interface BatchReport extends Omit<ImportReport, "skipped" | "feeds"> {
-  /** Files the server did not answer about in time, which may have come in. */
+  /** Files the server did not answer about, which may have come in. */
   unsure: string[];
   /** Files nothing came in from, and why. */
   notImported: { name: string; why: string }[];

@@ -190,7 +190,7 @@ describe("sendFiles", () => {
       log.push(name);
       await new Promise((r) => setTimeout(r, 1));
       out -= 1;
-      if (name === "three") throw new Error("import — no room");
+      if (name === "three") throw Object.assign(new Error("import — no room"), { status: 400 });
       return report({ views: [{ id: name, name }] });
     });
     assert.deepEqual(log, ["one", "two", "three", "four"]);
@@ -199,12 +199,15 @@ describe("sendFiles", () => {
     assert.deepEqual(merged.notImported, [{ name: "three.json", why: "import — no room" }]);
   });
 
-  test("one with no answer in time may have come in, and stops the files after it", async () => {
+  for (const [what, failure] of [
+    ["out of time", new Error("timed out", { cause: new DOMException("", "TimeoutError") })],
+    ["cut off", new TypeError("Failed to fetch")],
+  ] as const) test(`one with no answer (${what}) may have come in, and stops the files after it`, async () => {
     const files = await openFiles([file("1.json", bundle()), file("2.json", bundle()), file("backup.json", { kind: "stage-utility-config" }), file("3.json", bundle())]);
     let sent = 0;
     const results = await sendFiles(files, true, async () => {
       sent += 1;
-      if (sent === 2) throw new Error("timed out", { cause: new DOMException("", "TimeoutError") });
+      if (sent === 2) throw failure;
       return report();
     });
     assert.equal(sent, 2);
@@ -212,7 +215,7 @@ describe("sendFiles", () => {
     assert.deepEqual(merged.unsure, ["2.json"]);
     assert.deepEqual(merged.notImported, [
       { name: "backup.json", why: "This is a config snapshot, not a screens or view file. Restore it in Settings, Advanced, Data." },
-      { name: "3.json", why: "Not sent, because the server did not answer in time about 2.json." },
+      { name: "3.json", why: "Not sent, because the server did not answer about 2.json." },
     ]);
   });
 

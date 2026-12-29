@@ -672,15 +672,15 @@ describe("the review while it works", () => {
     m.unmount();
   });
 
-  test("no answer in time is its own heading, a report even when nothing else came in, and stops there", async () => {
+  test("no answer is its own heading, a report even when nothing else came in, and stops there", async () => {
     answer = () => { throw new DOMException("", "TimeoutError"); };
     const m = mount(null);
     await pick({ "1.json": viewFile("A"), "2.json": viewFile("B") });
     await press(button(/^Import 2 views$/));
-    await waitFor(() => assert.equal(screen.getByRole("status").textContent, "The server did not answer in time"));
+    await waitFor(() => assert.equal(screen.getByRole("status").textContent, "The server did not answer"));
     assert.equal(posted().length, 1);
     assert.ok(page().includes("May have come in, check before importing again1.json"), page());
-    assert.ok(page().includes("Not imported2.jsonNot sent, because the server did not answer in time about 1.json."), page());
+    assert.ok(page().includes("Not imported2.jsonNot sent, because the server did not answer about 1.json."), page());
     assert.ok(page().includes("Stays open until you close it"));
     m.unmount();
   });

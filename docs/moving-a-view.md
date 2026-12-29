@@ -27,7 +27,8 @@ A file that cannot be used (a config snapshot, a [plan file](#moving-a-plan) amo
 that is damaged) is a row saying why, and the rest import. The files are sent one at a time, in
 order, and one that is refused does not stop the next: the report names it under *Not imported*.
 When nothing at all comes in, the review stays with the reason. A file the server has not
-answered about in two minutes may still have come in, so the report heads it *May have come in,
+answered about, in two minutes or because the connection dropped, may still have come in, so the
+report heads it *May have come in,
 check before importing again*, and the files after it are not sent: they are named under *Not
 imported* too. If the running server cannot re-read the views
 afterwards, the report says so and asks for a restart before editing them; `/log` has a
