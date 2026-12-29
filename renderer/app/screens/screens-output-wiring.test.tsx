@@ -58,6 +58,8 @@ let outputs: Output[];
 let bound: unknown[];
 let seen: unknown[];
 let health: unknown[];
+/** The screens the server says have a page open. */
+let connected: string[];
 
 const state = () => ({ ...DEFAULT_STAGE_STATE, outputs, views: [WALL] });
 const VIDEO: VideoState = { rev: 1, relay: { state: "off" }, kinds: ["embed", "external"], ports: DEFAULT_VIDEO_PORTS, binaryPresent: true, archivePresent: true, feeds: [], screens: [] };
@@ -76,6 +78,7 @@ const net = fakeNetwork({
   "POST /api/devices/claim": (req) => ({ ok: true, displaced: null, outputId: (req.body as { outputId: string | null }).outputId ?? "display-3" }),
   // What the rest of the page reads on mount, and the scan it holds open; none of it is under test.
   "POST /api/devices/scan": (req) => ({ scanning: (req.body as { stop?: boolean }).stop !== true }),
+  "GET /api/displays/presence": () => ({ connected, rev: 1, lastSeen: [] }),
   "GET /api/video/state": VIDEO,
   ...settingsHookReads(),
 });
@@ -97,6 +100,7 @@ beforeEach(() => {
   ];
   seen = [];
   health = [];
+  connected = [];
   net.requests.length = 0;
 });
 
@@ -210,6 +214,19 @@ describe("a Not set up yet output, set up as a new screen", () => {
       url: "/api/devices/claim",
       body: { deviceId: "n.sdi-2", outputId: null, name: "SDI 2 · Card A", newView: "wall" },
     }]);
+  });
+});
+
+// A second tab joins the event stream the first one opened, so the snapshot sent at
+// connect never reaches it, and the server says no more until a screen comes or goes.
+describe("a screen whose page was open before Screens was", () => {
+  test("reads Online on its card and in its panel, with nothing pushed", async () => {
+    connected = ["display-1"];
+    await mountScreens();
+    assert.equal(screen.getAllByText("Online").length, 1, "one card reads Online");
+    assert.equal(screen.getAllByText("Offline").length, 1, "the other, with no page, reads Offline");
+    await openSettings("Main stage left");
+    assert.ok(panel().getByText("Online"));
   });
 });
 

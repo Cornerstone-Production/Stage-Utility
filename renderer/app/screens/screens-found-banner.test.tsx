@@ -19,7 +19,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_VIDEO_PORTS, type VideoState } from "@main/types/video";
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
-import { settingsHookReads } from "../../test-fixtures/idle-reads.js";
+import { idleReads, settingsHookReads } from "../../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
@@ -74,6 +74,7 @@ const net = fakeNetwork({
   // What the rest of the page reads on mount, and the scan it holds open; none of it is under test.
   "POST /api/devices/scan": (req) => ({ scanning: (req.body as { stop?: boolean }).stop !== true }),
   "GET /api/video/state": VIDEO,
+  ...idleReads("GET /api/displays/presence"),
   ...settingsHookReads(),
 });
 /** The claims the page made, in order. */

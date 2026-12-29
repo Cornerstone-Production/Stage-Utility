@@ -23,7 +23,7 @@ import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from ".
 import { cn } from "../../lib/cn";
 import { useDevices, refreshDevices, describeScreen } from "./use-devices";
 import { cardOf, outputModeLine } from "./output-helpers";
-import { useDisplayPresence } from "./use-display-presence";
+import { useDisplayPresenceStatus } from "../../main/use-display-presence";
 import { groupByMachine, type Machine, type MachineRow } from "./machine-groups";
 import { NOT_SET_UP_ID, panelDeviceOf } from "./not-set-up";
 import { useDismissed } from "./dismissed-found";
@@ -52,7 +52,7 @@ export function UnclaimedScreens({
 }) {
   const data = useDevices();
   const dismissed = useDismissed();
-  const connected = useDisplayPresence();
+  const { onlineOutputIds: connected } = useDisplayPresenceStatus();
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -282,7 +282,7 @@ function OutputIcon({ kind }: { kind: DeviceOutput["kind"] }) {
 function MachineCard({ machine, outputs, connected, busy, lookedLikeNames, onSetUpNew, onClaim }: {
   machine: Machine;
   outputs: Output[];
-  connected: ReadonlySet<string>;
+  connected: readonly string[];
   busy: string | null;
   lookedLikeNames: (id: string) => string;
   onSetUpNew: (device: PanelDevice) => void;
@@ -332,7 +332,7 @@ function MachineCard({ machine, outputs, connected, busy, lookedLikeNames, onSet
 function OutputRow({ row, outputs, connected, busy, lookedLikeNames, onSetUpNew, onClaim }: {
   row: MachineRow;
   outputs: Output[];
-  connected: ReadonlySet<string>;
+  connected: readonly string[];
   busy: string | null;
   lookedLikeNames: (id: string) => string;
   onSetUpNew: (device: PanelDevice) => void;
@@ -346,7 +346,7 @@ function OutputRow({ row, outputs, connected, busy, lookedLikeNames, onSetUpNew,
   if (row.state === "bound") {
     const screen = outputs.find((o) => o.id === row.device.outputId);
     const mode = outputModeLine(output, screen?.videoMode, row.device.screen);
-    const showing = connected.has(row.device.outputId);
+    const showing = connected.includes(row.device.outputId);
     return (
       <div className={cn(base, "opacity-55")}>
         <OutputIcon kind={output.kind} />
