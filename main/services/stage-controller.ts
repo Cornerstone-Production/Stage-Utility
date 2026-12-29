@@ -150,8 +150,10 @@ const PRIMARY_DISPLAY_ID = "display-1";
 interface ScanOptions {
   surfaceHold?: boolean;
   turn?: number;
-  /** The start's refresh or a retry: a plan the operator chose since it was owed stays. */
-  retry?: boolean;
+  /** For a scan nobody asked for (the rollover, the start's refresh, a retry): the
+   *  operator's last choice when it was first due. A plan chosen since stays, even by
+   *  a pick that began first and landed after. */
+  keepSince?: number;
 }
 
 /** How a scan ended, as the scan says it: what is followed after it may be another's
@@ -748,7 +750,8 @@ export class StageController {
   // APPLIES. A scan is dropped only when something that started after it has
   // applied (or auto mode is off); a pick only when a later operator choice has.
   // So the newest wins whichever answers last, and one that fails or does
-  // nothing cancels nothing. See planTurnSuperseded.
+  // nothing cancels nothing. See planTurnSuperseded. One exception: a scan nobody
+  // asked for leaves any plan chosen since it was due (ScanOptions.keepSince).
   private planTurns = 0;
   private applied: { scan: number; scanBy: PlanTurnKind; choice: number; choiceBy: PlanTurnKind } = { scan: 0, scanBy: "scan", choice: 0, choiceBy: "pick" };
 
@@ -2623,8 +2626,10 @@ export class StageController {
     const retry = this.rolloverRetry?.planId === planId ? this.rolloverRetry : null;
     if (retry && Date.now() < retry.at) return this.setRolloverHeld(null);
     // The rollover's scan is as old as the rollover: a pick made while the end
-    // is read is newer, and a scan never replaces a newer pick.
+    // is read is newer, and a scan never replaces a newer pick. Nor one pressed just
+    // before it that lands while it scans: the plan it was leaving is left.
     const turn = ++this.planTurns;
+    const keepSince = this.applied.choice;
     const ended = await this.planEnd(this.state.serviceTypeId, planId);
     // The followed plan can change while its end is read. What came back is about a
     // plan no longer followed: no hold for it, no rollover off the one chosen since.
@@ -2657,7 +2662,7 @@ export class StageController {
       `[stage-controller] auto rollover — plan ${scrub(planId)} ended >1h ago, selecting next`,
     );
     this.autoAdvancedFromPlanId = planId;
-    await this.selectGlobalNextPlan({ turn }).catch((err) => {
+    await this.selectGlobalNextPlan({ turn, keepSince }).catch((err) => {
       // Not spent, even with the plan cleared: a scan that cannot read when it ended
       // may follow it again.
       this.autoAdvancedFromPlanId = null;
@@ -2863,7 +2868,7 @@ export class StageController {
     return (end === "unread" || end === "dropped") && this.state.planMode === "auto" && !this.state.planId;
   }
 
-  private async scanForPlan(turn: number, { surfaceHold = false, retry = false }: ScanOptions): Promise<ScanEnd> {
+  private async scanForPlan(turn: number, { surfaceHold = false, keepSince }: ScanOptions): Promise<ScanEnd> {
     const acct = pcoHttp.account();
     const what = `plan scan from plan ${this.state.planId ?? "none"}`;
     const overtaken = (): boolean => {
@@ -2873,8 +2878,7 @@ export class StageController {
         console.log(`[stage-controller] ${scrub(what)} dropped: auto mode was turned off while Planning Center was read`);
         return true;
       }
-      // A pick wins over a retry even when it began first and landed after.
-      return this.planTurnSuperseded(turn, "scan", what) || (retry && this.state.planId !== null && this.planTurnSuperseded(this.retryChoice, "choice", what));
+      return this.planTurnSuperseded(turn, "scan", what) || (keepSince !== undefined && this.state.planId !== null && this.planTurnSuperseded(keepSince, "choice", what));
     };
     // What fails here failed after Planning Center answered.
     const follow = (end: ScanEnd["end"], type: { id: string; name: string } | null, plan: PlanDTO | null): Promise<ScanEnd> => {
@@ -6645,7 +6649,7 @@ export class StageController {
     if (this.state.planMode === "auto") {
       // An operator's Refresh now is told about a hold; the unattended tick is not,
       // or it would log the hold on every interval.
-      return this.scan({ surfaceHold: full, retry });
+      return this.scan({ surfaceHold: full, keepSince: retry ? this.retryChoice : undefined });
     }
 
     if (this.state.serviceTypeId && this.state.planId) {
