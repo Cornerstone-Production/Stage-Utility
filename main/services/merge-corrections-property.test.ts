@@ -285,6 +285,9 @@ function withJunkItem<T extends ServiceTimeline>(rec: T, rnd: (k: number) => num
   return out as unknown as T;
 }
 
+/** Keep a record as the server holds one it loaded: its file has what is not an item, its readers do not. */
+const keep = (rec: ServiceTimeline) => serviceTimelineStore.upsert(serviceTimelineStore.asRead(rec));
+
 // The other two writers, on the record each actually stores: an import in every
 // mode (a service this machine lacks, a merge, a replace; records open or
 // closed; some holding a value that is not an item or a correction, as an
@@ -310,10 +313,10 @@ describe("every writer stores only corrections the edit route would take (genera
       const source = mode === "merge" ? withJunkItem(pair.source, rnd) : salted(pair.source, rnd);
       const key = target.serviceKey;
       for (const r of await serviceTimelineStore.list()) await serviceTimelineStore.delete(r.serviceKey);
-      await serviceTimelineStore.upsert({ ...source, serviceKey: key, serviceTimeId: key });
+      await keep({ ...source, serviceKey: key, serviceTimeId: key });
       const zip = await buildArchive();
       await serviceTimelineStore.delete(key);
-      if (mode !== "new") await serviceTimelineStore.upsert(target);
+      if (mode !== "new") await keep(target);
       await importArchive(zip, { mode: mode === "replace" ? "replace" : "merge" });
       stored += await storedAllTaken(key, `pair ${n} (${mode})`);
     }
@@ -342,7 +345,7 @@ describe("every writer stores only corrections the edit route would take (genera
       const itemTimeEdits = target.items
         .filter((i) => i.endedAt != null && rnd(2) === 0)
         .map((i) => ({ itemId: i.itemId, sequence: i.sequence, endedAt: new Date(Date.parse(i.startedAt) + (rnd(2) ? 1 + rnd(5) : 20) * 1000).toISOString(), editedAt: iso(9000) }));
-      await serviceTimelineStore.upsert(salted({ ...target, serviceKey: key, serviceTimeId: key, ...(itemTimeEdits.length ? { itemTimeEdits } : { itemTimeEdits: undefined }) }, rnd));
+      await keep(salted({ ...target, serviceKey: key, serviceTimeId: key, ...(itemTimeEdits.length ? { itemTimeEdits } : { itemTimeEdits: undefined }) }, rnd));
       await rebuildServiceRecords(key);
       stored += await storedAllTaken(key, `rebuild ${n}`);
     }
