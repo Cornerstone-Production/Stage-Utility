@@ -388,48 +388,48 @@ describe("a rollover that cannot move", () => {
    *  clock under the test's hand (`t.mock.timers`). Returns how often the types were asked,
    *  and whether they are down. */
   function failingRollover(t: TestContext) {
-    const clock = { typeReads: 0, down: true };
+    const types = { typeReads: 0, down: true };
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     liveSvc.getServiceEnd = async (_t: string, planId: string) =>
       planId === "p-held" ? new Date(Date.now() - 3 * 60 * 60_000).toISOString() : null;
     pco.listServiceTypes = async () => {
-      clock.typeReads++;
-      if (clock.down) throw new Error("Planning Center returned 503");
+      types.typeReads++;
+      if (types.down) throw new Error("Planning Center returned 503");
       return [{ id: "1", name: "Sunday" }, { id: "2", name: "Wednesday" }];
     };
     pco.listUpcomingPlans = async () => [WED];
-    return clock;
+    return types;
   }
 
   it("waits no more than fifteen minutes between tries, however long it fails", async (t) => {
-    const clock = failingRollover(t);
+    const types = failingRollover(t);
     await stageController.maybeAutoAdvance();
     // Waits of 60, 120, 240 and 480 s; the fifth would be 960 s uncapped.
     for (const wait of [60, 120, 240, 480]) {
       t.mock.timers.tick(wait * 1000 + 1000);
       await stageController.maybeAutoAdvance();
     }
-    assert.equal(clock.typeReads, 5);
+    assert.equal(types.typeReads, 5);
     t.mock.timers.tick(15 * 60_000 + 1000);
     await stageController.maybeAutoAdvance();
-    assert.equal(clock.typeReads, 6, "the wait between tries grew past fifteen minutes");
+    assert.equal(types.typeReads, 6, "the wait between tries grew past fifteen minutes");
   });
 
   it("tries again at once when Planning Center's live state is known again", async (t) => {
     heard.lines.length = 0;
-    const clock = failingRollover(t);
+    const types = failingRollover(t);
     await stageController.maybeAutoAdvance();
     for (const wait of [60, 120, 240]) {
       t.mock.timers.tick(wait * 1000 + 1000);
       await stageController.maybeAutoAdvance();
     }
-    assert.equal(clock.typeReads, 4);
+    assert.equal(types.typeReads, 4);
     // Planning Center answers the live poller again.
     ctl.liveStale = true;
     liveSvc.getLive = async () => liveReading("none");
     await stageController.fetchLive();
     assert.ok(lines().some((l) => l.includes("[pco] live state known again")));
-    clock.down = false;
+    types.down = false;
     t.mock.timers.tick(1000);
     await stageController.maybeAutoAdvance();
     assert.equal(ctl.state.planId, "p-wed", "the rollover waited out its backoff after Planning Center answered again");

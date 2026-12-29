@@ -113,7 +113,7 @@ describe("the day stamps a poll asks for", () => {
     setAppTimeZone(ZONE);
     // 00:30 on 2026-03-09, the morning after New York loses an hour. `now minus
     // 86_400_000` lands at 23:30 on the 7th here, which is the wrong day.
-    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-03-09T05:30:00.000Z") });
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-03-09T04:30:00.000Z") });
     assert.equal(todayStamp(), "20260309");
     assert.equal(yesterdayStamp(), "20260308");
   });
