@@ -24,7 +24,7 @@
 // re-render, and nothing here changes within a day.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test, type TestContext } from "node:test";
 
 import { installDom, settle } from "../test-dom.js";
 
@@ -42,8 +42,6 @@ const React = (await import("react")).default;
 const { HistoryCalendar } = await import("./history-calendar.js");
 const { serverClock } = await import("../lib/server-clock.js");
 
-const realNow = Date.now;
-
 /** The local day a given instant falls on, in this host's zone — which is what
  *  the component builds its grid in. */
 const dayOf = (ms: number): string => {
@@ -51,18 +49,16 @@ const dayOf = (ms: number): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
-beforeEach(() => {
+beforeEach((t) => {
   cleanup();
   serverClock.reset();
-  Date.now = () => DRIFTED;
+  (t as TestContext).mock.timers.enable({ apis: ["Date"], now: DRIFTED });
 });
 afterEach(async () => {
-  Date.now = realNow;
   cleanup();
   await settle();
 });
 after(async () => {
-  Date.now = realNow;
   await settle();
   teardown();
 });
