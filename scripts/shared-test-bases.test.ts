@@ -275,10 +275,7 @@ const BASES: Base[] = [
     word: /mkdtemp|STAGE_UTILITY_DATA/,
     byHandIn: (file, text) => makesFolder(file, text) || setsDataDir(file, text),
     byHand: [
-      "scripts/release-signing-workflow.test.ts",
-      "scripts/release-workflow-helper.test.ts",
       "scripts/update-scripts.test.ts",
-      "scripts/verify-release.test.ts",
     ],
     exceptions: {
       "main/services/data-store.test.ts": "its data folder must not exist yet, so that a first save makes it; tempDataDir makes it",

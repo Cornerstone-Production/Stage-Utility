@@ -12,11 +12,12 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { isRecord } from "../main/types/is-record.ts";
 import { assertNoEscapes, evaluate, git, gitRewrite, pushedTag, runJailed, shellCommands, signableTree, signedSet, StepJail, stepEnv } from "./release-tag-test-helpers.ts";
@@ -71,7 +72,7 @@ function runArchBuilds(): ArchBuild[] {
   if (archBuildsRun) return archBuildsRun;
   assert.ok(actionBuild?.run, "the action has no build step");
   const upload = actionSteps.find((st) => st.uses?.startsWith("actions/upload-artifact@"));
-  const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-helper-arch-"));
+  const tree = scratchDir();
   const jail = new StepJail({
     stubs: {
       lipo: 'cat "$2"',
@@ -99,7 +100,6 @@ function runArchBuilds(): ArchBuild[] {
     return archBuildsRun;
   } finally {
     jail.dispose();
-    fs.rmSync(tree, { recursive: true, force: true });
   }
 }
 /** A job's per-architecture build steps, as `arch` per step. */
@@ -160,7 +160,7 @@ describe("the helper job is gated on the build script being in the tree", () => 
     assert.deepEqual(needsOf(gate), ["release"]);
   });
 
-  it("gets its answer from a step that tests for helper/macos/build-app.sh", () => {
+  it("gets its answer from a step that tests for helper/macos/build-app.sh", (t) => {
     assert.equal(gate.outputs?.["present"], "${{ steps.probe.outputs.present }}");
     const probe = gate.steps?.find((s) => s.id === "probe");
     assert.ok(probe?.run, "the gate has no probe step");
@@ -169,20 +169,16 @@ describe("the helper job is gated on the build script being in the tree", () => 
     assert.equal(probe.env?.["V"], "${{ needs.release.outputs.version }}");
     const script = probe.run;
     for (const [withScript, expected] of [[true, "true"], [false, "false"]] as const) {
-      const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-gate-"));
-      try {
-        if (withScript) {
-          fs.mkdirSync(path.join(tree, "helper", "macos"), { recursive: true });
-          fs.writeFileSync(path.join(tree, "helper", "macos", "build-app.sh"), "#!/bin/sh\n");
-        }
-        const out = path.join(tree, "output");
-        fs.writeFileSync(out, "");
-        const r = runJailed(script, { cwd: tree, env: { GITHUB_OUTPUT: out, V: "1.2.3" }, name: probe.name! });
-        assert.equal(r.status, 0, r.out);
-        assert.equal(fs.readFileSync(out, "utf8").trim(), `present=${expected}`, `with${withScript ? "" : "out"} the script`);
-      } finally {
-        fs.rmSync(tree, { recursive: true, force: true });
+      const tree = scratchDir(t);
+      if (withScript) {
+        fs.mkdirSync(path.join(tree, "helper", "macos"), { recursive: true });
+        fs.writeFileSync(path.join(tree, "helper", "macos", "build-app.sh"), "#!/bin/sh\n");
       }
+      const out = path.join(tree, "output");
+      fs.writeFileSync(out, "");
+      const r = runJailed(script, { cwd: tree, env: { GITHUB_OUTPUT: out, V: "1.2.3" }, name: probe.name! });
+      assert.equal(r.status, 0, r.out);
+      assert.equal(fs.readFileSync(out, "utf8").trim(), `present=${expected}`, `with${withScript ? "" : "out"} the script`);
     }
   });
 
@@ -300,7 +296,7 @@ describe("the Intel fallback builds what the helper job did not", () => {
     assert.equal(run("failure", "true", "false"), false, "a tree without the helper builds nothing");
   });
 
-  it("builds each architecture with no zip from the helper job, and only those", () => {
+  it("builds each architecture with no zip from the helper job, and only those", (t) => {
     const steps = fallback.steps ?? [];
     const fetch = steps.find((st) => st.uses?.startsWith("actions/download-artifact@"));
     const probe = steps.find((st) => st.id === "missing");
@@ -317,21 +313,17 @@ describe("the Intel fallback builds what the helper job did not", () => {
       assert.equal(step["continue-on-error"], true);
     }
     // The probe's own shell, with only x86_64 downloaded.
-    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-fallback-"));
-    try {
-      const dir = path.join(tree, String(fetch.with?.["path"]));
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, "StageUtilityOutput-x86_64.zip"), "x");
-      const out = path.join(tree, "out");
-      fs.writeFileSync(out, "");
-      const r = runJailed(probe.run, { cwd: tree, env: { GITHUB_OUTPUT: out, ARCHES: String(fallback.env?.["ARCHES"]) }, name: probe.name! });
-      assert.equal(r.status, 0, r.out);
-      assert.deepEqual(fs.readFileSync(out, "utf8").trim().split("\n").sort(), ["arm64=true", "x86_64=false"]);
-      assert.match(r.out, /\[release\] building arm64 on the Intel fallback/);
-      assert.equal(fs.existsSync(dir), false, "the downloaded zips are left where a build could pick them up");
-    } finally {
-      fs.rmSync(tree, { recursive: true, force: true });
-    }
+    const tree = scratchDir(t);
+    const dir = path.join(tree, String(fetch.with?.["path"]));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "StageUtilityOutput-x86_64.zip"), "x");
+    const out = path.join(tree, "out");
+    fs.writeFileSync(out, "");
+    const r = runJailed(probe.run, { cwd: tree, env: { GITHUB_OUTPUT: out, ARCHES: String(fallback.env?.["ARCHES"]) }, name: probe.name! });
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(fs.readFileSync(out, "utf8").trim().split("\n").sort(), ["arm64=true", "x86_64=false"]);
+    assert.match(r.out, /\[release\] building arm64 on the Intel fallback/);
+    assert.equal(fs.existsSync(dir), false, "the downloaded zips are left where a build could pick them up");
   });
 
   it("is waited for by the jobs that sign and publish the zips", () => {
@@ -441,12 +433,13 @@ describe("the helper's download reaches the release", () => {
    * step hands on before the create step reads it. Returns every gh call the create made.
    */
   function runCreate(
+    t: TestContext,
     populate: (tree: string) => void,
     { pre = "true", latest = "", edit, gh = "exit 0" }: { pre?: string; latest?: string; edit?: (assets: string[]) => string[]; gh?: string } = {},
   ): { status: number | null; err: string; attached: string[]; args: string[]; gh: string[][]; notes: string } {
     assert.ok(create?.run, "no create step");
     assert.ok(choose?.run, "no step chooses the assets");
-    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-create-"));
+    const tree = scratchDir(t);
     const jail = new StepJail({ linked: ["git", "openssl"], stubs: { gh, node: "exit 0" } });
     try {
       fs.mkdirSync(path.join(tree, "dist"));
@@ -472,7 +465,6 @@ describe("the helper's download reaches the release", () => {
       const args = gh.flatMap((c) => c.slice(1));
       return { status: r.status, err: r.out, attached: args.filter((a) => !a.startsWith("-") && /\.(tar\.gz|zip|sha256)$/.test(a)).sort(), args, gh, notes };
     } finally {
-      fs.rmSync(tree, { recursive: true, force: true });
       jail.dispose();
     }
   }
@@ -481,10 +473,10 @@ describe("the helper's download reaches the release", () => {
   const STRAY_FILES = ["StageUtilityOutput-arm64.zip.sha256", "StageUtilityOutput-x86_64.zip.sha256", "Other.zip"];
   const TARBALLS = ["dist/stage-utility-1.2.3-darwin-arm64.tar.gz", "dist/stage-utility-1.2.3-linux-x64.tar.gz"];
 
-  it("attaches the zips the download step puts down, wherever that step is told to put them", () => {
+  it("attaches the zips the download step puts down, wherever that step is told to put them", (t) => {
     const dir = String(download?.with?.["path"]);
     assert.ok(dir && dir !== "undefined", "the download step has no path");
-    const r = runCreate((tree) => {
+    const r = runCreate(t, (tree) => {
       fs.mkdirSync(path.join(tree, dir), { recursive: true });
       for (const n of HELPER_FILES) fs.writeFileSync(path.join(tree, dir, n), "x");
       // Whatever else lands beside them is not published: the old checksum files, or a stray zip.
@@ -494,20 +486,21 @@ describe("the helper's download reaches the release", () => {
     assert.deepEqual(r.attached, [...TARBALLS, ...HELPER_FILES.map((n) => `${dir}/${n}`)].sort());
   });
 
-  it("still creates the release, with the archives only, when there is no helper download", () => {
-    const r = runCreate(() => undefined);
+  it("still creates the release, with the archives only, when there is no helper download", (t) => {
+    const r = runCreate(t, () => undefined);
     assert.equal(r.status, 0, r.err);
     assert.deepEqual(r.attached, TARBALLS);
   });
 
   // A published release cannot be added to, and the completeness check vets the list the
   // choose step wrote: the create attaches that list, exactly, in its one gh call.
-  it("makes one gh call, the create, attaching exactly the list the check was given", () => {
+  it("makes one gh call, the create, attaching exactly the list the check was given", (t) => {
     const dir = String(download?.with?.["path"]);
     // Not what is on disk: one archive taken off the list after the choice, as a check would see it.
     const dropped = "dist/stage-utility-1.2.3-darwin-arm64.tar.gz";
     let given: string[] = [];
     const r = runCreate(
+      t,
       (tree) => {
         fs.mkdirSync(path.join(tree, dir), { recursive: true });
         for (const n of HELPER_FILES) fs.writeFileSync(path.join(tree, dir, n), "x");
@@ -521,8 +514,8 @@ describe("the helper's download reaches the release", () => {
 
   // A create GitHub refuses is a release that does not exist: the step fails, so the job
   // stops there and nothing after it (the tap) runs for a release that is not out.
-  it("fails when gh release create fails, and no later step of the job runs after it", () => {
-    const r = runCreate(() => undefined, { gh: '[ "$1 $2" = "release create" ] && { echo "HTTP 422: Validation Failed" >&2; exit 1; }; exit 0' });
+  it("fails when gh release create fails, and no later step of the job runs after it", (t) => {
+    const r = runCreate(t, () => undefined, { gh: '[ "$1 $2" = "release create" ] && { echo "HTTP 422: Validation Failed" >&2; exit 1; }; exit 0' });
     assert.notEqual(r.status, 0, `a failed create read as published: ${r.err}`);
     assert.doesNotMatch(r.err, /published v1\.2\.3/);
     assert.equal(r.gh.length, 1, "the create was not the call that failed");
@@ -533,20 +526,20 @@ describe("the helper's download reaches the release", () => {
   });
 
   // A stopped stable release re-run after a newer one shipped must not take Latest back.
-  it("marks a stable release Latest only as the decision step says, and publishes nothing without one", () => {
+  it("marks a stable release Latest only as the decision step says, and publishes nothing without one", (t) => {
     assert.equal(create?.env?.["LATEST"], "${{ steps.latest.outputs.latest }}");
     for (const latest of ["true", "false"]) {
-      const r = runCreate(() => undefined, { pre: "false", latest });
+      const r = runCreate(t, () => undefined, { pre: "false", latest });
       assert.equal(r.status, 0, r.err);
       assert.ok(r.args.includes(`--latest=${latest}`), r.args.join(" "));
       assert.ok(!r.args.includes("--latest") && !r.args.includes("--prerelease"), r.args.join(" "));
     }
-    const none = runCreate(() => undefined, { pre: "false" });
+    const none = runCreate(t, () => undefined, { pre: "false" });
     assert.equal(none.status, 1, none.err);
     assert.deepEqual(none.args, [], "a release was created with no Latest decision");
     assert.match(none.err, /::error title=Latest release::no decision whether v1\.2\.3 is Latest/);
     // A prerelease is never Latest and needs no decision.
-    const beta = runCreate(() => undefined);
+    const beta = runCreate(t, () => undefined);
     assert.equal(beta.status, 0, beta.err);
     assert.ok(beta.args.includes("--prerelease") && !beta.args.some((a) => a.startsWith("--latest")), beta.args.join(" "));
   });
@@ -568,34 +561,30 @@ describe("the helper's download reaches the release", () => {
    * The check step's own shell, run on a temp tree: the assets the choose step wrote, a
    * tagged tree with or without the build script, and the release job's prerelease and result.
    */
-  function runCheck({ pre, assets, script = true, result = "success", gate = "success" }: { pre: string; assets: string[]; script?: boolean; result?: string; gate?: string }) {
+  function runCheck(t: TestContext, { pre, assets, script = true, result = "success", gate = "success" }: { pre: string; assets: string[]; script?: boolean; result?: string; gate?: string }) {
     assert.ok(check?.run, "no step checks the release is complete before it is created");
-    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-release-check-"));
-    try {
-      if (script) {
-        fs.mkdirSync(path.join(tree, "helper", "macos"), { recursive: true });
-        fs.writeFileSync(path.join(tree, "helper", "macos", "build-app.sh"), "#!/bin/sh\n");
-      }
-      fs.symlinkSync(HERE, path.join(tree, "scripts"));
-      fs.writeFileSync(path.join(tree, "release-assets"), assets.map((a) => `${a}\n`).join(""));
-      // The step's env as the runner hands it over: the job's ARCHES, the release job's outputs and result.
-      assert.equal(check.env?.["PRE"], "${{ needs.release.outputs.prerelease }}");
-      assert.equal(check.env?.["V"], "${{ needs.release.outputs.version }}");
-      assert.equal(check.env?.["RELEASE_RESULT"], "${{ needs.release.result }}");
-      assert.equal(check.env?.["GATE_RESULT"], "${{ needs.helper-gate.result }}");
-      assert.equal(check.env?.["PUBLISHED"], "${{ steps.existing.outputs.exists }}");
-      // node for real (scripts/release-assets.ts), nothing else but the plumbing.
-      const r = runJailed(check.run, {
-        cwd: tree,
-        env: { ARCHES: String(artifacts.env?.["ARCHES"]), V: "1.2.3", PRE: pre, RELEASE_RESULT: result, GATE_RESULT: gate, PUBLISHED: "false", RUNNER_TEMP: tree },
-        name: check.name!,
-        noBuild: true,
-        linked: ["node"],
-      });
-      return { status: r.status, out: r.out };
-    } finally {
-      fs.rmSync(tree, { recursive: true, force: true });
+    const tree = scratchDir(t);
+    if (script) {
+      fs.mkdirSync(path.join(tree, "helper", "macos"), { recursive: true });
+      fs.writeFileSync(path.join(tree, "helper", "macos", "build-app.sh"), "#!/bin/sh\n");
     }
+    fs.symlinkSync(HERE, path.join(tree, "scripts"));
+    fs.writeFileSync(path.join(tree, "release-assets"), assets.map((a) => `${a}\n`).join(""));
+    // The step's env as the runner hands it over: the job's ARCHES, the release job's outputs and result.
+    assert.equal(check.env?.["PRE"], "${{ needs.release.outputs.prerelease }}");
+    assert.equal(check.env?.["V"], "${{ needs.release.outputs.version }}");
+    assert.equal(check.env?.["RELEASE_RESULT"], "${{ needs.release.result }}");
+    assert.equal(check.env?.["GATE_RESULT"], "${{ needs.helper-gate.result }}");
+    assert.equal(check.env?.["PUBLISHED"], "${{ steps.existing.outputs.exists }}");
+    // node for real (scripts/release-assets.ts), nothing else but the plumbing.
+    const r = runJailed(check.run, {
+      cwd: tree,
+      env: { ARCHES: String(artifacts.env?.["ARCHES"]), V: "1.2.3", PRE: pre, RELEASE_RESULT: result, GATE_RESULT: gate, PUBLISHED: "false", RUNNER_TEMP: tree },
+      name: check.name!,
+      noBuild: true,
+      linked: ["node"],
+    });
+    return { status: r.status, out: r.out };
   }
   const without = (...gone: string[]) => COMPLETE.filter((a) => !gone.includes(a));
 
@@ -623,8 +612,8 @@ describe("the helper's download reaches the release", () => {
     ["a signature", ["sig-dist/StageUtilityOutput-x86_64.zip.sig"]],
     ["every signature, as after a sign job that failed", SIGNED],
   ] as const) {
-    it(`stops a stable release missing ${label}, before it is published, naming every missing file`, () => {
-      const r = runCheck({ pre: "false", assets: without(...gone) });
+    it(`stops a stable release missing ${label}, before it is published, naming every missing file`, (t) => {
+      const r = runCheck(t, { pre: "false", assets: without(...gone) });
       assert.equal(r.status, 1, `a stable release missing ${label} was not stopped`);
       const named = /::error title=Release assets::\[release\] v1\.2\.3 is not published: it is missing (.+?), and a stable release cannot be added to/.exec(r.out);
       assert.ok(named, r.out);
@@ -632,21 +621,21 @@ describe("the helper's download reaches the release", () => {
     });
   }
 
-  it("names the jobs that make the missing files", () => {
-    const r = runCheck({ pre: "false", assets: without("dist/stage-utility-1.2.3-win-x64.tar.gz", "sig-dist/kiosk-windows.ps1.sig") });
+  it("names the jobs that make the missing files", (t) => {
+    const r = runCheck(t, { pre: "false", assets: without("dist/stage-utility-1.2.3-win-x64.tar.gz", "sig-dist/kiosk-windows.ps1.sig") });
     assert.match(r.out, /`archives`, `sign` make these files/);
   });
 
-  it("says Re-run failed jobs when the release job succeeded, and that nothing is tagged again", () => {
-    const r = runCheck({ pre: "false", assets: without(...SIGNED), result: "success" });
+  it("says Re-run failed jobs when the release job succeeded, and that nothing is tagged again", (t) => {
+    const r = runCheck(t, { pre: "false", assets: without(...SIGNED), result: "success" });
     assert.equal(r.status, 1);
     assert.match(r.out, /Re-run failed jobs on this run/);
     assert.match(r.out, /The release job succeeded, so it is not re-run, and nothing is tagged or bumped again/);
   });
 
   for (const result of ["failure", "cancelled", ""]) {
-    it(`never says Re-run failed jobs when the release job's result is '${result}': it names the jobs to re-run from their own pages`, () => {
-      const r = runCheck({ pre: "false", assets: without(ZIPS[0]!, ...SIGNED), result });
+    it(`never says Re-run failed jobs when the release job's result is '${result}': it names the jobs to re-run from their own pages`, (t) => {
+      const r = runCheck(t, { pre: "false", assets: without(ZIPS[0]!, ...SIGNED), result });
       assert.equal(r.status, 1);
       assert.doesNotMatch(r.out, /re-run failed jobs/i, "that button re-runs the release job, which stands down and strands the tag");
       assert.match(r.out, /re-run `helper`, `sign` from their own pages on this run/);
@@ -656,30 +645,30 @@ describe("the helper's download reaches the release", () => {
 
   // The helper job runs only on the gate's answer, and a re-run of `helper` from its page
   // does not ask the gate again: a failed gate leaves it skipped.
-  it("names helper-gate, not helper, to re-run when the gate failed as well as the release job", () => {
-    const r = runCheck({ pre: "false", assets: without(...ZIPS, ...SIGNED), result: "failure", gate: "failure" });
+  it("names helper-gate, not helper, to re-run when the gate failed as well as the release job", (t) => {
+    const r = runCheck(t, { pre: "false", assets: without(...ZIPS, ...SIGNED), result: "failure", gate: "failure" });
     assert.equal(r.status, 1);
     assert.match(r.out, /re-run `helper-gate`, `sign` from their own pages on this run/);
     assert.doesNotMatch(r.out, /re-run `helper`/);
   });
 
-  it("still publishes a beta missing a file, with an error annotation naming it", () => {
-    const r = runCheck({ pre: "true", assets: without(ZIPS[0]!, "sig-dist/StageUtilityOutput-arm64.zip.sig") });
+  it("still publishes a beta missing a file, with an error annotation naming it", (t) => {
+    const r = runCheck(t, { pre: "true", assets: without(ZIPS[0]!, "sig-dist/StageUtilityOutput-arm64.zip.sig") });
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /::error title=Release assets::\[release\] v1\.2\.3 published without: StageUtilityOutput-arm64\.zip, StageUtilityOutput-arm64\.zip\.sig/);
   });
 
-  it("lets a complete release through, and a tree with no helper needs no zips", () => {
+  it("lets a complete release through, and a tree with no helper needs no zips", (t) => {
     for (const pre of ["true", "false"]) {
-      const r = runCheck({ pre, assets: COMPLETE });
+      const r = runCheck(t, { pre, assets: COMPLETE });
       assert.equal(r.status, 0, r.out);
       assert.doesNotMatch(r.out, /::error/);
     }
-    const none = runCheck({ pre: "false", assets: [...ARCHIVES, ...NO_HELPER_SIGNED], script: false });
+    const none = runCheck(t, { pre: "false", assets: [...ARCHIVES, ...NO_HELPER_SIGNED], script: false });
     assert.equal(none.status, 0, none.out);
     assert.doesNotMatch(none.out, /::error/);
     // With the script in the tree, the same set is short both zips.
-    assert.equal(runCheck({ pre: "false", assets: [...ARCHIVES, ...NO_HELPER_SIGNED] }).status, 1);
+    assert.equal(runCheck(t, { pre: "false", assets: [...ARCHIVES, ...NO_HELPER_SIGNED] }).status, 1);
     // The create step is not itself conditional on the helper: only an existing release skips it.
     assert.equal(create?.if, "steps.existing.outputs.exists == 'false'");
     assert.ok((artifacts.if as string).includes("always()"));
@@ -700,56 +689,52 @@ describe("a draft left by an interrupted create counts as not published", () => 
    * to a published release whenever there is one. Returns the outputs, every gh call made
    * and what is left.
    */
-  function runExisting(releases: string[], viewError?: string) {
+  function runExisting(t: TestContext, releases: string[], viewError?: string) {
     assert.ok(existing?.run, "no step asks whether the release is published");
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-existing-"));
-    try {
-      const state = path.join(dir, "state");
-      const log = path.join(dir, "gh.log");
-      const output = path.join(dir, "output");
-      fs.writeFileSync(state, releases.map((r, i) => `${r} ${100 + i}\n`).join(""));
-      fs.writeFileSync(output, "");
-      const gh = [
-          'echo "$*" >> "$GH_LOG"',
-          'if [ -n "${VIEW_ERROR:-}" ]; then echo "$VIEW_ERROR" >&2; exit 1; fi',
-          'drop() { grep -v -x "$1" "$STATE" > "$STATE.n"; mv "$STATE.n" "$STATE"; }',
-          'first=$(head -n 1 "$STATE")',
-          'case "$1 $2" in',
-          '  "release view")',
-          '    if [ -z "$first" ]; then echo "release not found" >&2; exit 1; fi',
-          `    [ "$3 $4 $5 $6 $7" = 'v1.2.3 --json isDraft,databaseId --jq "\\(.isDraft) \\(.databaseId)"' ] || { echo "unexpected: $*" >&2; exit 2; }`,
-          '    read -r kind id <<<"$first"',
-          '    if [ "$kind" = draft ]; then echo "true $id"; else echo "false $id"; fi ;;',
-          '  "api -X")',
-          '    id=${4##*/}',
-          '    [ "$3 ${4%/*}" = "DELETE repos/owner/repo/releases" ] || { echo "unexpected: $*" >&2; exit 2; }',
-          '    if grep -q -x "published $id" "$STATE"; then echo "deleted a published release" >&2; exit 3; fi',
-          '    grep -q -x "draft $id" "$STATE" || { echo "HTTP 404: Not Found" >&2; exit 1; }',
-          '    drop "draft $id" ;;',
-          '  "release delete")',
-          '    hit=$(grep -m 1 "^published " "$STATE" || head -n 1 "$STATE")',
-          '    drop "$hit" ;;',
-          '  *) echo "unexpected: $*" >&2; exit 2 ;;',
-          "esac",
-        ].join("\n");
-      const r = runJailed(existing.run, {
-        cwd: dir,
-        name: existing.name!,
-        noBuild: true,
-        stubs: { gh },
-        env: { GH_LOG: log, STATE: state, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "owner/repo", V: "1.2.3", ...(viewError ? { VIEW_ERROR: viewError } : {}) },
-      });
-      const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
-      return { status: r.status, out: r.out, outputs: fs.readFileSync(output, "utf8").split("\n").filter(Boolean), calls, left: fs.readFileSync(state, "utf8").split("\n").filter(Boolean) };
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    const dir = scratchDir(t);
+    const state = path.join(dir, "state");
+    const log = path.join(dir, "gh.log");
+    const output = path.join(dir, "output");
+    fs.writeFileSync(state, releases.map((r, i) => `${r} ${100 + i}\n`).join(""));
+    fs.writeFileSync(output, "");
+    const gh = [
+        'echo "$*" >> "$GH_LOG"',
+        'if [ -n "${VIEW_ERROR:-}" ]; then echo "$VIEW_ERROR" >&2; exit 1; fi',
+        'drop() { grep -v -x "$1" "$STATE" > "$STATE.n"; mv "$STATE.n" "$STATE"; }',
+        'first=$(head -n 1 "$STATE")',
+        'case "$1 $2" in',
+        '  "release view")',
+        '    if [ -z "$first" ]; then echo "release not found" >&2; exit 1; fi',
+        `    [ "$3 $4 $5 $6 $7" = 'v1.2.3 --json isDraft,databaseId --jq "\\(.isDraft) \\(.databaseId)"' ] || { echo "unexpected: $*" >&2; exit 2; }`,
+        '    read -r kind id <<<"$first"',
+        '    if [ "$kind" = draft ]; then echo "true $id"; else echo "false $id"; fi ;;',
+        '  "api -X")',
+        '    id=${4##*/}',
+        '    [ "$3 ${4%/*}" = "DELETE repos/owner/repo/releases" ] || { echo "unexpected: $*" >&2; exit 2; }',
+        '    if grep -q -x "published $id" "$STATE"; then echo "deleted a published release" >&2; exit 3; fi',
+        '    grep -q -x "draft $id" "$STATE" || { echo "HTTP 404: Not Found" >&2; exit 1; }',
+        '    drop "draft $id" ;;',
+        '  "release delete")',
+        '    hit=$(grep -m 1 "^published " "$STATE" || head -n 1 "$STATE")',
+        '    drop "$hit" ;;',
+        '  *) echo "unexpected: $*" >&2; exit 2 ;;',
+        "esac",
+      ].join("\n");
+    const r = runJailed(existing.run, {
+      cwd: dir,
+      name: existing.name!,
+      noBuild: true,
+      stubs: { gh },
+      env: { GH_LOG: log, STATE: state, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "owner/repo", V: "1.2.3", ...(viewError ? { VIEW_ERROR: viewError } : {}) },
+    });
+    const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+    return { status: r.status, out: r.out, outputs: fs.readFileSync(output, "utf8").split("\n").filter(Boolean), calls, left: fs.readFileSync(state, "utf8").split("\n").filter(Boolean) };
   }
   const VIEW = 'release view v1.2.3 --json isDraft,databaseId --jq "\\(.isDraft) \\(.databaseId)"';
   const DELETE = (id: number) => `api -X DELETE repos/owner/repo/releases/${id}`;
 
-  it("deletes the draft by its id, never its tag, and says the release is not published, so it is chosen, checked and created whole", () => {
-    const r = runExisting(["draft"]);
+  it("deletes the draft by its id, never its tag, and says the release is not published, so it is chosen, checked and created whole", (t) => {
+    const r = runExisting(t, ["draft"]);
     assert.equal(r.status, 0, r.out);
     assert.deepEqual(r.outputs, ["exists=false"]);
     assert.deepEqual(r.calls, [VIEW, DELETE(100), VIEW]);
@@ -757,8 +742,8 @@ describe("a draft left by an interrupted create counts as not published", () => 
     assert.match(r.out, /\[release\] v1\.2\.3 has a draft release, left by a create that stopped part way/);
   });
 
-  it("finds a published release beside a stale draft, and does not create it again", () => {
-    const r = runExisting(["draft", "published"]);
+  it("finds a published release beside a stale draft, and does not create it again", (t) => {
+    const r = runExisting(t, ["draft", "published"]);
     assert.equal(r.status, 0, r.out);
     assert.deepEqual(r.outputs, ["exists=true"]);
     // By the id seen to be a draft: `gh release delete <tag>` may find the published one.
@@ -766,26 +751,26 @@ describe("a draft left by an interrupted create counts as not published", () => 
     assert.deepEqual(r.calls, [VIEW, DELETE(100), VIEW]);
   });
 
-  it("leaves a published release alone", () => {
-    const r = runExisting(["published"]);
+  it("leaves a published release alone", (t) => {
+    const r = runExisting(t, ["published"]);
     assert.equal(r.status, 0, r.out);
     assert.deepEqual(r.outputs, ["exists=true"]);
     assert.deepEqual(r.calls, [VIEW]);
   });
 
-  it("creates a release that is not there", () => {
-    const r = runExisting([]);
+  it("creates a release that is not there", (t) => {
+    const r = runExisting(t, []);
     assert.equal(r.status, 0, r.out);
     assert.deepEqual(r.outputs, ["exists=false"]);
     assert.deepEqual(r.calls, [VIEW]);
   });
 
-  it("stops, deciding nothing, when GitHub cannot be read or the drafts do not go", () => {
-    const unread = runExisting([], "HTTP 502: Bad Gateway");
+  it("stops, deciding nothing, when GitHub cannot be read or the drafts do not go", (t) => {
+    const unread = runExisting(t, [], "HTTP 502: Bad Gateway");
     assert.equal(unread.status, 1, unread.out);
     assert.deepEqual(unread.outputs, []);
     assert.match(unread.out, /::error::could not tell whether v1\.2\.3 is published/);
-    const stuck = runExisting(["draft", "draft", "draft", "draft"]);
+    const stuck = runExisting(t, ["draft", "draft", "draft", "draft"]);
     assert.equal(stuck.status, 1, stuck.out);
     assert.deepEqual(stuck.outputs, []);
     assert.match(stuck.out, /::error::v1\.2\.3 still has a draft release after deleting three/);
@@ -794,8 +779,8 @@ describe("a draft left by an interrupted create counts as not published", () => 
     assert.deepEqual(stuck.left, ["draft 103"]);
   });
 
-  it("looks again after deleting a third draft, rather than reporting one left", () => {
-    const r = runExisting(["draft", "draft", "draft"]);
+  it("looks again after deleting a third draft, rather than reporting one left", (t) => {
+    const r = runExisting(t, ["draft", "draft", "draft"]);
     assert.equal(r.status, 0, r.out);
     assert.deepEqual(r.outputs, ["exists=false"]);
     assert.deepEqual(r.calls, [VIEW, DELETE(100), VIEW, DELETE(101), VIEW, DELETE(102), VIEW]);
@@ -823,35 +808,31 @@ describe("a stable release is Latest only when it is the newest", () => {
     [release("v1.31.2"), release("v1.30.0")],
   ];
 
-  function runLatest(version: string, { fail = false } = {}) {
+  function runLatest(t: TestContext, version: string, { fail = false } = {}) {
     assert.ok(step?.run, "no step decides whether the release is Latest");
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-latest-"));
-    try {
-      const output = path.join(dir, "output");
-      const log = path.join(dir, "gh.log");
-      fs.writeFileSync(output, "");
-      PAGES.forEach((page, i) => fs.writeFileSync(path.join(dir, `page${i}.json`), JSON.stringify(page)));
-      const gh = [
-          'echo "$*" >> "$GH_LOG"',
-          '[ -z "${FAIL:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }',
-          '[ "$1" = api ] || { echo "unexpected: $*" >&2; exit 2; }',
-          "paginate=false; jq=''",
-          'while [ $# -gt 0 ]; do case "$1" in --paginate) paginate=true ;; --jq) jq=$2; shift ;; esac; shift; done',
-          'for page in "$PAGES"/page*.json; do jq -r "$jq" "$page"; [ "$paginate" = true ] || break; done',
-      ].join("\n");
-      // jq for real behind gh (it applies the --jq filter), node for real (scripts/release-latest.ts).
-      const r = runJailed(step.run, {
-        cwd: path.join(HERE, ".."),
-        name: step.name!,
-        noBuild: true,
-        linked: ["jq", "node"],
-        stubs: { gh },
-        env: { GH_LOG: log, PAGES: dir, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "owner/repo", V: version, ...(fail ? { FAIL: "1" } : {}) },
-      });
-      return { status: r.status, out: r.out, outputs: fs.readFileSync(output, "utf8").split("\n").filter(Boolean) };
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    const dir = scratchDir(t);
+    const output = path.join(dir, "output");
+    const log = path.join(dir, "gh.log");
+    fs.writeFileSync(output, "");
+    PAGES.forEach((page, i) => fs.writeFileSync(path.join(dir, `page${i}.json`), JSON.stringify(page)));
+    const gh = [
+        'echo "$*" >> "$GH_LOG"',
+        '[ -z "${FAIL:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }',
+        '[ "$1" = api ] || { echo "unexpected: $*" >&2; exit 2; }',
+        "paginate=false; jq=''",
+        'while [ $# -gt 0 ]; do case "$1" in --paginate) paginate=true ;; --jq) jq=$2; shift ;; esac; shift; done',
+        'for page in "$PAGES"/page*.json; do jq -r "$jq" "$page"; [ "$paginate" = true ] || break; done',
+    ].join("\n");
+    // jq for real behind gh (it applies the --jq filter), node for real (scripts/release-latest.ts).
+    const r = runJailed(step.run, {
+      cwd: path.join(HERE, ".."),
+      name: step.name!,
+      noBuild: true,
+      linked: ["jq", "node"],
+      stubs: { gh },
+      env: { GH_LOG: log, PAGES: dir, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "owner/repo", V: version, ...(fail ? { FAIL: "1" } : {}) },
+    });
+    return { status: r.status, out: r.out, outputs: fs.readFileSync(output, "utf8").split("\n").filter(Boolean) };
   }
 
   it("runs for a stable release about to be created, and never for a prerelease", () => {
@@ -861,22 +842,22 @@ describe("a stable release is Latest only when it is the newest", () => {
     assert.ok(steps.indexOf(step!) >= 0 && steps.indexOf(step!) < steps.indexOf(create!), "the decision does not come before the create");
   });
 
-  it("is Latest when newer than every published stable release, by version", () => {
-    const r = runLatest("1.32.0");
+  it("is Latest when newer than every published stable release, by version", (t) => {
+    const r = runLatest(t, "1.32.0");
     assert.equal(r.status, 0, r.out);
     assert.deepEqual(r.outputs, ["latest=true"]);
     assert.match(r.out, /\[release\] v1\.32\.0 is newer than every published stable release \(the newest is v1\.31\.2\); marking it Latest/);
   });
 
-  it("is not Latest when an older version is re-run after a newer one shipped, and says so", () => {
-    const r = runLatest("1.31.1");
+  it("is not Latest when an older version is re-run after a newer one shipped, and says so", (t) => {
+    const r = runLatest(t, "1.31.1");
     assert.equal(r.status, 0, r.out);
     assert.deepEqual(r.outputs, ["latest=false"]);
     assert.match(r.out, /\[release\] v1\.31\.1 is not newer than v1\.31\.2, already published; publishing v1\.31\.1 without marking it Latest/);
   });
 
-  it("stops, deciding nothing, when the releases cannot be listed", () => {
-    const r = runLatest("1.32.0", { fail: true });
+  it("stops, deciding nothing, when the releases cannot be listed", (t) => {
+    const r = runLatest(t, "1.32.0", { fail: true });
     assert.equal(r.status, 1, r.out);
     assert.deepEqual(r.outputs, []);
     assert.match(r.out, /::error title=Latest release::could not list the published releases/);
@@ -916,7 +897,7 @@ describe("the archives are built beside the helper, not after it", () => {
     assert.ok((archives.if as string).includes("always()"));
   });
 
-  it("builds, assembles and smoke-tests the tagged tree, and hands dist/ on", () => {
+  it("builds, assembles and smoke-tests the tagged tree, and hands dist/ on", (t) => {
     const steps = archives.steps ?? [];
     assert.equal(steps.find((st) => st.uses?.startsWith("actions/checkout@"))?.with?.["ref"], "v${{ needs.release.outputs.version }}");
     const named = (name: string) => steps.findIndex((st) => st.name === name);
@@ -928,7 +909,7 @@ describe("the archives are built beside the helper, not after it", () => {
     // What every step before the smoke test runs, in order: each step's own shell in one
     // jail, npm and the assemble script stood in for and nothing else on PATH. A build left
     // in a comment, or moved after the assembly, is not a build before it.
-    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-archives-"));
+    const tree = scratchDir(t);
     const jail = new StepJail({ stubs: { npm: "exit 0" } });
     try {
       jail.file(tree, "scripts/build-artifacts.sh");
@@ -943,7 +924,6 @@ describe("the archives are built beside the helper, not after it", () => {
       ]);
     } finally {
       jail.dispose();
-      fs.rmSync(tree, { recursive: true, force: true });
     }
   });
 
@@ -962,8 +942,8 @@ describe("the archives are built beside the helper, not after it", () => {
   // own shell, in order, in one jail on a tree ready to publish: whatever its `if`, so
   // nothing hides behind a condition. npm, npx, yarn and pnpm are stood in for so a call
   // is recorded rather than not found; any other tool is not found, and fails its step.
-  it("runs only what it lists, and builds or installs nothing", () => {
-    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-publish-"));
+  it("runs only what it lists, and builds or installs nothing", (t) => {
+    const tree = scratchDir(t);
     const jail = new StepJail({
       real: ["git", "openssl"],
       recordPlumbing: true,
@@ -1035,7 +1015,6 @@ describe("the archives are built beside the helper, not after it", () => {
       ]);
     } finally {
       jail.dispose();
-      fs.rmSync(tree, { recursive: true, force: true });
     }
   });
 });
@@ -1081,26 +1060,22 @@ describe("a release run releases its own ref", () => {
     assert.deepEqual((doc as { concurrency?: unknown }).concurrency, { group: "release-${{ github.ref }}", "cancel-in-progress": false });
   });
 
-  it("refuses any branch but beta and main", () => {
+  it("refuses any branch but beta and main", (t) => {
     const step = target.steps?.find((st) => st.id === "target");
     assert.ok(step?.run);
-    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "su-release-target-"));
-    try {
-      git(repo, ["init", "-q"]);
-      git(repo, ["commit", "-q", "--allow-empty", "-m", "x"]);
-      // Only what the step is handed: not this process's environment, its HOME or any token.
-      const run = (GITHUB_REF_NAME: string) => {
-        const r = runJailed(step.run!, { cwd: repo, env: { GITHUB_REF_NAME, GITHUB_SHA: "abc" }, name: step.name!, noBuild: true });
-        return { status: r.status, out: r.outputs.join("\n"), err: r.out };
-      };
-      assert.equal(run("beta").status, 0);
-      assert.equal(run("main").status, 0);
-      const stray = run("feature");
-      assert.equal(stray.status, 1);
-      assert.match(stray.err, /::error::Release runs on beta or main, not feature/);
-    } finally {
-      fs.rmSync(repo, { recursive: true, force: true });
-    }
+    const repo = scratchDir(t);
+    git(repo, ["init", "-q"]);
+    git(repo, ["commit", "-q", "--allow-empty", "-m", "x"]);
+    // Only what the step is handed: not this process's environment, its HOME or any token.
+    const run = (GITHUB_REF_NAME: string) => {
+      const r = runJailed(step.run!, { cwd: repo, env: { GITHUB_REF_NAME, GITHUB_SHA: "abc" }, name: step.name!, noBuild: true });
+      return { status: r.status, out: r.outputs.join("\n"), err: r.out };
+    };
+    assert.equal(run("beta").status, 0);
+    assert.equal(run("main").status, 0);
+    const stray = run("feature");
+    assert.equal(stray.status, 1);
+    assert.match(stray.err, /::error::Release runs on beta or main, not feature/);
   });
 
   // CodeQL actions/cache-poisoning/poisonable-step: a checkout of a computed ref is
