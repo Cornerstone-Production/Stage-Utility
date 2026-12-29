@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { describe, test, type TestContext } from "node:test";
 
 import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
-import { fetchDownload, fetchWithin, isTimeoutError } from "./api.js";
+import { fetchDownload, fetchWithin, invoke, isTimeoutError } from "./api.js";
 
 /** A read that never answers; the network rejects it with the signal's reason when it aborts. */
 const STALLS = () => new Promise<never>(() => {});
@@ -64,6 +64,13 @@ describe("the requests with a longer limit", () => {
     });
     return armed;
   };
+
+  test("an import of screens and views has two minutes", async (t) => {
+    const armed = limits(t);
+    fakeNetwork({ "POST /api/views/import": () => ({}) }, t);
+    await invoke("views:import", { bundle: {} });
+    assert.ok(armed.some((l) => l.ms === 120_000), JSON.stringify(armed));
+  });
 
   test("a download is given up by its caller, or at two minutes, whichever is first", { timeout: 3000 }, async (t) => {
     const armed = limits(t);

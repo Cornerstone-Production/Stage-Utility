@@ -499,8 +499,8 @@ function del<T>(path: string): Promise<T> {
   return apiFetch<T>(path, { method: "DELETE" });
 }
 
-/** How long an upload may take: a 25 MB PDF over a slow LAN, or a 12 MP photo a
- *  Raspberry Pi converts, takes longer than an ordinary request. */
+/** How long an upload may take: a 25 MB PDF over a slow LAN, a 12 MP photo a Raspberry
+ *  Pi converts, or a file of screens with its images takes longer than an ordinary request. */
 const UPLOAD_TIMEOUT_MS = 120_000;
 
 /** A POST whose body is the bytes of a file, not JSON. */
@@ -1612,17 +1612,10 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "update:releaseNotes":
       return apiFetch<T>("/api/update/release-notes");
 
-    // The bundle IS the payload — a view export file, posted verbatim — unless
-    // the caller also names a service type or a clash choice, which only a plan
-    // file can carry. Then it is wrapped, and the server tells the two apart by
-    // the `kind` a bundle always has.
+    // One file and what the review chose: { bundle, include?, feeds? }, or for a plan file
+    // { bundle, serviceTypeId?, onClash }.
     case "views:import":
-      return post<T>(
-        "/api/views/import",
-        p.serviceTypeId || p.onClash
-          ? { bundle: p.bundle, serviceTypeId: p.serviceTypeId, onClash: p.onClash }
-          : p.bundle,
-      );
+      return apiFetch<T>("/api/views/import", { method: "POST", body: JSON.stringify(p), signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
 
     // `slots` too: the scope changes the counts, and a preview that ignored it
     // described a different file than the Download link points at.
