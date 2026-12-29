@@ -37,6 +37,7 @@ import { isRecord } from "@main/types/is-record";
 import { logFailure, reportFailure } from "../../lib/report-failure";
 import { usePointerSensors } from "../drag-parts";
 import { QUERY_KEYS, useSlotPresets } from "../queries";
+import { listLoadState, queryReadState } from "../../components/integration-row-list";
 import { downloadJson, fileSlug } from "../../lib/download";
 import { slotCount } from "./board-model";
 import { freshSlotId } from "./slot-factory";
@@ -192,7 +193,9 @@ export function SavedLayouts({
   boardId: string | null;
 }) {
   const qc = useQueryClient();
-  const { data: presets = [] } = useSlotPresets();
+  const presetsQuery = useSlotPresets();
+  const presets = presetsQuery.data ?? [];
+  const unread = listLoadState({ ...queryReadState(presetsQuery), noun: "the saved layouts" });
   const [pickedBoard, setPickedBoard] = useState<string | null>(null);
   const [name, setName] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
@@ -363,7 +366,9 @@ export function SavedLayouts({
             </Button>
           </div>
           <div className="h-px bg-line" />
-          {presets.length > 0 ? (
+          {unread ? (
+            unread
+          ) : presets.length > 0 ? (
             <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
               <SortableContext items={presets.map((p) => p.id)} strategy={verticalListSortingStrategy}>
                 <div className="flex max-h-72 flex-col overflow-y-auto">
