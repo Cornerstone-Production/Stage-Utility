@@ -398,6 +398,25 @@ export function fitAvatarToColumn(
 const NO_PEOPLE: ReadonlyMap<string, PersonCardDTO> = new Map();
 const NO_PREP: ReadonlyMap<string, PrepTags> = new Map();
 
+/**
+ * These members with each note cut to what the slots' own prefixes need of it: the
+ * longest prefix it starts with, and "…" when it goes on, so a note that IS the
+ * prefix is still told from one that only begins with it. A note is private, and
+ * this is what a saved roster keeps of it (last-roster.ts).
+ */
+export function notesForPins(members: TeamMemberDTO[], slots: Slot[]): TeamMemberDTO[] {
+  const prefixes = slots
+    .flatMap(({ link }) => (link.kind === "pco" && link.matchBy === "position" ? link.positions : []))
+    .map((p) => text(p.notesStartsWith).trim().toLowerCase())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  return members.map((m) => {
+    const note = m.notes?.trim().toLowerCase() ?? "";
+    const prefix = prefixes.find((p) => note.startsWith(p));
+    return { ...m, notes: prefix === undefined ? null : note === prefix ? prefix : `${prefix}…` };
+  });
+}
+
 /** The normalised IDs of by-person slots whose person is not on this roster: the
  *  ones the person directory has to read from Planning Center. */
 export function unrosteredPersonIds(slots: Slot[], members: TeamMemberDTO[]): string[] {

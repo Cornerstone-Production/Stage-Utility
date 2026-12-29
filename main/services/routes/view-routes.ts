@@ -1,6 +1,6 @@
 // view-routes.ts — Displays, views, layouts, outputs
 
-import { buildViewBundle } from "../view-export.js";
+import { buildSelectionBundle, buildViewBundle } from "../view-export.js";
 import { applyViewBundle, type ImportOptions } from "../view-import.js";
 import {
   listLayoutTemplates,
@@ -14,9 +14,11 @@ import {
 import { NOTES_CONTENT_ERROR, readNotes } from "../../types/notes.js";
 import { errorMessage } from "../errors.js";
 import { replyMessage, replyStatus } from "../reply-error.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
+import { Refused } from "../refused.js";
 import { MAX_SERVICE_TYPE_ID, MAX_SERVICE_TYPE_IDS } from "../settings-rules.js";
-import { isNameList, isOneLine, isStringList, storedOr } from "../../types/is-record.js";
+import { isNameList, isOneLine, isRecord, isStringList, storedOr } from "../../types/is-record.js";
+import type { BundleInclude, ViewBundle } from "../../types/view-bundle.js";
 import { type RouteCtx, json, error, BodyTooLargeError, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields, requiredField } from "./context.js";
 import { isLayoutBody, isLayoutObjectBody, isLayoutRev, isSlotsLayoutBody, LAYOUT_BODY_ERROR, MAX_NDI_SOURCE, nameProblem, VIEW_KIND_IDS, VIEW_SURFACES, type ViewSurface } from "../../types/views.js";
 import { oneOf } from "../field-rules.js";
@@ -25,6 +27,7 @@ import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from 
 import { LayoutConflictError, stageController, ViewScreensChangedError, ViewShownError, type OutputPatch } from "../stage-controller.js";
 import { isSelectionList } from "../../types/calendar.js";
 import { calendarBroadcaster } from "../calendar-broadcaster.js";
+import { choiceList } from "../automation-param-validation.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
 import { answerScreenWriteFailure, readCreateScreenBody, refuseMode } from "./screen-write.js";
 
@@ -33,6 +36,25 @@ const IDS_ERROR = "body.ids must be a list of ids, each one text";
 /** `stage-utility-view-left-mic-display-2026-08-17.json`. */
 export function exportFilename(name: string, now: Date): string {
   return datedExportFilename("stage-utility-view", name, now);
+}
+
+/** Answer an export as a download. */
+function sendBundle(res: RouteCtx["res"], bundle: ViewBundle, filename: string): void {
+  res.writeHead(200, {
+    "content-type": "application/json; charset=utf-8",
+    "content-disposition": attachmentDisposition(filename),
+    "cache-control": "no-store",
+  });
+  res.end(JSON.stringify(bundle, null, 2));
+}
+
+/** An import's `include`: undefined when absent, and a refusal when it is not two lists. */
+function readInclude(v: unknown): BundleInclude | undefined {
+  if (v === undefined) return undefined;
+  if (!isRecord(v) || !isStringList(v.screens) || !isStringList(v.views)) {
+    throw new Refused("body.include must be an object whose screens and views are lists of ids");
+  }
+  return { screens: v.screens, views: v.views };
 }
 
 /** What a failed re-read of the imported views tells the operator, and the log. */
@@ -227,6 +249,8 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
           ? {
             ...(typeof body.serviceTypeId === "string" ? { serviceTypeId: body.serviceTypeId } : {}),
             ...(body.onClash === "keep" || body.onClash === "replace" ? { onClash: body.onClash } : {}),
+            include: readInclude(body.include),
+            ...(body.feeds === undefined ? {} : { feeds: requiredField(body, "feeds", "boolean") }),
           }
           : {};
         const report = await applyViewBundle(wrapped ? body.bundle : body, opts);
@@ -240,6 +264,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         const reloadFailure = await stageController.reloadViews().then(() => null, reloadFailureNotice);
         // Too large to read is a 413 from the server, not a bad bundle.
         if (err instanceof BodyTooLargeError) throw err;
+        console.warn(`[view-import] refused: ${scrubCause(replyMessage(err))}`);
         error(res, [replyMessage(err), reloadFailure].filter(Boolean).join(" "), replyStatus(err, 400));
       }
       return;
@@ -250,17 +275,18 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     if (method === "GET" && viewExportMatch) {
       try {
         const bundle = await buildViewBundle(decodeURIComponent(viewExportMatch[1]));
-        const filename = exportFilename(bundle.views[0].name, new Date());
-        res.writeHead(200, {
-          "content-type": "application/json; charset=utf-8",
-          "content-disposition": attachmentDisposition(filename),
-          "cache-control": "no-store",
-        });
-        res.end(JSON.stringify(bundle, null, 2));
+        sendBundle(res, bundle, exportFilename(bundle.views[0].name, new Date()));
       } catch (err) {
         const msg = errorMessage(err);
         error(res, msg, /unknown view/.test(msg) ? 404 : 500);
       }
+      return;
+    }
+
+    // GET /api/outputs/export?screens=a,b&views=c,d — any mix of them as one file.
+    if (method === "GET" && pathname === "/api/outputs/export") {
+      const bundle = await buildSelectionBundle(choiceList(url.searchParams.get("screens")), choiceList(url.searchParams.get("views")));
+      sendBundle(res, bundle, datedExportFilename(bundle.screens ? "stage-utility-screens" : "stage-utility-views", "", new Date()));
       return;
     }
 
