@@ -6,6 +6,7 @@ import type { CreateScreenInput, ViewSurface } from "@main/types/views";
 import type { Rotation, VideoMode } from "@main/types/output-format";
 import type { VideoQuality } from "@main/types/video";
 import type { BrandingPatch } from "../app/set-branding";
+import type { ListRead } from "../components/integration-row-list";
 
 /**
  * One bindable wireless channel, as `/api/integrations/wireless/channels`
@@ -110,7 +111,12 @@ export interface SectionHandlers {
 export interface SectionProps {
   stageState: StageState;
   serviceTypes: ServiceTypeDTO[];
+  /** How reading the service types is going; absent while that read is switched off
+   *  (Planning Center not set up), when an empty list is the whole truth. */
+  serviceTypesRead?: ListRead;
   plans: PlanDTO[];
+  /** The same for the plans of the chosen service type. */
+  plansRead?: ListRead;
   wirelessChannels: WirelessChannel[];
   layoutTemplates: LayoutTemplate[];
   isRefreshing: boolean;

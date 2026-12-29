@@ -54,7 +54,7 @@ export const QUERY_KEYS = {
 export function useServiceTypes(stageState: StageState | undefined) {
   return useQuery({
     queryKey: QUERY_KEYS.serviceTypes,
-    queryFn: () => ipc<ServiceTypeDTO[]>("stage:listServiceTypes"),
+    queryFn: () => loggedRead("the service types", () => ipc<ServiceTypeDTO[]>("stage:listServiceTypes")),
     enabled: !!stageState?.pcoConfigured,
   });
 }
@@ -66,7 +66,7 @@ export function usePlans(stageState: StageState | undefined) {
     queryKey: QUERY_KEYS.plans(serviceTypeId),
     queryFn: () =>
       serviceTypeId
-        ? ipc<PlanDTO[]>("stage:listPlans", { serviceTypeId })
+        ? loggedRead("the plans", () => ipc<PlanDTO[]>("stage:listPlans", { serviceTypeId }))
         : Promise.resolve([]),
     enabled: !!serviceTypeId,
   });
