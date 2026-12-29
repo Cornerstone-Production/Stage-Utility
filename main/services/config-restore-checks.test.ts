@@ -270,14 +270,13 @@ describe("config restore checks", () => {
     const leftOut = ["video-feeds.json", "wireless-connections.json"];
     for (const [file, field, entry] of KEPT) {
       const list = listOf(await readOnDisk(file), field);
+      const good = listOf(GOOD[file], field);
       if (leftOut.includes(file)) {
-        assert.ok(!list.some((e) => JSON.stringify(e) === JSON.stringify(entry)), `${file}: an entry it cannot read was restored`);
-        assert.ok(list.length >= 1, `${file}: the good entry is gone`);
+        assert.deepEqual(list, good, `${file}: not the good entry alone`);
         assert.ok(report.leftOut.some((l) => l.startsWith(file) && l.includes("not restored")), `${file}: the reply did not say so: ${JSON.stringify(report.leftOut)}`);
         continue;
       }
-      assert.deepEqual(list.at(-1), entry, `${file}: the kept entry is not on disk as it was`);
-      assert.ok(list.length >= 2, `${file}: the good entry is gone`);
+      assert.deepEqual(list, [...good, entry], `${file}: not the good entry and then the kept one, each as it was`);
       assert.ok(report.kept.some((l) => l.startsWith(file) && l.includes("kept as it is")), `${file}: the reply did not say so: ${JSON.stringify(report.kept)}`);
     }
     assert.equal(report.leftOut.length, leftOut.length, JSON.stringify(report.leftOut));
