@@ -36,7 +36,7 @@ import { until } from "./fixtures/within.js";
 import type http from "node:http";
 
 import { FORMULA } from "./update/homebrew-strategy.js";
-import { COMEBACK_WAIT_SEC, EXIT_WAIT_SEC } from "./exit-bound.js";
+import { COMEBACK_WAIT_SEC, EXIT_BOUND_MS, EXIT_WAIT_SEC } from "./exit-bound.js";
 
 const TMP = tempDataDir("stage-install-kinds-", { home: true });
 
@@ -148,7 +148,7 @@ const norm = (s: string) => s.split(APP_ROOT).join("<root>").split(TMP).join("<d
 
 function updaterFor(
   checkout: boolean,
-  opts: { dirty?: boolean; noTags?: boolean; offline?: boolean; spawned?: Spawned[]; head?: () => string; tags?: () => string[]; version?: string; onSpawn?: (env: Record<string, string>) => void; releases?: () => Promise<typeof RELEASES> } = {},
+  opts: { dirty?: boolean; noTags?: boolean; offline?: boolean; spawned?: Spawned[]; head?: () => string; tags?: () => string[]; version?: string; onSpawn?: (env: Record<string, string>) => void; releases?: () => Promise<typeof RELEASES>; pid?: number } = {},
 ) {
   const spawned = opts.spawned ?? [];
   return new Updater({
@@ -162,7 +162,7 @@ function updaterFor(
     spawn: ((command: string, args: string[], o: { cwd: string; env: Record<string, string> }) => {
       spawned.push({ command, args, cwd: o.cwd, env: o.env });
       opts.onSpawn?.(o.env);
-      return { unref() {}, on() {}, once() {} };
+      return { pid: opts.pid, unref() {}, on() {}, once() {} };
     }) as never,
   });
 }
@@ -618,10 +618,11 @@ describe("the apply after a check, per install kind and per checkout answer", ()
 // ---- what the poller decides once the script reports -------------------------
 
 describe("the restart decision, once the script reports", () => {
-  async function started(t: TestContext) {
+  async function started(t: TestContext, pid?: number) {
     const heard = recordConsole(t);
     declare("tarball");
-    const u = updaterFor(false);
+    const spawned: Spawned[] = [];
+    const u = updaterFor(false, { spawned, pid });
     await u.checkForUpdate();
     await u.applyUpdate();
     assert.equal(u.getStatus().phase, "updating");
@@ -630,8 +631,13 @@ describe("the restart decision, once the script reports", () => {
         path.join(TMP, "update-result.json"),
         JSON.stringify({ ok, finishedAt: new Date(Date.now() + 1000).toISOString(), log: ok ? "" : "npm ci failed", ...extra }),
       );
-    return { u, heard, report };
+    return { u, heard, report, token: spawned[0].env.STAGE_UPDATE_EXIT_TOKEN };
   }
+
+  /** Real poller ticks, one a second, on a clock the test moves. */
+  const seconds = (t: TestContext, n: number) => {
+    for (let i = 0; i < n; i++) t.mock.timers.tick(1000);
+  };
 
   it("a script that succeeded with no restart pending restarts into the new version", async (t: TestContext) => {
     const { u, heard, report } = await started(t);
@@ -650,6 +656,55 @@ describe("the restart decision, once the script reports", () => {
     assert.equal(s.step, null);
     assert.equal(s.restartPending, true);
     assert.ok(heard.text("log", "warn").includes("[updater] build applied — restart deferred until the operator takes it"), JSON.stringify(heard.text("log", "warn")));
+  });
+
+  // The script ended without stopping the server (it was killed, or held the restart and
+  // could not write its marker): the page said "Restarting server" for ever, and Restart
+  // was refused with "An update is already running."
+  it("a restart that never comes is left waiting for the operator, past any honest one", async (t: TestContext) => {
+    t.mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+    const { u, heard, report } = await started(t);
+    report(true);
+    seconds(t, 2);
+    assert.equal(u.getStatus().step, "restarting");
+    fs.appendFileSync(path.join(TMP, "update-live.log"), "[update] the last thing it said\n");
+    // The slowest restart that is still coming, Homebrew's: its bootout wait, the minute
+    // `brew services` gives a stop, and a server's whole way out.
+    seconds(t, EXIT_WAIT_SEC + 60 + Math.ceil(EXIT_BOUND_MS / 1000));
+    assert.equal(u.getStatus().phase, "updating", "a restart that was still coming was given up on");
+    assert.throws(() => u.restart(), /An update is already running/);
+
+    seconds(t, 120);
+    const s = u.getStatus();
+    assert.deepEqual([s.phase, s.step, s.restartPending], ["idle", null, true], "the page still says the server is restarting");
+    assert.deepEqual(s.autoApplyBlocked, { why: "restart", tag: "v1.10.0-beta.31" }, "the schedule would install it again and restart");
+    const missed = "[updater] the restart into the new version did not happen within 3 minutes; this server keeps running the old one, and the new build waits for a restart from Settings (the update script has exited; it last said: the last thing it said)";
+    assert.deepEqual(heard.text("log", "warn").filter((l) => /did not happen/.test(l)), [missed]);
+
+    // Nothing restarts it but the operator, and the server that comes back waits for nothing.
+    const left: number[] = [];
+    setWayOut((code) => void left.push(code));
+    seconds(t, 60);
+    assert.deepEqual(left, []);
+    declare("git"); // a tarball install on a Mac would spawn launchd's kick
+    assert.equal(u.restart().restartPending, false);
+    await until(() => left.length === 1, "the way out");
+    const back = updaterFor(false, { version: "1.10.0-beta.31" }).getStatus();
+    assert.deepEqual([back.version, back.phase, back.restartPending], ["1.10.0-beta.31", "idle", false]);
+  });
+
+  // The script asks may-restart before it reports, so one that was frozen (a laptop asleep)
+  // and carries on after the restart was given up on has only this question left to be held by.
+  it("a script still running once its restart was given up on is still held by a live service", async (t: TestContext) => {
+    t.mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+    const { u, report, token } = await started(t, process.pid);
+    report(true);
+    seconds(t, 200);
+    assert.equal(u.getStatus().phase, "idle");
+    const req = { socket: { remoteAddress: "127.0.0.1" }, headers: { "x-stage-update-token": token } } as unknown as http.IncomingMessage;
+    const { status, body } = u.exitForUpdate(req, { active: true, reasons: ["A PCO service is live"] });
+    // "no-update" would have the script signal the server instead.
+    assert.deepEqual([status, (body as { reason: string }).reason], [409, "restart-held"]);
   });
 
   it("a script that finished with nothing to install restarts nothing, and is not a failure", async (t: TestContext) => {

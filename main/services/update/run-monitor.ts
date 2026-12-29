@@ -11,10 +11,11 @@ import * as path from "node:path";
 import { isRecord } from "../../types/is-record.js";
 import type { UpdateStatus } from "../../types/stage.js";
 import { getUserDataPath } from "../app-paths.js";
+import { RESTART_BOUND_MS } from "../exit-bound.js";
 import { parseJson } from "../parse-json.js";
 import { plural } from "../plural.js";
 import { replyText } from "../reply-error.js";
-import { scrubError, withoutSeveredFirstLine } from "../scrub.js";
+import { scrub, scrubError, withoutSeveredFirstLine } from "../scrub.js";
 import { armTimeout, clearedInterval } from "../timers.js";
 import { logUpdateEvent } from "../update-log.js";
 import { updateNoticesStore, type JustUpdated } from "../update-notices-store.js";
@@ -164,6 +165,11 @@ export class RunMonitor {
   private noticeSince = 0;
   /** The script being watched was adopted at boot, not spawned by this process. */
   private adoptedRun = false;
+  /** An update is installed and this process outlived the restart into it
+   *  (RESTART_BOUND_MS). In memory: whatever starts next runs the new build. */
+  restartMissed = false;
+  /** The script's last `[update]` line, for why a restart did not happen. */
+  private lastSaid: string | null = null;
   /** The release this run installs, for its log lines; null when it pins none, or for an adopted script. */
   private target: string | null = null;
 
@@ -272,6 +278,7 @@ export class RunMonitor {
     this.watchdog.touch(this.applyStartedAt);
     this.stallMark = null;
     this.lastStep = null;
+    this.lastSaid = null;
     this.stopSent = false;
     this.holdingNotice = false;
     this.heldNotice = null;
@@ -327,7 +334,8 @@ export class RunMonitor {
     for (const raw of fresh.split("\n")) {
       const line = raw.trimEnd();
       if (!line.startsWith("[update]")) continue;
-      logUpdateEvent(line.replace(/^\[update\]\s?/, ""));
+      this.lastSaid = line.replace(/^\[update\]\s?/, "");
+      logUpdateEvent(this.lastSaid);
     }
     return true;
   }
@@ -336,8 +344,9 @@ export class RunMonitor {
    * Every second: forward the live log, broadcast a new step, and act on a
    * result newer than this run's start. ok=false leaves the server running on
    * the current version; ok=true means the script restarts it next, unless the
-   * restart was deferred. Silence is marked at the stall timeout and stopped at
-   * the hard ceiling.
+   * restart was deferred, and a server still here RESTART_BOUND_MS later was not
+   * restarted: the new build waits for the operator, as a deferred one does.
+   * Silence is marked at the stall timeout and stopped at the hard ceiling.
    */
   private startProgressPolling(): void {
     if (this.progressTimer) clearInterval(this.progressTimer);
@@ -374,7 +383,18 @@ export class RunMonitor {
             this.stopProgressPolling();
           } else if (this.host.run().step !== "restarting") {
             logUpdateEvent("build succeeded — restarting into the new version");
+            this.watchdog.touch(Date.now());
             this.host.set("updating", "restarting");
+          } else if (this.watchdog.stalled(Date.now(), RESTART_BOUND_MS)) {
+            const script = this.applyChildAlive() ? "is still running" : "has exited";
+            const last = this.lastSaid ? `; it last said: ${this.lastSaid}` : "; see update.log";
+            logUpdateEvent(
+              `the restart into the new version did not happen within ${scrub(plural(RESTART_BOUND_MS / 60_000, "minute"))}; ` +
+                `this server keeps running the old one, and the new build waits for a restart from Settings (the update script ${scrub(script + last, 600)})`,
+            );
+            this.restartMissed = true;
+            this.host.set("idle", null);
+            this.stopProgressPolling();
           }
         } else {
           // Failed apply — server lives on. Drop back to idle and show why.

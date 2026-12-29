@@ -403,7 +403,7 @@ export class Updater {
       ...(this.canDeferRestart() ? {} : { canDeferRestart: false }),
       version: this.version(),
       ...(step === "pages" ? { step: "pull", pages: true } : { step }),
-      restartPending: this.isRestartPending(),
+      restartPending: this.monitor.restartMissed || this.isRestartPending(),
       lastResult,
       ...(failedUpdate ? { failedUpdate } : {}),
       ...(this.checkIncomplete ? { checkIncomplete: this.checkIncomplete } : {}),
@@ -1128,6 +1128,7 @@ export class Updater {
     if (this.status.phase === "updating") throw new Error("An update is already running.");
     // Taking the restart resolves the pending state; clear it before we exit so a
     // relaunch does not come up still claiming an update is waiting.
+    this.monitor.restartMissed = false;
     try {
       fs.rmSync(this.restartPendingFile(), { force: true });
     } catch {
@@ -1150,7 +1151,9 @@ export class Updater {
    * reply has gone; the caller sends the reply this returns.
    */
   exitForUpdate(req: http.IncomingMessage, lock: { active: boolean; reasons: string[] }): { status: number; body: object } {
-    const answer = answerExitForUpdate({ req, runInProgress: this.status.phase === "updating", lock, ticket: this.exitTicket });
+    // A script that outlived RESTART_BOUND_MS still asks for its own run: refused as "no
+    // update", it would signal the server without the lock being asked.
+    const answer = answerExitForUpdate({ req, runInProgress: this.status.phase === "updating" || this.monitor.running(), lock, ticket: this.exitTicket });
     if (!answer.ok) {
       console.warn(`[updater] refused a request to stop the server for an update: ${scrub(answer.reason)}`);
       return { status: answer.status, body: { error: `Not stopping for an update: ${answer.reason}.`, reason: answer.code } };

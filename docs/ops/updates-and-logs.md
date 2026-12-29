@@ -238,14 +238,25 @@ that process (`[update] not signalling pid N, which is no longer the server this
 update started beside …` otherwise, which also lands in `update.log`). One whose
 identity could not be read at the start is not signalled either (`[update] restart
 held: the server's process (pid N) could not be identified …`). Either way the
-restart is left pending, for the operator to take from Settings. A restart-pending
-marker that cannot be written leaves nothing in the app saying a restart waits, so
-the line says so (`… the restart-pending marker at <path> could not be written, so
-the app will not show that a restart is waiting`, or `[update] could not write the
-restart-pending marker at <path> …` for a restart held or deferred). On failure it
+restart is left pending, for the operator to take from Settings. When the
+restart-pending marker cannot be written, the line says so (`… the restart-pending
+marker at <path> could not be written, so the app offers the restart in Settings only
+after a few minutes`, or `[update] could not write the restart-pending marker at <path>
+…` for a restart held or deferred). On failure it
 writes the result and leaves the
 server running on the old build. A result stamped in the second the update started
 counts as this update's.
+
+A server still running **3 minutes** after its update's build succeeded
+(`RESTART_BOUND_MS`, longer than the slowest restart any install makes) was not
+restarted: the script ended early, or held the restart and could not write its marker.
+The page leaves "Restarting server…" and shows **Update installed — restart to use it**,
+with **Restart now** under the [update lock](#the-update-lock) as always, and the
+schedule neither installs the release again nor restarts the server. `[updater]` says
+`the restart into the new version did not happen within 3 minutes; this server keeps
+running the old one, and the new build waits for a restart from Settings (the update
+script has exited; it last said: <its last line>)`, or `see update.log` where the script
+said nothing the server could read.
 
 A one-line install (`install.sh`, `install.ps1`) updates by downloading the
 current installer from the track's branch to a temporary file and running it. A

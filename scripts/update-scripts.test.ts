@@ -30,11 +30,16 @@ import { after, afterEach, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 
+import { recordConsole } from "../main/services/fixtures/console-record.ts";
 import { killIfStillOurs, ownProcess, pidOrThrow, type OwnedProcess } from "../main/services/fixtures/own-process.ts";
+import { tempDataDir } from "../main/services/fixtures/temp-data-dir.ts";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
 import { FIRST_SIGNED } from "./update-gate.ts";
 import { type Entry, lineFor, packedPages, pages, tar } from "./web-build-test-helpers.ts";
+
+const DATA = tempDataDir("update-scripts-data-");
+const { RunMonitor } = await import("../main/services/update/run-monitor.ts");
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), "update-scripts-"));
@@ -578,7 +583,7 @@ interface Release {
 function runUpdate(
   script: "update.sh" | "update.ps1",
   given: Case,
-): { calls: string[]; steps: string[]; built: Record<"renderer" | "servicecue", string>; besidePages: string[]; live: Record<string, string>; pagesAtNpm: string[]; keptByFailure: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; liveLog: string; head: string; before: string; second: string; log: string; unchanged: boolean; untried: boolean; status: number | null; readme: string; serverPid: number; restartPending: boolean } {
+): { calls: string[]; steps: string[]; built: Record<"renderer" | "servicecue", string>; besidePages: string[]; live: Record<string, string>; pagesAtNpm: string[]; keptByFailure: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; liveLog: string; head: string; before: string; second: string; log: string; unchanged: boolean; untried: boolean; status: number | null; readme: string; serverPid: number; restartPending: boolean; resultFile: string } {
   const c: Case = given.tip ? given : { tag: { name: NEXT, pushed: true }, ...given };
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
@@ -810,6 +815,7 @@ function runUpdate(
     before,
     second,
     log: result.log,
+    resultFile: path.join(dir, "result.json"),
     unchanged: result.unchanged === true,
     untried: result.untried === true,
     status,
@@ -1182,17 +1188,31 @@ for (const [script, available] of SCRIPT_LIST) {
       }
     });
 
-    // The marker is how the app learns a restart waits; one that cannot be written leaves
-    // the update applied with nothing saying so, unless the log does.
-    test("a held restart whose marker cannot be written says so", async () => {
+    // The marker is how the app learns at once that a restart waits. Without one the server
+    // reads this run's files as a restart on its way, and gives up on it after its bound.
+    test("a held restart whose marker cannot be written says so, and the server still ends up offering it", async (t) => {
       const g = await gate({ mayRestart: false, reasons: ["A PCO service is live"] });
       try {
         const r = runUpdate(script, { changes: ["README.md"], restart: { url: g.url }, markerUnwritable: true });
         assert.equal(alive(r.serverPid), true);
         assert.match(
           script === "update.sh" ? r.liveLog : r.updateLog,
-          /\[update(\.ps1)?\] could not write the restart-pending marker at .*missing.restart-pending; the app will not show that a restart is waiting/,
+          /\[update(\.ps1)?\] could not write the restart-pending marker at .*missing.restart-pending; the app offers the restart in Settings only after a few minutes/,
         );
+        // The server's own monitor, on what the script left.
+        const said = recordConsole(t);
+        t.mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+        let run: ReturnType<ConstructorParameters<typeof RunMonitor>[0]["run"]> = { phase: "updating", step: "pull" };
+        const monitor = new RunMonitor({ run: () => run, set: (phase, step) => void (run = { phase, step }), broadcast: () => {}, restartPending: () => r.restartPending });
+        monitor.prepare(null);
+        fs.copyFileSync(r.resultFile, path.join(DATA, "update-result.json"));
+        fs.writeFileSync(path.join(DATA, "update-live.log"), r.liveLog);
+        monitor.follow({} as ReturnType<typeof spawn>);
+        for (let i = 0; i < 200; i++) t.mock.timers.tick(1000);
+        assert.deepEqual([run.phase, run.step, monitor.restartMissed], ["idle", null, true], "the page says the server is restarting for ever");
+        // update.ps1 writes no live log, only update.log.
+        const why = script === "update.sh" ? /it last said: could not write the restart-pending marker at .*restart-pending; the app offers/ : /has exited; see update\.log\)$/;
+        assert.match(said.text("log").find((l) => /did not happen/.test(l)) ?? "", why, "the line says why");
       } finally {
         g.close();
       }
@@ -1781,7 +1801,7 @@ describe("the scripts signal only the server they started beside", () => {
       const marker = path.join(dir, "missing", "pending");
       assert.equal(
         await run(pid, "it was not identified", path.join(dir, "never"), marker),
-        `kept|restart held: the server's process (pid ${pid}) could not be identified when this update started, so it is not signalled; the new build is installed, but the restart-pending marker at ${marker} could not be written, so the app will not show that a restart is waiting`,
+        `kept|restart held: the server's process (pid ${pid}) could not be identified when this update started, so it is not signalled; the new build is installed, but the restart-pending marker at ${marker} could not be written, so the app offers the restart in Settings only after a few minutes`,
       );
       assert.equal(alive(pid), true);
     });
@@ -1949,7 +1969,7 @@ exit $LASTEXITCODE
       try {
         const r = runInstall(script, g.url, undefined, { markerUnwritable: true });
         assert.equal(r.swapped, true);
-        assert.match(r.log, /^\[update\] could not write the restart-pending marker at .*missing.restart-pending; the app will not show that a restart is waiting$/m);
+        assert.match(r.log, /^\[update\] could not write the restart-pending marker at .*missing.restart-pending; the app offers the restart in Settings only after a few minutes$/m);
       } finally {
         g.close();
       }
