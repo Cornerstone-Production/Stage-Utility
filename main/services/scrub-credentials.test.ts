@@ -219,6 +219,44 @@ test("every table row and review 5's inputs carry no credential on any of the th
   }
 });
 
+// Every name whose value is a credential: sorted, one per line.
+for (const name of [
+  "access_token",
+  "api_key",
+  "api_password",
+  "api_token",
+  "auth_token",
+  "authorization",
+  "client_secret",
+  "cookie",
+  "device_code",
+  "id_token",
+  "jwt",
+  "pass",
+  "passphrase",
+  "passwd",
+  "password",
+  "proxy-authorization",
+  "pwd",
+  "refresh_token",
+  "safespace_id",
+  "secret",
+  "set-cookie",
+  "sig",
+  "signature",
+  "token",
+  "x-access-token",
+  "x-api-key",
+  "x-device-token",
+  "x-goog-api-key",
+  "x-stage-update-token",
+] as const) {
+  test(`the value of ${name} is taken out of a query and of JSON`, () => {
+    assert.equal(withoutCredentials(`/o?${name}=${SECRET}&fps=30 failed`), `/o?${name}=<redacted>&fps=30 failed`);
+    assert.equal(withoutCredentials(`{"${name}":"${SECRET}","fps":30}`), `{"${name}":"<redacted>","fps":30}`);
+  });
+}
+
 // Lines this app writes, and what it reads back, that name a token, a secret, a password or a
 // key and hold none: whole on every path.
 const APP_LINES = [
