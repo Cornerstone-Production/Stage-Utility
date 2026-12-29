@@ -131,7 +131,11 @@ while it has no list to fall back on. The rundown itself is read every minute.
 to connect it, with a link to Integrations). Only the ticked types appear on
 the landing page, each with the layouts in the page's order, then All columns; the first
 layout is a type's default there. They are stored in Planning Center's order, whatever
-order they were ticked in.
+order they were ticked in. A ticked type Planning Center no longer lists (deleted or hidden
+there) stays saved and is listed last, ticked, by its id and "(not in Planning Center)"; unticking it
+removes it. That is only said once Planning Center has answered with its list, never while it
+is loading or when it could not be read. The preview starts on the first ticked type that is
+listed, else Planning Center's first.
 
 Each layout is a card, in the landing page's order. Shut, a card shows its name and
 every column it draws, in order (`Clock · Time · Item · Audio · Band · Max SPL`); one

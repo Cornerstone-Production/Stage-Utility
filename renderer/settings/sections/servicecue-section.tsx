@@ -16,6 +16,7 @@ import { useListSaves, type ListEdit, type ListIo, type ListSaveResult } from ".
 import { CategoryRoles, type RoleActions } from "./servicecue-roles-section";
 import { PublicLinkStatusRow } from "./servicecue-public-link";
 import { uid } from "@main/services/uid";
+import { NOT_OFFERED } from "./pco-options";
 import { LayoutCard, type LayoutPatch, type PreviewSource } from "./servicecue-layout-card";
 import {
   byOrder,
@@ -80,6 +81,10 @@ export const SHOWN: ListIo<string> = {
  *  from, and the landing page that offers them and the way to the public link. */
 export function ServiceCueSection() {
   const [types, setTypes] = useState<ServiceTypeDTO[]>([]);
+  // Whether Planning Center has answered with its list. Only an answer can say a saved
+  // type is gone from it: before that, and after a failed read, `types` is empty because
+  // it is not known, not because the types are not there.
+  const [typesRead, setTypesRead] = useState(false);
   const { list: layouts, adopt: adoptLayouts, edit: editLayouts } = useListSaves(LAYOUTS);
   const [typeId, setTypeId] = useState<string | null>(null);
   // Each read service type's note categories: the landing page's types, and the
@@ -149,16 +154,12 @@ export function ServiceCueSection() {
         adoptRoles(r);
         adoptShown(c.serviceTypeIds ?? []);
         setLandingOpen((cur) => cur ?? (window.location.hash === LANDING_HASH || (c.serviceTypeIds ?? []).length === 0));
-        // Preview against the first enabled type; Planning Center's first is
-        // the fallback, below.
-        setTypeId((cur) => cur ?? (c.serviceTypeIds ?? [])[0] ?? null);
         setSettingsRead(true);
       })
       .catch((err: unknown) => fail("settings", "the ServiceCue layouts and settings", err));
   }, [fail, adoptLayouts, adoptRoles, adoptShown]);
 
-  // After the settings, so the landing page's own first type stays the
-  // preview's default whichever read answers first.
+  // After the settings, so the default preview (below) can start from the landing page's types.
   useEffect(() => {
     if (!pcoConfigured || !settingsRead) return;
     let cancelled = false;
@@ -166,7 +167,7 @@ export function ServiceCueSection() {
       .then((t) => {
         if (cancelled) return;
         setTypes(t);
-        setTypeId((cur) => cur ?? t[0]?.id ?? null);
+        setTypesRead(true);
         clear("types");
       })
       .catch((err: unknown) => {
@@ -177,9 +178,24 @@ export function ServiceCueSection() {
     };
   }, [pcoConfigured, settingsRead, fail, clear]);
 
+  // Preview against the first landing-page type Planning Center lists, else its first. Chosen
+  // once, when the list is in: a saved id it no longer lists has no plan to draw, and ticking
+  // a type afterwards does not move the preview under the operator.
+  useResyncOn([typesRead], () => {
+    if (typeId === null && typesRead) setTypeId(shownIds.find((id) => types.some((t) => t.id === id)) ?? types[0]?.id ?? null);
+  });
+
+  // Saved landing-page types Planning Center no longer lists: deleted or hidden there. Kept
+  // and shown, ticked, until the operator unticks them.
+  const goneIds = typesRead ? shownIds.filter((id) => !types.some((t) => t.id === id)) : [];
+  const goneLabel = (id: string) => `${id} ${NOT_OFFERED}`;
+  // The ones that can be read from Planning Center: a gone type has no categories to ask for.
+  const shownListed = shownIds.filter((id) => !goneIds.includes(id));
+
   /** Ticks or unticks one landing-page type. The edit is built from the list as it is when
    *  it saves, so two quick ticks both land, and a refused one is rolled back. Ids Planning
-   *  Center no longer lists are kept: they are the operator's saved choice, not ours to drop. */
+   *  Center no longer lists are kept until they are unticked: they are the operator's saved
+   *  choice, not ours to drop. */
   const setShown = (id: string, on: boolean) =>
     persistVia(editShown, (list) => {
       if (list.includes(id) === on) return list;
@@ -188,7 +204,7 @@ export function ServiceCueSection() {
       else wanted.delete(id);
       const listed = new Set(types.map((t) => t.id));
       // Planning Center's listing order regardless of the order they were checked.
-      return [...list.filter((x) => !listed.has(x)), ...types.filter((t) => wanted.has(t.id)).map((t) => t.id)];
+      return [...list.filter((x) => wanted.has(x) && !listed.has(x)), ...types.filter((t) => wanted.has(t.id)).map((t) => t.id)];
     }, (e) => setFailure("landing", e && `Couldn't save which service types the landing page shows: ${e}`));
 
   // Drop the previous type's rundown in the same render the type changes, so the
@@ -204,7 +220,7 @@ export function ServiceCueSection() {
   // + Add category) and of the previewed one. A type that stops being needed has its
   // late answer or failure dropped, and a failure it already had is drawn nowhere: the
   // notes name only the previewed type and the landing page's.
-  const neededKey = [...new Set([...shownIds, ...(typeId ? [typeId] : [])])].join("\u0000");
+  const neededKey = [...new Set([...shownListed, ...(typeId ? [typeId] : [])])].join("\u0000");
   useEffect(() => {
     if (!pcoConfigured) return;
     let cancelled = false;
@@ -468,7 +484,7 @@ export function ServiceCueSection() {
     const before = roles.length;
     const failedTypes: string[] = [];
     let latest = roles;
-    for (const id of shownIds) {
+    for (const id of shownListed) {
       const result = await requestRoles(async () => {
         latest = await invoke<CategoryRole[]>("servicecue:seedRoles", { serviceTypeId: id });
         return latest;
@@ -543,13 +559,15 @@ export function ServiceCueSection() {
       ? "Connect Planning Center to pick"
       : failed.has("types") || failed.has("settings")
         ? "Service types unavailable"
-        : "Loading service types…";
+        : typesRead
+          ? "No service types"
+          : "Loading service types…";
 
   const layoutIds = sortedLayouts.map((l) => l.id);
   // Categories on the landing page's types that no role has, by type, for the notice.
-  const noticeGroups = noticeGroupsOf(roles, shownIds, catsByType, (id) => typeName(id) ?? id);
+  const noticeGroups = noticeGroupsOf(roles, shownListed, catsByType, (id) => typeName(id) ?? id);
 
-  const noticeReadFailed = shownIds.filter((id) => failed.has(`cats:${id}`));
+  const noticeReadFailed = shownListed.filter((id) => failed.has(`cats:${id}`));
 
   // One page-wide choice, drawn inside whichever card is open.
   const preview: PreviewSource = {
@@ -564,7 +582,7 @@ export function ServiceCueSection() {
     typesFailed: failed.has("types"),
   };
 
-  const shownNames = shownIds.map(typeName).filter((n): n is string => !!n);
+  const shownNames = shownIds.map((id) => typeName(id) ?? (goneIds.includes(id) ? goneLabel(id) : undefined)).filter((n): n is string => !!n);
 
   return (
     <div className="max-w-[920px] pt-5 max-sm:pt-4 pb-[50vh] max-sm:pb-24">
@@ -588,7 +606,7 @@ export function ServiceCueSection() {
               columns.
             </p>
           )}
-          {types.length === 0 ? (
+          {types.length === 0 && goneIds.length === 0 ? (
             <p className="text-caption1 text-fg-subtle">
               {pcoConfigured === false ? (
                 <>
@@ -599,7 +617,7 @@ export function ServiceCueSection() {
               )}
             </p>
           ) : (
-            types.map((t) => (
+            [...types.map((t) => ({ id: t.id, name: t.name })), ...goneIds.map((id) => ({ id, name: goneLabel(id) }))].map((t) => (
               <label key={t.id} className="flex cursor-pointer items-center gap-2 text-footnote text-fg">
                 <Checkbox
                   checked={shownIds.includes(t.id)}
@@ -704,10 +722,10 @@ export function ServiceCueSection() {
             layouts={sortedLayouts}
             source={{
               types,
-              shownIds,
+              shownIds: shownListed,
               catsByType,
               // The landing page's, and any other type + Add category tried to list.
-              failedTypeIds: [...new Set([...shownIds, ...(everyTypeListed ? types.map((t) => t.id) : [])])].filter((id) => failed.has(`cats:${id}`)),
+              failedTypeIds: [...new Set([...shownListed, ...(everyTypeListed ? types.map((t) => t.id) : [])])].filter((id) => failed.has(`cats:${id}`)),
               pcoConfigured,
             }}
             actions={roleActions}
