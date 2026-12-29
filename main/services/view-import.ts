@@ -18,7 +18,7 @@ import { assertVideoBundle, VIDEO_FEEDS_BUNDLE_KIND } from "./video/feed-transfe
 import { videoService } from "./video/video-service.js";
 import { collectRefsFrom } from "./view-refs.js";
 import { runActionButtonMigration } from "./action-button-migration.js";
-import { bundleScreenProblem, carriedFields, MAX_BUNDLE_SCREENS, pruneBundle, slugOf } from "./screen-bundle.js";
+import { bundleRoots, bundleScreenProblem, carriedFields, MAX_BUNDLE_SCREENS, pruneBundle, slugOf } from "./screen-bundle.js";
 import { messagingStore } from "./messaging-store.js";
 import { plural } from "./plural.js";
 import { checkViewFields, viewsStore } from "./views-store.js";
@@ -1025,8 +1025,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // No filter over the mapped ids: assertBundle has already refused a file whose
   // roots name a view it does not contain, so every id here maps to one that
   // landed. Filtering instead is what silently emptied this list.
-  const rootIds = (bundle.roots?.length ? bundle.roots : bundle.views.slice(0, bundle.screens ? undefined : 1).map((v) => v.id))
-    .map((id) => viewIdMap.get(id) ?? id);
+  const rootIds = bundleRoots(bundle).map((id) => viewIdMap.get(id) ?? id);
   // A widget whose screen or feed is here now plays, so it is not work.
   const here = new Map<UnresolvableRef["kind"], Set<string>>([
     ["output", new Set(stageController.getOutputs().map((o) => o.id))],

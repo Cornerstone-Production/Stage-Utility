@@ -13,7 +13,6 @@ import { zonedDateKey } from "@main/services/app-timezone";
 import { errorMessage } from "@main/services/errors";
 import { plural } from "@main/services/plural";
 import {
-  PUSH_PROTOCOL_LABEL,
   type FeedDifference,
   type ImportChoice,
   type ImportFeedPreview,
@@ -25,7 +24,8 @@ import {
   type VideoSource,
 } from "@main/types/video";
 
-import { Button, Checkbox, ErrorNote, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
+import { Button, Checkbox, ErrorNote, groupState, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
+import { briefSource } from "../../lib/brief-source";
 import { cn } from "../../lib/cn";
 import { invoke } from "../../lib/api";
 import { joinWithAnd } from "../../lib/join-with-and";
@@ -39,19 +39,6 @@ const BUNDLE_KIND = "stage-utility-video-feeds";
 const LABEL = "text-caption2 font-semibold uppercase tracking-wider text-fg-subtle";
 const MONO = "font-mono text-caption1 text-fg-muted [overflow-wrap:anywhere]";
 
-
-/** The short line under a feed's name: the address, or the kind and protocol. */
-function briefSource(s: VideoSource): string {
-  switch (s.kind) {
-    case "pull":
-    case "external":
-      return s.url;
-    case "push":
-      return `push · ${PUSH_PROTOCOL_LABEL[s.protocol]}`;
-    case "embed":
-      return `embed · ${s.player === "resi" ? "Resi" : "YouTube"}`;
-  }
-}
 
 function Note({ tone, children }: { tone: "warn" | "info"; children: React.ReactNode }) {
   return (
@@ -89,12 +76,6 @@ export function exportHref(c: ExportChoice): string {
 /** The ports as one line: the three LAN inputs, then a count of the rest. */
 function portsLine(p: VideoPorts): string {
   return `RTMP ${p.rtmp} · SRT ${p.srt} · UDP ${p.webrtcUdp} · and three loopback ports`;
-}
-
-/** A group checkbox's state: all ticked, none, or some. */
-function groupState(ticked: number, total: number): boolean | "indeterminate" {
-  if (ticked === total) return true;
-  return ticked === 0 ? false : "indeterminate";
 }
 
 /** The group checkbox's label: "All 3 feeds", "2 of 3 feeds", and "1 feed" for a single one. */
@@ -147,8 +128,7 @@ export function ExportPanel({ feeds, ports }: { feeds: VideoFeedView[]; ports: V
         <div className="flex flex-col gap-1.5 rounded-lg border border-line bg-field p-2.5">
           <label className="flex items-start gap-2 text-footnote text-fg">
             <Checkbox
-              // A partly-ticked group paints as `mixed`, which the base look does not cover.
-              className="mt-0.5 aria-[checked=mixed]:border-accent aria-[checked=mixed]:bg-accent"
+              className="mt-0.5"
               checked={groupState(chosen.length, feeds.length)}
               onCheckedChange={(v) => setUnticked(v === true ? new Set() : new Set(feeds.map((f) => f.id)))}
               aria-label="All feeds"

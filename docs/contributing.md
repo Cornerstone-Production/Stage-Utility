@@ -794,7 +794,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/retry-after.ts` | A `Retry-After` header | `retryAfterMs` |
 | `main/services/routes/context.ts` | Reading a request body; a partial update's typed fields, or the one a route needs; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `typedFields`, `requiredField` (one field a route cannot do without), `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
 | `main/services/saved-list.ts` | Editing a list a manager holds in memory and saves whole: one edit at a time, applied once saved | `SavedList` |
-| `main/services/screen-bundle.ts` | Which of a screen's fields travel in a file, whether its settings are ones a screen takes (a restore asks too), and what is left of a file once some of it is unticked | `toBundleScreen`, `screenOptionProblem`, `pruneBundle` |
+| `main/services/screen-bundle.ts` | Which of a screen's fields travel in a file, whether its settings are ones a screen takes (a restore asks too), which views a file is about, and what is left of it once some of it is unticked | `toBundleScreen`, `screenOptionProblem`, `bundleRoots`, `pruneBundle` |
 | `main/services/scrub.ts` | Outside text in a log line; a network address in text that is kept; a credential in a URL (replies, the console and /log all take it out) | `scrub`, `scrubCause`, `scrubError`, `hideAddresses`, `withoutCredentials` (the one credential scrub every path calls: parses each URL, fails closed, linear since outside text reaches it unbounded), `withoutSeveredFirstLine` (a cut log tail) |
 | `main/services/secret-compare.ts` | Comparing a presented secret | `secretsMatch` |
 | `main/services/serial-queue.ts` | Running async work one piece at a time, in the order it was queued, on the server or in the browser (writes whose answers must land in order) | `WriteQueue` |
@@ -814,10 +814,12 @@ code: the module exists and exports every name in its Call column.
 | `main/types/is-record.ts` | Is this value a plain object? A bounded single line (no control, line-separator or text-direction character), or a bounded list of names? May a stored value skip a newer bound? Text from a file fitted to one line; text cut without splitting a surrogate pair | `isRecord`, `UNSAFE_TEXT`, `isOneLine`, `isNameList`, `storedOr`, `fitOneLine`, `cutText` |
 | `main/types/live.ts` | Is this live reading the followed plan's? (a reading carries the plan it was read for) | `isReadFor` |
 | `main/types/views.ts` | A view's layout revision as the number a save counts on from (a stored `"3"` is 3), and whether a value already is one | `layoutRevOf`, `isLayoutRev` |
+| `renderer/components/ui/checkbox.tsx` | A tick, and the state of one tick over a list | `Checkbox`, `groupState` |
 | `renderer/components/ui/number-input.tsx` | A numeric field | `NumberInput` |
 | `renderer/lib/age-label.ts` | How long ago, in words | `ageLabel`, `formatAge` |
 | `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push; a fetch with its timeout armed and read, for a request whose reply is not JSON (`fetchWithin`) | `applyReplyUnlessPushed`, `fetchWithin` |
 | `renderer/lib/app-zone.ts` | Which zone a page answers "what day is it" in | `appZoneOf` |
+| `renderer/lib/brief-source.ts` | A video feed's source as one short line: its address, or its kind and protocol | `briefSource` |
 | `renderer/lib/clipboard.ts` | Copying to the clipboard | `copyText` (returns whether it worked), `copyWithToast` |
 | `renderer/lib/clock-format.ts` | A time or date of an instant shown in the browser, in the app's zone and hour cycle | `formatClock`, `formatDate`, `formatDateTime` (`viewerZone()` to choose the page's own machine) |
 | `renderer/lib/download.ts` | Saving a file from the browser; a file the server answers as an attachment, fetched so a refusal is a toast (`fetchDownload` in `renderer/lib/api.ts`) | `downloadBlob`, `downloadJson`, `fileSlug` |

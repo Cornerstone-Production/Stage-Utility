@@ -47,6 +47,9 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
           "inline-flex items-center justify-center gap-1.5 rounded-md font-medium",
           "transition-colors duration-(--motion-instant) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
           "disabled:pointer-events-none disabled:opacity-40 select-none",
+          // A button busy with its own press says so with aria-disabled: a disabled one drops
+          // keyboard focus to <body>, and the next key press starts from the top of the page.
+          "aria-disabled:pointer-events-none aria-disabled:opacity-40",
           // Size
           size === "small" && !iconOnly && "h-6 px-2 text-caption1",
           // `touch-target`/`touch-target-y`: both icon-only sizes draw under
