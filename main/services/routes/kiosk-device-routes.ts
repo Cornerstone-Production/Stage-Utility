@@ -19,7 +19,7 @@ import type { CreateScreenInput } from "../../types/views.js";
 import { answerScreenWriteFailure, CREATE_SCREEN_FIELDS, readCreateScreenBody, refuseMode } from "./screen-write.js";
 import { errorMessage } from "../errors.js";
 import { StoreReadError } from "../data-store.js";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as crypto from "node:crypto";
 import { pipeline } from "node:stream/promises";
@@ -57,11 +57,11 @@ function announceSoon(): void {
 /** Where every kiosk script this route serves lives. */
 const kioskScript = (name: string): string => path.join(APP_ROOT, "scripts", "kiosk", name);
 
-/** The Windows launcher this server came with, read once as it starts. An update moves the
+/** The Windows launcher this server came with, read whole as it starts. An update moves the
  *  files minutes before the restart (hours, when a service holds it), and the signature
  *  served is the running version's: the new launcher offered with it is one every Windows
  *  kiosk refuses, and does not try again until someone presses Try again. */
-const windowsLauncher = readFile(kioskScript("kiosk-windows.ps1"));
+const windowsLauncher = (async () => readFileSync(kioskScript("kiosk-windows.ps1")))();
 windowsLauncher.catch(() => undefined); // each request for it answers its own failure
 
 /** The SHA-256 of the Windows launcher as served, byte for byte: what a Windows
