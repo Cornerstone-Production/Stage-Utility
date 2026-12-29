@@ -190,7 +190,8 @@ export function useStageSettings(pinnedViewId?: string) {
   const serviceTypesRead = pcoOn ? queryReadState(serviceTypesQuery) : undefined;
   const plansRead = pcoOn ? queryReadState(plansQuery) : undefined;
   const { data: wirelessChannels = [] } = useWirelessChannels();
-  const { data: layoutTemplates = [] } = useLayoutTemplates();
+  const layoutTemplatesQuery = useLayoutTemplates();
+  const layoutTemplates = layoutTemplatesQuery.data ?? [];
   const { data: slotPresets = [] } = useSlotPresets();
   const { data: updateStatus = null } = useUpdateStatus();
 
@@ -742,6 +743,7 @@ export function useStageSettings(pinnedViewId?: string) {
     plansRead,
     wirelessChannels,
     layoutTemplates,
+    layoutTemplatesRead: queryReadState(layoutTemplatesQuery),
     slotPresets,
     updateStatus,
     selectedViewId,

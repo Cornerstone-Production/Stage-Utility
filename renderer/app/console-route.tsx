@@ -82,6 +82,7 @@ export function ConsoleRoute() {
           key={view.id}
           view={view}
           templates={s.layoutTemplates}
+          templatesRead={s.layoutTemplatesRead}
           handlers={s.handlers}
           startEditing
           // Done returns the operator to the live console. Without it the editor

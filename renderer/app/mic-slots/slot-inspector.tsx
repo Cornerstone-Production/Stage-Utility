@@ -35,6 +35,7 @@ import { useWirelessTelemetry } from "../../main/use-wireless-telemetry";
 import { useChargerBays } from "../../main/use-charger-bays";
 import { PositionRangeEditor } from "../../settings/sections/position-picker";
 import type { WirelessChannel } from "../../settings/types";
+import { listLoadState, type ListRead } from "../../components/integration-row-list";
 import { isPcoPersonId, normalizePcoPersonId } from "@main/services/pco-person-id";
 import { plural } from "@main/services/plural";
 import { slotTitle } from "./board-preview";
@@ -121,6 +122,8 @@ export interface SlotInspectorProps {
   sharesWith: number;
   planLabel: string | null;
   wirelessChannels: WirelessChannel[];
+  /** How reading `wirelessChannels` is going. */
+  wirelessRead: ListRead;
   onChange: (fn: (s: Slot) => Slot) => void;
   onToggleStack: () => void;
   onDuplicate: () => void;
@@ -128,7 +131,7 @@ export interface SlotInspectorProps {
 }
 
 export function SlotInspector(props: SlotInspectorProps) {
-  const { slot, resolved, boardName, where, columnWidthIn, stack, sharesWith, planLabel, wirelessChannels, onChange } = props;
+  const { slot, resolved, boardName, where, columnWidthIn, stack, sharesWith, planLabel, wirelessChannels, wirelessRead, onChange } = props;
   const chargerBays = useChargerBays().bays;
   const telemetry = useWirelessTelemetry();
   const batteryOf = (channelId: string) => telemetry.find((t) => t.channelId === channelId)?.battery ?? null;
@@ -172,6 +175,9 @@ export function SlotInspector(props: SlotInspectorProps) {
   const receiverName = bound && !/^Ch \d+$/.test(bound.label) && bound.label !== slot.deviceLabel ? bound.label : null;
 
   const receivers = wirelessChannels.filter((c) => c.deviceType !== "charger");
+  // With no list, the select would call the bound channel "not found": "—" is what it is, unknown.
+  const channelsUnread = listLoadState({ ...wirelessRead, noun: "the wireless channels" });
+  const unlisted = (channelId: string | undefined) => channelsUnread && channelId && <SelectItem value={channelId}>—</SelectItem>;
   const charge = slot.chargeSource ?? "mic";
 
   return (
@@ -254,12 +260,14 @@ export function SlotInspector(props: SlotInspectorProps) {
 
       {mode !== "empty" && (
         <Card title="Hardware">
+          {channelsUnread && <div className="px-4">{channelsUnread}</div>}
           <Row label="Mic" hint="Offline shows a typed label in the mic row, with no RF bars">
             <Select value={micValue} onValueChange={setMic}>
               <SelectTrigger className="w-44" aria-label="Mic"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value={NONE}>None</SelectItem>
                 <SelectItem value={OFFLINE}>Offline (manual label)</SelectItem>
+                {unlisted(slot.deviceBinding?.channelId)}
                 {receivers.map((ch) => (
                   <SelectItem key={ch.id} value={ch.id}>{channelName(ch)}</SelectItem>
                 ))}
@@ -290,6 +298,7 @@ export function SlotInspector(props: SlotInspectorProps) {
               <SelectContent>
                 <SelectItem value={NONE}>None</SelectItem>
                 <SelectItem value={OFFLINE}>Offline (manual label)</SelectItem>
+                {unlisted(slot.iemBinding?.channelId)}
                 {wirelessChannels.map((ch) => (
                   <SelectItem key={ch.id} value={ch.id}>{channelName(ch)}</SelectItem>
                 ))}

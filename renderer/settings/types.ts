@@ -119,6 +119,7 @@ export interface SectionProps {
   plansRead: ListRead | undefined;
   wirelessChannels: WirelessChannel[];
   layoutTemplates: LayoutTemplate[];
+  layoutTemplatesRead: ListRead;
   isRefreshing: boolean;
   updateStatus: UpdateStatus | null;
   handlers: SectionHandlers;
