@@ -28,7 +28,9 @@ export interface OwnedProcess {
 /** Start time and command line of `pid`, or null when no such process runs. */
 function identityOf(pid: number): string | null {
   try {
-    const out = execFileSync("ps", ["-o", "lstart=,command=", "-p", String(pid)], { encoding: "utf8" }).trim();
+    // In the C locale: macOS prints the start time in the user's language, at that language's length.
+    const env = { ...process.env, LC_ALL: "C" };
+    const out = execFileSync("ps", ["-o", "lstart=,command=", "-p", String(pid)], { encoding: "utf8", env }).trim();
     return out === "" ? null : out;
   } catch {
     return null;

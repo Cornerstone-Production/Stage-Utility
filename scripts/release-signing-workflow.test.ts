@@ -12,9 +12,8 @@ import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
@@ -64,14 +63,10 @@ const OTHER_KEY = testSigningKey(3072, "other");
 
 let tree: string;
 let tmp: string;
-beforeEach(() => {
-  tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-sign-"));
+beforeEach((t) => {
+  tree = scratchDir(t);
   // The script's own temporary folder goes here, so a test can see it is gone.
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "su-sign-tmp-"));
-});
-afterEach(() => {
-  fs.rmSync(tree, { recursive: true, force: true });
-  fs.rmSync(tmp, { recursive: true, force: true });
+  tmp = scratchDir(t);
 });
 
 /** The signing script as a checkout has it, in `tree`, with `publicPem` as the committed public key. Returns the script's path. */
@@ -154,15 +149,10 @@ describe("sign-release-assets.sh", () => {
     assert.match(r.stderr, /is not a public key openssl can read \(is it still the placeholder\?\)/);
   });
 
-  it("reads the public key beside the script, not one relative to where it is run from", () => {
+  it("reads the public key beside the script, not one relative to where it is run from", (t) => {
     const installed = installSigner();
-    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "su-sign-cwd-"));
-    try {
-      const r = run([installed, "--check"], { RELEASE_SIGNING_KEY: KEY.privatePem }, "bash", elsewhere);
-      assert.equal(r.status, 0, r.stdout + r.stderr);
-    } finally {
-      fs.rmSync(elsewhere, { recursive: true, force: true });
-    }
+    const r = run([installed, "--check"], { RELEASE_SIGNING_KEY: KEY.privatePem }, "bash", scratchDir(t));
+    assert.equal(r.status, 0, r.stdout + r.stderr);
   });
 
   it("cannot be pointed at another public key from the environment", () => {

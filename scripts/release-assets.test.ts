@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import { ARCHIVE_PLATFORMS, expectedAssets, jobsFor, missingAssets, missingLine } from "./release-assets.ts";
 import { runJailed } from "./release-tag-test-helpers.ts";
 
@@ -101,38 +101,34 @@ describe("the release workflow's completeness check, on a release published alre
   const step = wf.jobs["artifacts"]?.steps?.find((s) => s.name === "Check the release is complete");
 
   /** The step's shell, on a tree without the helper, for a release whose assets `gh` reports. */
-  function runStep(present: string[], pre: string) {
+  function runStep(t: TestContext, present: string[], pre: string) {
     assert.ok(step?.run, "no completeness check");
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-assets-"));
-    try {
-      fs.symlinkSync(HERE, path.join(dir, "scripts"));
-      fs.writeFileSync(path.join(dir, "present"), present.join("\n"));
-      // In a jail: gh answers with the release's assets, node runs scripts/release-assets.ts for real.
-      const r = runJailed(step.run, {
-        cwd: dir,
-        env: { V: "1.29.1-beta.5", ARCHES: wf.jobs["artifacts"]?.env?.["ARCHES"] ?? "", PRE: pre, PUBLISHED: "true", RELEASE_RESULT: "success", RUNNER_TEMP: dir },
-        name: step.name!,
-        noBuild: true,
-        linked: ["node"],
-        stubs: { gh: `cat ${JSON.stringify(path.join(dir, "present"))}` },
-      });
-      return { status: r.status, out: r.out };
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    const dir = scratchDir(t);
+    fs.symlinkSync(HERE, path.join(dir, "scripts"));
+    fs.writeFileSync(path.join(dir, "present"), present.join("\n"));
+    // In a jail: gh answers with the release's assets, node runs scripts/release-assets.ts for real.
+    const r = runJailed(step.run, {
+      cwd: dir,
+      env: { V: "1.29.1-beta.5", ARCHES: wf.jobs["artifacts"]?.env?.["ARCHES"] ?? "", PRE: pre, PUBLISHED: "true", RELEASE_RESULT: "success", RUNNER_TEMP: dir },
+      name: step.name!,
+      noBuild: true,
+      linked: ["node"],
+      stubs: { gh: `cat ${JSON.stringify(path.join(dir, "present"))}` },
+    });
+    return { status: r.status, out: r.out };
   }
 
-  it("names what the published release lacks, read from GitHub, and stops nothing, since nothing can be added", () => {
+  it("names what the published release lacks, read from GitHub, and stops nothing, since nothing can be added", (t) => {
     const linuxArm = "stage-utility-1.29.1-beta.5-linux-arm64.tar.gz";
     for (const pre of ["true", "false"]) {
-      const r = runStep([...ARCHIVES.filter((a) => a !== linuxArm), ...SIGNED], pre);
+      const r = runStep(t, [...ARCHIVES.filter((a) => a !== linuxArm), ...SIGNED], pre);
       assert.equal(r.status, 0, r.out);
       assert.match(r.out, new RegExp(`::error title=Release assets::\\[release\\] v1\\.29\\.1-beta\\.5 published without: ${linuxArm.replace(/\./g, "\\.")};`));
     }
   });
 
-  it("finds nothing missing on a complete release", () => {
-    const r = runStep([...ARCHIVES, ...SIGNED], "false");
+  it("finds nothing missing on a complete release", (t) => {
+    const r = runStep(t, [...ARCHIVES, ...SIGNED], "false");
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /\[release\] v1\.29\.1-beta\.5 has all 11 assets/);
     assert.doesNotMatch(r.out, /::error/);

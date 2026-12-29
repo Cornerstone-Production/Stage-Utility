@@ -303,36 +303,36 @@ describe("verify-release check, as the dry run runs it", () => {
 // not at all, and only the commit passed decides.
 describe("verify-release <tag> <commit>, as the update scripts run it", () => {
   /** A checkout whose installed tree holds the key, and GitHub serving the manifest for TAG at SHA. */
-  const checkout = (tagAt: "nowhere" | "its-own-commit") => {
-    const dir = scratchDir();
+  const checkout = (t: TestContext, tagAt: "nowhere" | "its-own-commit") => {
+    const dir = scratchDir(t);
     writeTree(dir, { [MAIN_FILE]: KEY.publicPem });
     git(dir, ["init", "-q"]);
     git(dir, ["add", "-A"]);
     git(dir, ["commit", "-q", "-m", "installed"]);
     if (tagAt === "its-own-commit") git(dir, ["tag", TAG]);
-    const assets = scratchDir();
+    const assets = scratchDir(t);
     writeTree(path.join(assets, TAG), { "release-commit.txt": `${TAG} ${SHA}\n`, "release-commit.txt.sig": KEY.sign(`${TAG} ${SHA}\n`) });
     return (...args: string[]) => runScript(SCRIPT, dir, assets, ...args);
   };
 
-  it("verifies the commit it is given, wherever the checkout's tag is, or with no tag at all", () => {
+  it("verifies the commit it is given, wherever the checkout's tag is, or with no tag at all", (t) => {
     for (const tagAt of ["nowhere", "its-own-commit"] as const) {
-      const r = checkout(tagAt)(TAG, SHA);
+      const r = checkout(t, tagAt)(TAG, SHA);
       assert.equal(r.status, 0, `${tagAt}: ${r.stdout}${r.stderr}`);
       assert.equal(r.stdout, `release-commit.txt is signed by the installed release signing key (main, SHA-256 ${fingerprint(KEY)}) and names ${TAG} at ${SHA.slice(0, 12)}\n`);
     }
   });
 
-  it("refuses a commit the signed manifest does not name, even one the checkout's tag is at", () => {
-    const run = checkout("its-own-commit");
+  it("refuses a commit the signed manifest does not name, even one the checkout's tag is at", (t) => {
+    const run = checkout(t, "its-own-commit");
     const other = "f".repeat(40);
     const r = run(TAG, other);
     assert.equal(r.status, 1, r.stderr);
     assert.match(r.stdout, new RegExp(`^the signed manifest names '${TAG} ${SHA}', not ${TAG.replace(/\./g, "\\.")} at ${other}\n$`));
   });
 
-  it("refuses without a full commit, and is a usage error without one at all", () => {
-    const run = checkout("nowhere");
+  it("refuses without a full commit, and is a usage error without one at all", (t) => {
+    const run = checkout(t, "nowhere");
     const short = run(TAG, SHA.slice(0, 12));
     assert.equal(short.status, 1, short.stderr);
     assert.match(short.stdout, /is not a full commit sha/);

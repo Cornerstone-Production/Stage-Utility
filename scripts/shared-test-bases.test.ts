@@ -275,17 +275,6 @@ const BASES: Base[] = [
     word: /mkdtemp|STAGE_UTILITY_DATA/,
     byHandIn: (file, text) => makesFolder(file, text) || setsDataDir(file, text),
     byHand: [
-      "scripts/is-main.test.ts",
-      "scripts/lint-shell.test.ts",
-      "scripts/release-assets.test.ts",
-      "scripts/release-latest.test.ts",
-      "scripts/release-notes.test.ts",
-      "scripts/release-signing-workflow.test.ts",
-      "scripts/release-tag-commit-workflow.test.ts",
-      "scripts/release-tag-test-helpers.ts",
-      "scripts/release-workflow-helper.test.ts",
-      "scripts/update-homebrew-formula.test.ts",
-      "scripts/update-scripts.test.ts",
     ],
     exceptions: {
       "main/services/data-store.test.ts": "its data folder must not exist yet, so that a first save makes it; tempDataDir makes it",
@@ -314,21 +303,10 @@ const BASES: Base[] = [
     word: "mode",
     byHandIn: writesProgram,
     byHand: [
-      "main/services/fixtures/launchctl-stub.ts",
-      "main/services/update/homebrew-strategy.test.ts",
-      "main/services/update/tarball-strategy.test.ts",
-      "main/services/updater-fail-closed.test.ts",
-      "main/services/updater-tarball-git.test.ts",
-      "main/services/video/audio-listen-integration.test.ts",
-      "scripts/beta-release-wait-workflow.test.ts",
-      "scripts/changed-files-test-helpers.ts",
-      "scripts/lint-shell.test.ts",
-      "scripts/release-tag-commit-workflow.test.ts",
-      "scripts/release-tag-test-helpers.ts",
-      "scripts/update-homebrew-formula.test.ts",
-      "scripts/update-scripts.test.ts",
     ],
-    exceptions: {},
+    exceptions: {
+      "main/services/fixtures/launchctl-stub.ts": "refusingLaunchctl writes the launchctl every test process shares, into a folder that is never removed; writeShim removes a file before it writes one, and a process running launchctl in that gap would find the real one",
+    },
   },
 ];
 
