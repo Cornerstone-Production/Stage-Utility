@@ -510,8 +510,9 @@ export function RecordingCard({
   actionable = false,
 }: {
   /** Draw Start / Stop on the tile. Only where a press can land: Home, for an
-   *  operator. A wall draws the same card and must not grow a button. */
-  actionable?: boolean;
+   *  operator. A wall draws the same card and must not grow a button. "held" while
+   *  Home is arranged: no button, but a press made just before is still followed. */
+  actionable?: boolean | "held";
   recorder?: string;
   /** The SERVER's clock, from the one tick the page already runs — the same
    *  argument StreamingCard makes below. OBS's record timecode is interpolated
@@ -546,7 +547,7 @@ export function RecordingCard({
     />
   );
   if (!actionable || !chosen.some((r) => r.connected)) return stat;
-  return <ActionTile action={<RecordingAction chosen={chosen} />}>{stat}</ActionTile>;
+  return <ActionTile action={<RecordingAction chosen={chosen} held={actionable === "held"} />}>{stat}</ActionTile>;
 }
 
 /**
@@ -912,7 +913,7 @@ export function HomeCard({
   actionable = false,
 }: {
   /** Whether a tile's own action (Start / Stop) is drawn. See RecordingCard. */
-  actionable?: boolean;
+  actionable?: boolean | "held";
   /**
    * The card's WHOLE config, not just its type.
    *

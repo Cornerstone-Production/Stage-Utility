@@ -162,7 +162,9 @@ function missing(list: readonly Recorder[], names: readonly string[], verb: Verb
   return names.filter((n) => !arrived(list, [n], verb));
 }
 
-export function RecordingAction({ chosen }: { chosen: readonly Recorder[] }) {
+/** `held`: Home is being arranged. No button is drawn, and a press already made still says
+ *  how it ended. */
+export function RecordingAction({ chosen, held = false }: { chosen: readonly Recorder[]; held?: boolean }) {
   const targets = chosen.filter((r) => r.connected && RECORDER_COMMAND[r.name]);
   const recording = targets.some((r) => r.recording);
   const [pending, setPending] = useState<{ verb: Verb; names: string[] } | null>(null);
@@ -222,6 +224,7 @@ export function RecordingAction({ chosen }: { chosen: readonly Recorder[] }) {
 
   const stop = useStopConfirm(() => void run("stop"), recording);
 
+  if (held) return note && <Note>{note}</Note>;
   if (targets.length === 0) return null;
   const spinning = pending !== null && waiting;
   // ONE button, always, with the failure note beside it rather than in its place:

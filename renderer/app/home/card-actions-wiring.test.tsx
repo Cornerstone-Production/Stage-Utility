@@ -5,22 +5,25 @@
 // operator, draws them; Streaming never does.
 
 import assert from "node:assert/strict";
-import { after, afterEach, describe, test } from "node:test";
+import { after, afterEach, describe, mock, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
-const { render, screen, cleanup } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = await import("react");
 const { ObjectContent } = await import("../../main/layout-renderer.js");
 const { makeRenderCtx } = await import("../../main/test-render-ctx.js");
+const { HomeGridView } = await import("./home-grid.js");
+const { CONFIRM_GIVE_UP_MS } = await import("./card-actions.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 
 fakeNetwork({
   "GET /api/reaper/status": { connected: true, recording: false, recordPaused: false, playing: false, positionSeconds: null, positionString: null },
   "GET /api/obs/status": { connected: false, recording: false },
+  "POST /api/cues/:name": { ok: true, detail: "" },
   // The Streaming card reads both platforms; neither is connected.
   "GET /api/resi/status": { connected: false, live: false, startedAt: null, detail: null },
   "GET /api/youtube/status": { connected: false, live: false, startedAt: null, detail: null, viewers: null, scheduledStartAt: null },
@@ -54,6 +57,32 @@ describe("Recording", () => {
     await settle();
     await settle();
     assert.ok(screen.queryByRole("button") === null);
+  });
+});
+
+describe("Start, then Edit before the recorder answers", () => {
+  const card = obj({ type: "home-recording" }, { size: "m", col: 1, row: 1 });
+  const grid = (chrome?: () => null) =>
+    React.createElement(HomeGridView, {
+      layout: { version: 1, canvas: { width: 1920, height: 1080, background: null, fit: "responsive" }, objects: [card] },
+      cards: [card],
+      chrome,
+      ctx: makeRenderCtx({ home: true, interactive: true }),
+    } as never);
+
+  test("the tile draws no button while Home is arranged, and still says it did not confirm", async () => {
+    const view = render(grid());
+    const start = await eventually(() => screen.getByRole("button", { name: "Start" }));
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      fireEvent.click(start);
+      view.rerender(grid(() => null));
+      assert.ok(screen.queryByRole("button") === null, "a control was drawn under the editor");
+      act(() => mock.timers.tick(CONFIRM_GIVE_UP_MS));
+      assert.match(screen.queryByRole("alert")?.textContent ?? "", /Reaper did not confirm/);
+    } finally {
+      mock.timers.reset();
+    }
   });
 });
 

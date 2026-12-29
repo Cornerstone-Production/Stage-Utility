@@ -1041,7 +1041,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
           pcoLiveKnown={ctx.pcoLiveKnown}
           interactive={!!live}
           hoverSuppressed={ctx.activeCardMenuId === o.id}
-          actionable={live}
+          actionable={live || (ctx.home && "held")}
         />
       </div>
     );
