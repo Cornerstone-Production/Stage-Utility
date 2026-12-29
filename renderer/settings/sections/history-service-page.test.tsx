@@ -139,6 +139,7 @@ const defaults = {
   record: (_key: string): ServiceTimeline | null => timeline(),
   attendanceList: () => [attendance()],
   attendance: (_key: string) => attendance(),
+  spl: () => spl(),
   sessions: (): BaptismSession[] => [],
   lane: (): unknown => ({ spans: [] }),
 };
@@ -156,7 +157,7 @@ const net: FakeNetwork = fakeNetwork({
   "GET /api/attendance/history/:key": (req) => server.attendance(decodeURIComponent(req.path.split("/").at(-1)!)),
   "GET /api/attendance/history/current": () => server.attendance(KEY),
   "GET /api/spl/history/current": () => spl(),
-  "GET /api/spl/history/:key": (req) => req.path.endsWith(encodeURIComponent(KEY)) ? spl() : null,
+  "GET /api/spl/history/:key": (req) => req.path.endsWith(encodeURIComponent(KEY)) ? server.spl() : null,
   "GET /api/spl/summary": [],
   "GET /api/spl/history/:key/series?bucketSec&metric": () => reply(404, { error: "no raw SPL rows for this service" }),
   [SESSIONS]: () => server.sessions(),
@@ -277,6 +278,24 @@ describe("the History service page", () => {
       assert.equal(hits.length, 1, `"${label}" appears ${hits.length} times outside the rundown header; it belongs in the KPI row alone`);
       assert.ok(kpiRow.contains(hits[0]), `"${label}" must be in the header's KPI row`);
     }
+  });
+
+  test("a record holding items that could not be read says how many, on its own card, beside the ones that could", async () => {
+    setServer({
+      record: () => ({ ...timeline(), unreadableItems: [{ at: 0, entry: null }] }),
+      spl: () => ({ ...spl(), endedAt: iso("21:45:00"), unreadableItems: [{ at: 0, entry: null }, { at: 3, entry: "x" }] }),
+    });
+    const view = await openTheService();
+    const said = (id: string) => [...view.container.querySelectorAll(`#${id} [role="alert"]`)].map(text);
+    assert.deepEqual(said("history-rundown"), ["1 item could not be read. It is kept in the file."]);
+    assert.deepEqual(said("history-sound"), ["2 items could not be read. They are kept in the file."]);
+    assert.match(text(view.container.querySelector("#history-rundown")), /Welcome.*Worship/);
+  });
+
+  test("a record whose items all read says nothing about it", async () => {
+    setServer();
+    const view = await openTheService();
+    assert.deepEqual([...view.container.querySelectorAll('[role="alert"]')].map(text), []);
   });
 
   test("Baptisms is a card between Rundown and Attendance, in the nav in the same order, with the chart and splits inline", async () => {
