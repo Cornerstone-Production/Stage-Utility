@@ -28,13 +28,6 @@ import { appProviders } from "../test-fixtures/app-providers.js";
 
 const BOX_PX = 240;
 const teardown = installRenderDom({ clientHeight: BOX_PX });
-// The Readout sizes itself from its own box, which jsdom leaves at 0 — so every
-// value would render at 0px and be dropped. Same patch status-tile-size.test.ts
-// makes, for the same reason.
-for (const [prop, px] of [["offsetHeight", BOX_PX], ["offsetWidth", 520]] as const) {
-  Object.defineProperty(HTMLElement.prototype, prop, { get: () => px, configurable: true });
-}
-
 const { render, act } = await appProviders();
 const React = (await import("react")).default;
 const { makeRenderCtx } = await import("./test-render-ctx.js");

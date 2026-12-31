@@ -25,10 +25,6 @@ tempDataDir("su-timer-saved-");
 
 const teardown = installDom();
 (globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
-for (const [prop, px] of [["offsetHeight", 240], ["offsetWidth", 520]] as const) {
-  Object.defineProperty(HTMLElement.prototype, prop, { get: () => px, configurable: true });
-}
-
 const { render, cleanup } = await import("@testing-library/react");
 const React = await import("react");
 const { ObjectContent } = await import("./layout-renderer.js");

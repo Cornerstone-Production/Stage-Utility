@@ -16,6 +16,7 @@ import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
 
 import { installRenderDom, settle } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 
 const BOX_PX = 270;
@@ -23,9 +24,7 @@ const teardown = installRenderDom({ clientHeight: BOX_PX });
 // The Readout measures its OWN box with offsetHeight/offsetWidth, which jsdom
 // leaves at 0, so every value would size to 0px and any two tiles would "match".
 // Give every element a real box, the way installRenderDom does for clientHeight.
-for (const [prop, px] of [["offsetHeight", BOX_PX], ["offsetWidth", 600]] as const) {
-  Object.defineProperty(HTMLElement.prototype, prop, { get: () => px, configurable: true });
-}
+stubSizes({ offsetHeight: BOX_PX, offsetWidth: 600 });
 
 const { render, act } = await appProviders();
 const React = (await import("react")).default;

@@ -31,12 +31,6 @@ import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const BOX_PX = 240;
 const teardown = installRenderDom({ clientHeight: BOX_PX });
-// The Readout sizes itself from its own box, which jsdom leaves at 0 — so every
-// value would render at 0px and be dropped. Same patch quiet-states.test.ts makes.
-for (const [prop, px] of [["offsetHeight", BOX_PX], ["offsetWidth", 520]] as const) {
-  Object.defineProperty(HTMLElement.prototype, prop, { get: () => px, configurable: true });
-}
-
 // The page's stream: a test delivers a frame down it with FakeEventSource.last!.push.
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 function push(channel: string, payload: unknown): void {

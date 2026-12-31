@@ -21,12 +21,6 @@ import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 const teardown = installDom();
 
 
-/** jsdom does no layout, and the tile sizes its child by MEASURING its body. */
-Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-  get: () => 270,
-  configurable: true,
-});
-
 // jsdom ships no EventSource, and a render opens the state stream. This one
 // DELIVERS: a stub whose addEventListener was a no-op let a hook that subscribed
 // and never updated pass a full suite green — which is the exact behaviour this

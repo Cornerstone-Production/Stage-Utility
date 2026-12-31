@@ -19,6 +19,7 @@ import { after, describe, test } from "node:test";
 
 import type { LayoutRenderCtx } from "./layout-renderer.js";
 import { installDom } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { baptismState } from "../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
@@ -27,9 +28,7 @@ const teardown = installDom();
 (globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 // Readout sizes its rows from its own box, which jsdom leaves at 0 — so every row
 // would be dropped. The same patch wall-status-unknown.test.tsx makes.
-for (const [prop, px] of [["offsetHeight", 240], ["offsetWidth", 520]] as const) {
-  Object.defineProperty(HTMLElement.prototype, prop, { get: () => px, configurable: true });
-}
+stubSizes({ offsetHeight: 240, offsetWidth: 520 });
 
 const { render, cleanup } = await appProviders();
 const React = await import("react");
