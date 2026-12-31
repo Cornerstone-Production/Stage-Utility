@@ -340,6 +340,11 @@ is shown against the new credentials, no deploy follows from a read made with th
 ones, and the log says so (`[servicecue-deploy] … that was with credentials since
 replaced, so it is ignored`). The page is then looked at again with the new ones.
 
+**While an app update waits for its restart.** The files on disk are the new version's and
+the server is still the old one, so the page is left alone until the restart, and the log
+says so (`[servicecue-deploy] not updated: … so the page waits for the restart`). Update
+the page now is refused with the same words.
+
 **If an update fails.** The page keeps what it had: Cloudflare swaps a Worker's version
 all at once. The server records Cloudflare's error code and words, and tries again after
 a minute, then two, doubling to at most once an hour. A `401` or `403` is not tried again
@@ -460,8 +465,8 @@ page, and keeps the address it was on
 - **The page is behind the server's build.** The server's side is the `[servicecue-deploy]`
   lines in the app's [log](updates-and-logs.md): each decision once (deploying and why,
   the page already current, skipped as the page is newer, waiting for a live service, for
-  the service window to close, or for the service times to be known, no
-  token, no copy of the page in this build), the files uploaded and the files already
+  the service window to close, for the service times to be known, or for the restart that
+  finishes an app update, no token, no copy of the page in this build), the files uploaded and the files already
   held, the build deployed, and every failure with Cloudflare's code and words. A refused
   token reads `HTTP 401` or `403` and `Not trying again until the token changes`.
 - **The card says something on this network is intercepting the connection.** A firewall

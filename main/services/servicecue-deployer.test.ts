@@ -40,6 +40,8 @@ interface World {
   /** Have the service times been read since the server started? */
   known: boolean;
   version: string;
+  /** What an update has put on disk, when that is no longer what runs. */
+  installed?: string;
 }
 let world: World;
 
@@ -68,6 +70,7 @@ function makeDeployer(timings: Partial<DeployTimings> = FAST): ServiceCueDeploye
   const d = new ServiceCueDeployer({
     bundleDir: bundle.dir,
     version: () => world.version,
+    installedVersion: () => world.installed ?? world.version,
     serviceActivity: () => activityOf(world.live),
     windowCloses: () => world.windowCloses,
     unknownHolds: () => !world.known,
@@ -857,7 +860,7 @@ describe("another server at the same version", () => {
       first.consider("cccccccccccc");
       await first.settled();
       assert.equal(puts(), 1, "the first server deploys over an older page");
-      const other = new ServiceCueDeployer({ bundleDir: second.dir, version: () => "1.28.0", serviceActivity: () => activityOf(false), windowCloses: () => null, unknownHolds: () => false, credentials: async () => CREDS, apiOrigin: cloudflareOrigin(fake.origin), timings: FAST });
+      const other = new ServiceCueDeployer({ bundleDir: second.dir, version: () => "1.28.0", installedVersion: () => "1.28.0", serviceActivity: () => activityOf(false), windowCloses: () => null, unknownHolds: () => false, credentials: async () => CREDS, apiOrigin: cloudflareOrigin(fake.origin), timings: FAST });
       deployers.push(other);
       // The first server's page is what the other reads: another build, the same version.
       other.consider(BUILD_B);
@@ -1275,6 +1278,32 @@ describe("what the card and the log never carry", () => {
     assert.deepEqual(heard.text("warn"), ["[servicecue-deploy] the Cloudflare credentials could not be read: EIO: https://host.invalid/x"]);
     // Every level, and the card.
     assert.ok(![heard.everything(), JSON.stringify(d.status())].join("\n").includes(API_TOKEN), "the password reached a log line or a status");
+  });
+});
+
+describe("an update has moved the files and the server has not restarted", () => {
+  it("leaves the page alone, says why once, and deploys once the installed version is the one running", async (t) => {
+    const heard = recordConsole(t);
+    const said = () => heard.text("log").filter((l) => /waits for the restart/.test(l));
+    world.installed = "1.29.0";
+    const d = makeDeployer();
+    for (let i = 0; i < 2; i++) {
+      d.consider(BUILD_A);
+      await d.settled();
+    }
+    assert.equal(apiCalls(), 0, "the old server put the new release's page out");
+    assert.deepEqual(said(), ["[servicecue-deploy] not updated: 1.29.0 is installed and this server still runs 1.28.0, so the page waits for the restart"]);
+    assert.deepEqual(await d.deployNow({ confirmDowngrade: true, override: true }), {
+      kind: "no-bundle",
+      message: "1.29.0 is installed and this server still runs 1.28.0, so the page waits for the restart",
+    });
+    assert.equal(apiCalls(), 0);
+
+    world.version = "1.29.0";
+    d.consider(BUILD_A);
+    await d.settled();
+    assert.equal(puts(), 1);
+    assert.equal(d.status().page?.version, "1.29.0");
   });
 });
 

@@ -22,6 +22,8 @@ describe("the app's publisher", () => {
       const { version } = (servicecuePublisher as unknown as { deps: { version(): string } }).deps;
       assert.equal(version(), booted, "the heartbeat named the version on disk, not the one running");
       assert.equal(reads.mock.callCount(), 0, "the heartbeat read the disk");
+      assert.equal(deployerDeps.version(), booted);
+      assert.equal(deployerDeps.installedVersion(), "99.0.0", "the page deploy cannot tell that an update moved the files");
     } finally {
       t.mock.restoreAll();
       syncBuiltinESMExports();

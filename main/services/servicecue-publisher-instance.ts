@@ -24,6 +24,7 @@ import { serviceActivity, unknownHolds } from "./service-activity.js";
 import { serviceWindow } from "./service-window.js";
 import { splRecorder } from "./spl-recorder.js";
 import { stageController } from "./stage-controller.js";
+import { installedVersion } from "./app-version.js";
 import { pkgVersion } from "./updater.js";
 
 /** What the publisher reads, by the app's own accessors. Checked against the seam by `satisfies`. */
@@ -67,6 +68,7 @@ const apiOrigin = deployApiOrigin();
 export const deployerDeps: DeployerDeps = {
   bundleDir: path.join(APP_ROOT, "build", "servicecue"),
   version: pkgVersion,
+  installedVersion: () => installedVersion(),
   // The app updater's and the Mac helpers' own tests: never through a service under way unless overridden, nor inside the window around one.
   serviceActivity,
   windowCloses: () => serviceWindow.activeUntil(),

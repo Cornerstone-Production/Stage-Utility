@@ -94,6 +94,8 @@ export interface DeployerDeps {
   bundleDir: string;
   /** The version this server runs, as package.json says it. */
   version(): string;
+  /** The version whose files are on disk now. An update moves them, the page's copy with them, before the restart that runs them. */
+  installedVersion(): string;
   /** Is a service under way, and what would a deploy interrupt? The app updater's check: service-activity.ts serviceActivity(). */
   serviceActivity(): ServiceActivity;
   /** When the service window open now closes, or null outside one: serviceWindow.activeUntil(). */
@@ -379,6 +381,17 @@ export class ServiceCueDeployer implements DeployHook {
       return { kind: "off" };
     }
 
+    const running = this.deps.version();
+    const installed = this.deps.installedVersion();
+    if (installed !== running) {
+      // The copy on disk is another release's: this server may not speak to that page, and would record it as its own version.
+      const message = `${installed} is installed and this server still runs ${running}, so the page waits for the restart`;
+      this.say(`restart:${installed}`, `not updated: ${message}`);
+      if (mode === "now") return { kind: "no-bundle", message };
+      if (this.state !== "updating") this.state = this.restState();
+      return { kind: "held" };
+    }
+
     let manifest;
     try {
       manifest = readManifest(this.deps.bundleDir);
@@ -404,7 +417,6 @@ export class ServiceCueDeployer implements DeployHook {
       }
     }
 
-    const running = this.deps.version();
     // What the page serves: the publisher's last read, or, with none, what is known to be there.
     const pageBuild = this.servedBuild(memo);
     // The page's own word that it is this build lifts anything held against the Worker, before any hold is asked.
