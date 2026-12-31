@@ -261,13 +261,33 @@ memory behind that write are not in it.
 - **A second import while one runs**, from its upload to its end: "An archive
   import is running. Try again when it finishes."
 
-**Do not import an archive exported before a History merge.** The import does not
-know about merges, so the service that was merged away arrives as new and comes
-back as its own recording, while its rows also live in the service it was merged
-into; with **Merge**, that service's raw rows are added again. Deleting the
-returned service in History removes it from History and trends, but its raw
-samples stay in the archive and nothing in the app removes them. Export a fresh
-archive after merging.
+**An archive exported before a History merge still holds the service merged away.**
+An import leaves it out, with its baptism sessions, when no record of it is here and
+the finished merges this server remembers lead from it to a service that is here:
+
+| | The service merged away | The one it went into |
+|---|---|---|
+| **Keep mine** | left out | untouched |
+| **Merge** | left out | gains only what it lacks |
+| **Replace mine**, the target replaced too | comes back as its own service | set back to the archive's |
+| **Replace mine**, the target not replaced (not in the archive, or already the same) | left out | untouched |
+
+The screen says so before the import and after it, and an `[archive]` line names each:
+`Left out 1 service: it was merged into "Morning" on this machine.` When the archive's
+copy holds readings the target does not, it adds how many: `The archive holds 12
+readings of it that are not here.` They stay in the archive; to see them, import it on a
+server without either service. If the two could not be compared it says that is not
+known. Deleting the target releases the service merged into it, and so does
+recording it again: it is then imported like any other.
+
+A server knows only the merges made since it began to remember them, in
+`history-merges.json`. For a merge made by v1.33 or older, or on another server, **do
+not import an archive from before it**: the service merged away arrives as new, while
+its rows also live in the one it was merged into. Deleting the returned service in
+History removes it from History and trends, but its raw samples stay in the archive and
+nothing in the app removes them. Export a fresh archive after merging. Nor use
+**Replace mine** with an archive from before a merge: the target keeps the raw files
+merged into it, so their rows are in both services.
 
 Finish a merge that [stopped part-way](#a-merge-that-stopped-part-way) before
 importing an archive: until it has finished, an import leaves both its services
@@ -419,7 +439,7 @@ two same-day recordings, deleting one — is a different operation from importin
 an archive, and it treats the raw layer differently in each direction:
 
 - **An archive exported before a merge still holds the source.** Importing it
-  brings the source back; see [Export and import](#export-and-import).
+  leaves the source out; see [Export and import](#export-and-import).
 - **Merging two recordings moves the raw files.** Each of the source's files is
   renamed into the target's folder under a new number, `spl.csv` to `spl.101.csv`,
   and nothing in it is rewritten. Numbers start at 101, or one past the highest

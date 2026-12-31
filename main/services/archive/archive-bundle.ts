@@ -64,6 +64,7 @@ import {
   recordingOpen,
   type RecordingOpen,
 } from "../history-edit.js";
+import { heldInAnother, type HeldInAnother } from "./import-merges.js";
 import { partWayMerges, partWayServices } from "./merge-marks.js";
 import { closeOpenRecords, repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
@@ -110,11 +111,13 @@ export interface ImportPlan {
   identicalServices: ArchiveServiceMeta[];
   /** Here already but the two copies disagree — the only case worth asking about. */
   differingServices: ArchiveServiceMeta[];
-  /** Services whose recording is open now and of which an import would write
-   *  something: each as in the import's `leftOut`. `inEveryMode` is true for
+  /** Services an import would leave out, though it would write something of
+   *  them: each as in the import's `leftOut`. `inEveryMode` is true for
    *  one left out whatever the choice (a new service, one with baptism
    *  sessions this machine lacks, or an identical one missing a raw file here);
-   *  false for one that only differs, left out under merge or replace. */
+   *  false for one that only differs, left out under merge or replace, and for
+   *  one merged away here whose target Replace sets back, left out under the
+   *  other two. */
   openServices: (LeftOutService & { inEveryMode: boolean })[];
   /** Identical services, not open, missing a raw file here that the archive
    *  holds (a raw write that failed): an import in any mode brings each in. */
@@ -123,10 +126,10 @@ export interface ImportPlan {
 }
 
 /**
- * A service an import left out because its recording is open (recordingOpen), or
+ * A service an import left out because its recording is open (recordingOpen),
  * because a merge of it is part-way (`merging`: its rows are in two folders, and an
- * import would add them again): none of its records, raw files or baptism sessions
- * were written.
+ * import would add them again), or because this machine merged it away (`merged`):
+ * none of its records, raw files or baptism sessions were written.
  * `newBaptismSessions` counts the archive's sessions of it this machine does
  * not have, which are left out with it. A taper carries when the service ended
  * and when the people count stops sampling it (ISO), so the panel can say when
@@ -137,13 +140,16 @@ export type LeftOutService = {
   serviceDate: string;
   label: string | null;
   newBaptismSessions: number;
-} & ({ reason: Exclude<RecordingOpen, "taper"> | "merging" } | { reason: "taper"; endedAt: string; countingUntil: string });
+} & ({ reason: Exclude<RecordingOpen, "taper"> | "merging" } | { reason: "taper"; endedAt: string; countingUntil: string } | HeldInAnother);
+
+/** `s` as a left-out entry, but for why. */
+const leftOutBase = (s: ArchiveServiceMeta, newBaptismSessions: number) => ({ serviceKey: s.serviceKey, serviceDate: s.serviceDate, label: s.label ?? null, newBaptismSessions });
 
 /** `s` as a left-out entry if it is one of `merging` (partWayServices) or its recording is open now (recordingOpen), else null. Synchronous: no await between the check and a hold. */
 function openEntry(s: ArchiveServiceMeta, newBaptismSessions: number, merging: ReadonlySet<string>): LeftOutService | null {
   const reason = merging.has(s.serviceKey) ? "merging" : recordingOpen(s.serviceKey);
   if (!reason) return null;
-  const base = { serviceKey: s.serviceKey, serviceDate: s.serviceDate, label: s.label ?? null, newBaptismSessions };
+  const base = leftOutBase(s, newBaptismSessions);
   if (reason !== "taper") return { ...base, reason };
   const taper = attendanceRecorder.taper();
   if (taper?.serviceKey === s.serviceKey) return { ...base, reason, endedAt: taper.endedAt, countingUntil: taper.until };
@@ -199,8 +205,8 @@ export interface ImportResult {
   merged: string[];
   replaced: string[];
   /** Services it would have written something of (records, raw files or
-   *  baptism sessions), left out because their recording is open. In none of
-   *  the four lists above. */
+   *  baptism sessions) and left out, each with why. In none of the four lists
+   *  above. */
   leftOut: LeftOutService[];
   baptismSessionsAdded: number;
   /** Raw archive files this import could not write, with the reason: a failure
@@ -641,11 +647,20 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
   const openServices: ImportPlan["openServices"] = [];
   const asked = new Set<string>();
   const merging = await partWayServices();
-  for (const s of [...services, ...sessionServices(freshSessions, services)]) {
+  const concerned = [...services, ...sessionServices(freshSessions, services)];
+  const elsewhere = await heldInAnother(concerned, bundle.files, local, merging);
+  const byServiceKey = new Map(services.map((s) => [s.serviceKey, s]));
+  for (const s of concerned) {
     if (asked.has(s.serviceKey)) continue;
     asked.add(s.serviceKey);
     const sessions = freshOf(s.serviceKey);
     const entry = openEntry(s, sessions, merging);
+    const held = elsewhere.get(s.serviceKey);
+    if (!entry && held) {
+      const target = byServiceKey.get(held.into.serviceKey);
+      const setBack = target !== undefined && differs(target.serviceKey) && !openEntry(target, 0, merging);
+      openServices.push({ ...leftOutBase(s, sessions), ...held, inEveryMode: !setBack });
+    }
     if (!entry) continue;
     const isNew = !local.has(s.serviceKey);
     const differing = !isNew && differs(s.serviceKey);
@@ -731,6 +746,11 @@ function leftOutBecause(s: LeftOutService): string {
       return (
         `it ended at ${clockOf(Date.parse(s.endedAt))} and is still counting attendance until ${clockOf(Date.parse(s.countingUntil))}, ` +
         "so none of it was imported; import the archive again after that."
+      );
+    case "merged":
+      return (
+        `it was merged into ${s.into.serviceKey} on this machine.` +
+        (s.notHere === null ? " Whether the archive holds readings of it that are not here is not known." : s.notHere > 0 ? ` The archive holds ${s.notHere} reading(s) of it that are not here.` : "")
       );
   }
 }
@@ -820,20 +840,35 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const leftOut = new Map<string, LeftOutService>();
   // None can begin or end while this import has its turn.
   const merging = await partWayServices();
+  const freshOf = (key: string) => freshSessions.filter((x) => x.serviceKey === key).length;
+  const leaveOut = (entry: LeftOutService) => {
+    leftOut.set(entry.serviceKey, entry);
+    console.warn(`[archive] import: left out ${scrub(entry.serviceKey)} (${scrub(entry.serviceDate)}): ${scrub(leftOutBecause(entry))}`);
+  };
   const leaveOutIfOpen = (s: ArchiveServiceMeta): boolean => {
     if (leftOut.has(s.serviceKey)) return true;
-    const entry = openEntry(s, freshSessions.filter((x) => x.serviceKey === s.serviceKey).length, merging);
-    if (!entry) return false;
-    leftOut.set(s.serviceKey, entry);
-    console.warn(`[archive] import: left out ${scrub(s.serviceKey)} (${scrub(s.serviceDate)}): ${scrub(leftOutBecause(entry))}`);
-    return true;
+    const entry = openEntry(s, freshOf(s.serviceKey), merging);
+    if (entry) leaveOut(entry);
+    return entry !== null;
   };
-  // Left out and said in every mode, whether or not this import would have written it.
-  for (const s of services) if (merging.has(s.serviceKey)) leaveOutIfOpen(s);
-  const touched = wanted.filter((s) => !leaveOutIfOpen(s));
   // A service the import writes only the baptism sessions of (one that is
   // identical, or differs under Keep mine) is asked too, whatever the mode.
   const withSessions = sessionServices(freshSessions, services);
+  const elsewhere = await heldInAnother([...services, ...withSessions], files, local, merging);
+  // Left out and said in every mode, whether or not this import would have written it.
+  for (const s of services) if (merging.has(s.serviceKey)) leaveOutIfOpen(s);
+  const open = new Set(wanted.filter(leaveOutIfOpen).map((s) => s.serviceKey));
+  // A recording merged away here comes back only with a Replace that sets its target
+  // back to the archive's; each such one, with that target.
+  const returning = new Map<string, string>();
+  for (const s of [...services, ...withSessions]) {
+    const held = elsewhere.get(s.serviceKey);
+    if (!held || leftOut.has(s.serviceKey)) continue;
+    const target = held.into.serviceKey;
+    if (replace.has(target) && !open.has(target) && services.some((x) => x.serviceKey === target)) returning.set(s.serviceKey, target);
+    else leaveOut({ ...leftOutBase(s, freshOf(s.serviceKey)), ...held });
+  }
+  const touched = wanted.filter((s) => !leftOut.has(s.serviceKey));
   const wantedKeys = new Set(wanted.map((s) => s.serviceKey));
   for (const s of withSessions) if (!wantedKeys.has(s.serviceKey)) leaveOutIfOpen(s);
   // A recorder's retry would write its held copy back over what lands here.
@@ -1068,7 +1103,9 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const filledKeys: string[] = [];
   // Services the stop left with raw files to write: their records wait too.
   const stoppedKeys = new Set<string>();
-  for (const s of services) {
+  // One that comes back goes before its target: stopped between them and run again, the
+  // target still differs, so both are done. The other way round it was left out for good.
+  for (const s of [...services.filter((x) => returning.has(x.serviceKey)), ...services.filter((x) => !returning.has(x.serviceKey))]) {
     const isTouched = touchedKeys.has(s.serviceKey);
     if (!isTouched && !(s.dir && fillsOnly(s.serviceKey))) continue;
     if (s.dir && !stopped) {
@@ -1149,7 +1186,9 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
         continue;
       }
     }
-    if (isTouched) await writeRecords(s);
+    // Set back without what was merged into it, that one could not come back on the retry.
+    if ([...returning].some(([key, target]) => target === s.serviceKey && stoppedKeys.has(key))) stoppedKeys.add(s.serviceKey);
+    else if (isTouched) await writeRecords(s);
   }
   // A service whose recording opened since the plan, and that this import has
   // not begun writing, is left out now, sessions and all; one it began
@@ -1183,7 +1222,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
         : `: ${[keyed.length > 0 && `${scrub(keyed.length)} ${services}`, `${scrub(keyless)} with no service`].filter(Boolean).join(", ")}`;
     console.log(
       `[archive] import: added ${scrub(baptismSessionsAdded)} baptism session(s)${scrub(what)}` +
-        (sessionsLeftOut > 0 ? `; left out ${scrub(sessionsLeftOut)} of services whose recording is open (each named above).` : "."),
+        (sessionsLeftOut > 0 ? `; left out ${scrub(sessionsLeftOut)} of services left out (each named above).` : "."),
     );
   }
 

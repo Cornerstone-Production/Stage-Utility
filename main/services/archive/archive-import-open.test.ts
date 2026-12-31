@@ -671,7 +671,7 @@ test("an import that adds baptism sessions says so on one [archive] line, with t
 
   await importAs(zip);
   assert.deepEqual(sessionLines(), [
-    "[archive] import: added 2 baptism session(s) of 1 service(s); left out 1 of services whose recording is open (each named above).",
+    "[archive] import: added 2 baptism session(s) of 1 service(s); left out 1 of services left out (each named above).",
   ]);
   // Nothing new the second time: no line.
   heard.lines.length = 0;

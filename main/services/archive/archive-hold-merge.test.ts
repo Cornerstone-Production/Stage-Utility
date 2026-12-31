@@ -184,7 +184,7 @@ test("an archive import started during a merge waits for it, and both finish", a
   await attendanceStore.upsert(rec(A, 10));
   const aDir = await seed(A, "attendance.csv", [HDR, `${DATE}T14:10:00.000Z,0,0,0`, `${DATE}T14:11:00.000Z,10,10,10`, `${DATE}T14:12:00.000Z,55,55,55`]);
   const zip = await buildArchive(); // A with 3 rows, 55 among them
-  // This box later lost row 55 (say, restored from an older backup); the operator re-imports to get it back.
+  // This box later lost row 55 (say, restored from an older backup).
   await seed(A, "attendance.csv", [HDR, `${DATE}T14:10:00.000Z,0,0,0`, `${DATE}T14:11:00.000Z,10,10,10`]);
   await attendanceStore.upsert({ ...rec(A, 10), planTitle: "Sunday (edited)" });
   const tDir = await seed(T, "attendance.csv", [HDR, `${DATE}T14:00:00.000Z,0,0,0`, `${DATE}T14:01:00.000Z,10,10,10`]);
@@ -204,10 +204,11 @@ test("an archive import started during a merge waits for it, and both finish", a
   const timedOut = Symbol("timed out");
   assert.notEqual(await Promise.race([importing, wait(5_000).then(() => timedOut)]), timedOut, "the import never finished");
   await sampleArchive.flush();
-  // The import ran after the merge, so it brought A back from the archive: 55
-  // is there once, in whichever folder now holds it.
-  const both = [...((await readArchiveRows(tDir, "attendance")) ?? []), ...((await readArchiveRows(aDir, "attendance")) ?? [])];
-  assert.equal(both.filter((x) => x.attendance === "55").length, 1, "row 55 the import wrote was lost or doubled");
+  // The import ran after the merge, so A was merged away by then: it is left out, and row
+  // 55, which only the archive has, is counted. Each row here is in T once.
+  assert.deepEqual((await (importing as ReturnType<typeof importArchive>)).leftOut.map((l) => [l.serviceKey, l.reason, "notHere" in l && l.notHere]), [[A, "merged", 1]]);
+  assert.deepEqual((await readArchiveRows(tDir, "attendance"))?.map((x) => x.at), [0, 1, 10, 11].map((min) => `${DATE}T14:${String(min).padStart(2, "0")}:00.000Z`));
+  assert.equal(await exists(aDir), false, "the import wrote the merged-away service");
 });
 
 test("a merge naming a live service takes no hold, closes no writer and marks no key", async (t) => {

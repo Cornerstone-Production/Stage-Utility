@@ -54,22 +54,45 @@ export async function readArchiveRows(dir: string, base: string): Promise<Archiv
 /**
  * The files of one source in `dir` whose every row `other` holds already, counting
  * copies: what a merge stopped by a build that rewrote files left. Never one with a
- * header and no rows. Reads every file of both, and parses them only when a file's
- * first stamp is in `other`.
+ * header and no rows. Reads every file of both.
  */
 export async function filesAlreadyIn(dir: string, other: string, base: string): Promise<string[]> {
-  const theirs: string[] = [];
-  for (const name of await rolledFiles(other, base)) theirs.push(await rawText(other, name));
-  let held: Map<string, number> | undefined;
+  const theirs = new RawRows(await rawTexts(other, base));
   const out: string[] = [];
-  for (const name of await rolledFiles(dir, base)) {
-    const text = await rawText(dir, name);
-    const first = archiveFileRows(text.slice(0, 4096))[0] ?? archiveFileRows(text)[0];
-    if (!first || !theirs.some((t) => t.includes(first.at ?? ""))) continue;
-    held ??= await rowCounts(theirs);
-    const counts = await rowCounts([text]);
-    if ([...counts].every(([row, n]) => (held!.get(row) ?? 0) >= n)) out.push(name);
+  for (const name of await rolledFiles(dir, base)) if (await theirs.holds([await rawText(dir, name)])) out.push(name);
+  return out;
+}
+
+/** The rows of one service's raw files of one kind, to ask whether another's are among them. */
+export class RawRows {
+  private counts: Map<string, number> | undefined;
+  constructor(private readonly texts: string[]) {}
+
+  /** How many rows these texts hold, and how many of them are not here, counting copies. */
+  async compare(texts: string[]): Promise<{ rows: number; missing: number }> {
+    this.counts ??= await rowCounts(this.texts);
+    let [rows, missing] = [0, 0];
+    for (const [row, n] of await rowCounts(texts)) {
+      rows += n;
+      missing += Math.max(0, n - (this.counts.get(row) ?? 0));
+    }
+    return { rows, missing };
   }
+
+  /** How many rows these texts hold when every one is here, counting copies; null when one is not. Parses all of it only when each text's first stamp is here. */
+  async holds(texts: string[]): Promise<number | null> {
+    const first = texts.map((text) => archiveFileRows(text.slice(0, 4096))[0] ?? archiveFileRows(text)[0]).filter((row) => row !== undefined);
+    if (first.length === 0) return 0;
+    if (!first.every((row) => this.texts.some((t) => t.includes(row.at ?? "")))) return null;
+    const { rows, missing } = await this.compare(texts);
+    return missing ? null : rows;
+  }
+}
+
+/** The text of each raw file of `base` in `dir`, in roll order. */
+export async function rawTexts(dir: string, base: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const name of await rolledFiles(dir, base)) out.push(await rawText(dir, name));
   return out;
 }
 
@@ -162,11 +185,13 @@ export async function rolledFiles(dir: string, base: string): Promise<string[]> 
     if (!isNotFound(err)) throw unreadableArchiveFile(dir, "", err);
     return [];
   }
-  const rolled = new RegExp(`^${base}\\.\\d+\\.csv$`);
   return names
-    .filter((n) => n === `${base}.csv` || rolled.test(n))
+    .filter((n) => isRawFile(n, base))
     .sort((a, b) => rollIndex(a, base) - rollIndex(b, base));
 }
+
+/** Whether this names one of `base`'s files: `spl.csv`, `spl.2.csv`. */
+export const isRawFile = (name: string, base: string): boolean => name.startsWith(base) && /^(\.\d+)?\.csv$/.test(name.slice(base.length));
 
 /** A raw file's number: `spl.csv` is 1, `spl.101.csv` is 101. */
 export function rollIndex(name: string, base: string): number {
