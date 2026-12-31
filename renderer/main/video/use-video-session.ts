@@ -837,7 +837,7 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
     }
     const speak = did === "held" ? log.ok(feedId, now).log && run.jumps > 1 : log.fail(feedId, "behind", now).log;
     if (!speak) return;
-    const where = `on ${pageRef.current} (${document.visibilityState === "visible" ? "page in view" : "page not in view"})`;
+    const where = `on ${pageRef.current}`;
     const sum = `${run.jumps} jumps, ${Math.round(run.skipped)} s skipped in ${formatAge((run.until - run.since) / 1000, { seconds: true })}`;
     if (did === "held") onLogRef.current?.(`"${name}" has stopped falling behind over HLS ${where} after ${sum}`);
     else if (run.jumps === 1) onLogRef.current?.(`"${name}" fell behind over HLS ${where}; jumped ${did.toFixed(1)} s back to live`);

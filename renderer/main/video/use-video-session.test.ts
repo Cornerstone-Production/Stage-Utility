@@ -1834,7 +1834,7 @@ test("an HLS picture that keeps falling behind is said at its first jump, summed
   try {
     const feed = await hlsOnLobby(RELAY_LIVE, logs);
     feed.jump();
-    const first = '"F" fell behind over HLS on screen "Lobby" (page in view); jumped 4.5 s back to live';
+    const first = '"F" fell behind over HLS on screen "Lobby"; jumped 4.5 s back to live';
     assert.deepEqual(said(), [first]);
 
     for (let i = 0; i < 2; i++) {
@@ -1844,13 +1844,13 @@ test("an HLS picture that keeps falling behind is said at its first jump, summed
     assert.deepEqual(said(), [first], "the second and third jump are the same run");
     feed.behind(5 * 60 - 1);
     feed.jump();
-    const summary = '"F" keeps falling behind over HLS on screen "Lobby" (page in view): 4 jumps, 18 s skipped in 15 min';
+    const summary = '"F" keeps falling behind over HLS on screen "Lobby": 4 jumps, 18 s skipped in 15 min';
     assert.deepEqual(said(), [first, summary]);
 
     feed.caughtUp(59);
     assert.deepEqual(said(), [first, summary], "not caught up until it has held for a minute");
     feed.caughtUp(120);
-    assert.deepEqual(said(), [first, summary, '"F" has stopped falling behind over HLS on screen "Lobby" (page in view) after 4 jumps, 18 s skipped in 15 min']);
+    assert.deepEqual(said(), [first, summary, '"F" has stopped falling behind over HLS on screen "Lobby" after 4 jumps, 18 s skipped in 15 min']);
   } finally {
     mock.timers.reset();
     undoHls();
@@ -1869,7 +1869,7 @@ test("a run of jumps ends when the screen stops playing: hours later the next ju
     feed.jump(); // a retry of the picture is the same run
     await feed.leaveAndReturn(5 * 3600);
     feed.jump();
-    const fell = '"F" fell behind over HLS on screen "Lobby" (page in view); jumped 4.5 s back to live';
+    const fell = '"F" fell behind over HLS on screen "Lobby"; jumped 4.5 s back to live';
     assert.deepEqual(logs.filter((l) => l.includes("behind")), [fell, fell]);
   } finally {
     mock.timers.reset();
@@ -1882,18 +1882,16 @@ test("one jump on a healthy feed is one line, the next one later is another, and
   const undoHls = installFakeHls();
   mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000_000 });
   const logs: string[] = [];
-  const visibility = mock.getter(document, "visibilityState", () => "hidden");
   try {
     const one = await hlsOnLobby(RELAY_LIVE, logs);
     const two = await hlsOnLobby({ ...RELAY_LIVE, id: "g", name: "G" }, logs);
-    const fell = (name: string) => `"${name}" fell behind over HLS on screen "Lobby" (page not in view); jumped 4.5 s back to live`;
+    const fell = (name: string) => `"${name}" fell behind over HLS on screen "Lobby"; jumped 4.5 s back to live`;
     one.jump();
     one.caughtUp(61);
     two.jump();
     one.jump();
     assert.deepEqual(logs.filter((l) => l.includes("behind")), [fell("F"), fell("G"), fell("F")]);
   } finally {
-    visibility.mock.restore();
     mock.timers.reset();
     undoHls();
   }

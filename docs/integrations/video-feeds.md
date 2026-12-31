@@ -1092,7 +1092,7 @@ Each screen writes its own `[video]` lines from the browser:
   it there, once per outage, and a line when WebRTC is carrying it again.
   Its retries, every 2.5 to 5 minutes, are not logged.
 - An HLS picture jumping back to live after falling behind: `"Stage cam" fell
-  behind over HLS on screen "Lobby" (page in view); jumped 4.5 s back to live`.
+  behind over HLS on screen "Lobby"; jumped 4.5 s back to live`.
   It names the screen, or the page's path when it is not a screen. If it goes on
   happening, a summary at most every 15 minutes says how many jumps, how many
   seconds were skipped and over how long, and one more line says so once the

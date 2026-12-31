@@ -571,7 +571,7 @@ test("a jump back to live on a screen reaches the log with the screen's name", a
     act(() => frames.fire());
     assert.deepEqual(
       net.logs.map((l) => l.message),
-      [`"${EXTERNAL_HLS.name}" fell behind over HLS on screen "Lobby wall" (page in view); jumped 4.0 s back to live`],
+      [`"${EXTERNAL_HLS.name}" fell behind over HLS on screen "Lobby wall"; jumped 4.0 s back to live`],
     );
   } finally {
     paused.mock.restore();
