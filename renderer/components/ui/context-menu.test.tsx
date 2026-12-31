@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { after, test, describe } from "node:test";
+import type { TestContext } from "node:test";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { installDom } from "../../test-dom.js";
+import { stubSizes } from "../../test-fixtures/element-size.js";
 
 // Amber and red mean different things, and a menu that confuses them tells the
 // operator the wrong story at the moment it matters most.
@@ -91,35 +93,14 @@ describe("nothing else confuses the two", () => {
 // which class actually won — against a viewport engineered to have no room
 // on the side the bug always picked.
 describe("a submenu flips to whichever side actually has room", () => {
-  const rect = (left: number, top: number, width: number, height: number) => ({
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  });
-
   /** What the submenu panel's own box reports, set per test. Everything else
    *  (the root menu's fixed container, each MenuList) answers a small
    *  on-screen box, so the ROOT menu's own — already-correct — flip never
    *  triggers and cannot be confused with the one under test here. */
   let panel = { left: 0, top: 0, width: 200, height: 100 };
 
-  function stubRects(): () => void {
-    const real = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect")!;
-    Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-      configurable: true,
-      value(this: Element) {
-        const isSubmenuPanel = this instanceof HTMLElement && this.className.includes("z-10");
-        return isSubmenuPanel ? rect(panel.left, panel.top, panel.width, panel.height) : rect(40, 40, 200, 100);
-      },
-    });
-    return () => Object.defineProperty(Element.prototype, "getBoundingClientRect", real);
-  }
+  const stubRects = (t: TestContext) =>
+    stubSizes({ rect: (el) => (el instanceof HTMLElement && el.className.includes("z-10") ? panel : { left: 40, top: 40, width: 200, height: 100 }) }, t);
 
   /** Hover the "Metric" row to open its submenu, and return the resolved
    *  panel element (the "absolute z-10" wrapper SubmenuItem renders once
@@ -146,11 +127,8 @@ describe("a submenu flips to whichever side actually has room", () => {
   ];
 
   test("opens LEFT when there is no room on the right", (t) => {
-    const restore = stubRects();
-    t.after(() => {
-      restore();
-      cleanup();
-    });
+    stubRects(t);
+    t.after(cleanup);
     // Right edge at 900 + 200 = 1100, past 1024 - 8.
     panel = { left: 900, top: 40, width: 200, height: 100 };
     const { container } = render(<ContextMenu x={20} y={20} items={items} onClose={() => {}} />);
@@ -164,11 +142,8 @@ describe("a submenu flips to whichever side actually has room", () => {
   });
 
   test("opens RIGHT when there is room", (t) => {
-    const restore = stubRects();
-    t.after(() => {
-      restore();
-      cleanup();
-    });
+    stubRects(t);
+    t.after(cleanup);
     // Right edge at 100 + 200 = 300, well inside 1024.
     panel = { left: 100, top: 40, width: 200, height: 100 };
     const { container } = render(<ContextMenu x={20} y={20} items={items} onClose={() => {}} />);
@@ -181,11 +156,8 @@ describe("a submenu flips to whichever side actually has room", () => {
   });
 
   test("opens UP when there is no room below", (t) => {
-    const restore = stubRects();
-    t.after(() => {
-      restore();
-      cleanup();
-    });
+    stubRects(t);
+    t.after(cleanup);
     // Bottom edge at 700 + 200 = 900, past 768 - 8 — the long metric list.
     panel = { left: 100, top: 700, width: 200, height: 200 };
     const { container } = render(<ContextMenu x={20} y={20} items={items} onClose={() => {}} />);
@@ -196,11 +168,8 @@ describe("a submenu flips to whichever side actually has room", () => {
   });
 
   test("opens DOWN when there is room below", (t) => {
-    const restore = stubRects();
-    t.after(() => {
-      restore();
-      cleanup();
-    });
+    stubRects(t);
+    t.after(cleanup);
     panel = { left: 100, top: 40, width: 200, height: 100 };
     const { container } = render(<ContextMenu x={20} y={20} items={items} onClose={() => {}} />);
 

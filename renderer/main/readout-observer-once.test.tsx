@@ -10,66 +10,39 @@ import { after, describe, test, type TestContext } from "node:test";
 import type { ReactElement } from "react";
 
 import { installDom } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 
 const teardown = installDom();
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const { Readout } = await import("./readout.js");
 
-const g = globalThis as unknown as { ResizeObserver?: unknown; HTMLElement: { prototype: object } };
-const RealRO = g.ResizeObserver;
-
-let made = 0;
 after(() => {
-  g.ResizeObserver = RealRO;
   cleanup();
   teardown();
 });
 
 /** A `w` by `h` box whose text is 0.6 of its font size a character, as the numerals are. */
 function fakeBox(t: TestContext, { w, h }: { w: number; h: number }): void {
-  const proto = g.HTMLElement.prototype;
-  const props: Record<string, (this: HTMLElement) => number> = {
-    clientWidth: () => w,
-    offsetWidth: () => w,
-    offsetHeight: () => h,
-    scrollWidth() {
-      return (this.textContent ?? "").length * 0.6 * parseFloat(this.style.fontSize);
-    },
-  };
-  const saved = Object.keys(props).map((n) => [n, Object.getOwnPropertyDescriptor(proto, n)] as const);
-  for (const [n, get] of Object.entries(props)) Object.defineProperty(proto, n, { configurable: true, get });
-  t.after(() => {
-    g.ResizeObserver = RealRO;
-    for (const [n, d] of saved) {
-      if (d) Object.defineProperty(proto, n, d);
-      else delete (proto as Record<string, unknown>)[n];
-    }
-  });
+  stubSizes({ clientWidth: w, offsetWidth: w, offsetHeight: h, scrollWidth: (el) => (el.textContent ?? "").length * 0.6 * parseFloat((el as HTMLElement).style.fontSize) }, t);
 }
 
 const px = (c: HTMLElement) => parseFloat(c.querySelector<HTMLElement>("span[style*='inline-block']")!.style.fontSize);
 
 describe("the readout's observers", () => {
   test("are created once across value changes, and the width fit still follows the value", (t) => {
-    made = 0;
-    g.ResizeObserver = class {
-      constructor() {
-        made++;
-      }
-      observe() {}
-      disconnect() {}
-    };
+    const RO = FakeResizeObserver.install(t);
     fakeBox(t, { w: 100, h: 120 });
 
     const view = render(<Readout value="0:01" />);
-    const first = made;
+    const first = RO.instances.length;
     assert.ok(first > 0, "the readout observed nothing");
     const wide = px(view.container);
     for (const v of ["0:02", "0:03", "0:04"]) act(() => view.rerender(<Readout value={v} />));
-    assert.equal(made, first, "a changed value made a new observer");
+    assert.equal(RO.instances.length, first, "a changed value made a new observer");
     act(() => view.rerender(<Readout value="11:59:59 PM" />));
-    assert.equal(made, first, "a changed value made a new observer");
+    assert.equal(RO.instances.length, first, "a changed value made a new observer");
     assert.ok(px(view.container) < wide, "a longer value did not shrink to fit: the width fit stopped following the value");
   });
 });

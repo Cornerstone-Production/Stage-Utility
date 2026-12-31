@@ -19,9 +19,10 @@
 // never reaches, would look like success.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 
 const teardown = installDom();
 
@@ -67,32 +68,20 @@ const STATUS: ScoresStatusDTO = {
   error: null,
 };
 
+// jsdom lays nothing out, so 0 is the honest answer and the one it already gave.
+// Nothing here asserts a height: the stub only counts how often one was asked for.
+const sizes = stubSizes({ offsetHeight: 0 });
 /** How many times anything asked the DOM for a laid-out height. */
-let measurements = 0;
-const proto = (globalThis as unknown as { HTMLElement: { prototype: object } }).HTMLElement.prototype;
-const original = Object.getOwnPropertyDescriptor(proto, "offsetHeight");
+const measurements = (): number => sizes.reads.length;
 
-before(() => {
-  Object.defineProperty(proto, "offsetHeight", {
-    get() {
-      measurements++;
-      // jsdom lays nothing out, so 0 is the honest answer and the one it already
-      // gave. Nothing here asserts a height.
-      return 0;
-    },
-    configurable: true,
-  });
-});
 after(() => {
-  if (original) Object.defineProperty(proto, "offsetHeight", original);
-  else delete (proto as Record<string, unknown>).offsetHeight;
   scoreActivity.close();
   teardown();
 });
 
 beforeEach(() => {
   scoreActivity.close();
-  measurements = 0;
+  sizes.reads.length = 0;
 });
 afterEach(() => {
   cleanup();
@@ -108,23 +97,23 @@ describe("the scores panel measures nothing while it is closed", () => {
     for (let i = 0; i < 5; i++) rerender(React.createElement(ScoreActivityHost, { scores: STATUS }));
 
     assert.equal(
-      measurements,
+      measurements(),
       0,
-      `a closed panel measured the DOM ${measurements} times over six renders — that is a forced ` +
+      `a closed panel measured the DOM ${measurements()} times over six renders — that is a forced ` +
         `synchronous layout per render, on every operator page, for a stack nobody can see`,
     );
   });
 
   test("the control: opening it does measure, so the count above means something", () => {
     render(React.createElement(ScoreActivityHost, { scores: STATUS }));
-    assert.equal(measurements, 0);
+    assert.equal(measurements(), 0);
 
     // `act`, because opening publishes into the store and the host re-renders
     // off that subscription.
     act(() => scoreActivity.toggle());
 
     assert.ok(
-      measurements > 0,
+      measurements() > 0,
       "opening the panel took no measurement either — the getter is not on the path this test claims to watch",
     );
   });
