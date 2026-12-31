@@ -385,7 +385,7 @@ const clampedFields =
 
 /** POST /api/backup/schedule through clampSchedule. */
 const backupSchedule: KeyCheck = (v, k) => {
-  const o = pick(asObject(v, k), ["enabled", "includeArchive", "intervalDays", "keep", "destination", "lastRunAt", "lastError"]);
+  const o = pick(asObject(v, k), ["enabled", "includeArchive", "intervalDays", "keep", "destination", "lastRunAt", "countedFrom", "lastError"]);
   for (const f of ["enabled", "includeArchive"]) optional(o[f], "boolean", `${k}.${f}`);
   for (const f of ["intervalDays", "keep"]) if (o[f] !== undefined) number(o[f], `${k}.${f}`);
   optional(o.destination, "string", `${k}.destination`);
@@ -395,9 +395,10 @@ const backupSchedule: KeyCheck = (v, k) => {
     restoredAround("settings", `${k}.destination`, o.destination, "not a usable path; dropped, so backups go to the data directory");
     o.destination = "";
   }
-  // What runNow writes after a run: an ISO time, and the failure's message.
-  if (o.lastRunAt !== undefined && o.lastRunAt !== null && !(typeof o.lastRunAt === "string" && !Number.isNaN(Date.parse(o.lastRunAt)))) {
-    refuse(`${k}.lastRunAt must be a time or null`);
+  // What runNow writes after a run: two ISO times, and the failure's message.
+  for (const f of ["lastRunAt", "countedFrom"]) {
+    const at = o[f];
+    if (at !== undefined && at !== null && !(typeof at === "string" && !Number.isNaN(Date.parse(at)))) refuse(`${k}.${f} must be a time or null`);
   }
   textOrNull(o.lastError, `${k}.lastError`);
   return clampSchedule(o);

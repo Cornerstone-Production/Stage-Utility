@@ -43,8 +43,8 @@ const CASES: Record<string, Case> = {
   autoUpdate: { in: { mode: "auto-full", hour: 25, dayOfWeek: null, extra: 1 }, out: { mode: "auto-full", hour: 23, dayOfWeek: null } },
   autoUpdateMachines: { bad: 1, says: "true or false" },
   backupSchedule: {
-    in: { enabled: true, intervalDays: 0.4, keep: 500, destination: " /mnt/x ", lastRunAt: null, extra: 1 },
-    out: { enabled: true, intervalDays: 1, keep: 100, destination: "/mnt/x", lastRunAt: null },
+    in: { enabled: true, intervalDays: 0.4, keep: 500, destination: " /mnt/x ", lastRunAt: null, countedFrom: "2026-09-20T07:48:00.000Z", extra: 1 },
+    out: { enabled: true, intervalDays: 1, keep: 100, destination: "/mnt/x", lastRunAt: null, countedFrom: "2026-09-20T07:48:00.000Z" },
   },
   baptismAutoStart: { in: { enabled: true, testimonyKeyword: "x".repeat(90), extra: 1 }, out: { enabled: true, testimonyKeyword: "x".repeat(80) } },
   baptismDefaultMode: { bad: "solo", says: "one of" },
@@ -102,6 +102,7 @@ const MORE_BAD: { settings: Record<string, unknown>; says: string }[] = [
   { settings: { autoUpdate: { mode: "whenever", hour: 3, dayOfWeek: null } }, says: "update mode" },
   { settings: { taperWindow: { preMin: "an hour" } }, says: "a number" },
   { settings: { backupSchedule: { lastRunAt: "yesterday" } }, says: "lastRunAt" },
+  { settings: { backupSchedule: { countedFrom: "yesterday" } }, says: "countedFrom" },
   // parseAppIcon takes all five images or none.
   { settings: { appIcon: "/branding-images/0123456789abcdef.png", appIcon192: null }, says: "not all of" },
 ];

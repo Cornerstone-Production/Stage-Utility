@@ -1006,8 +1006,23 @@ edit or an older build's file is reported, never taken out of service.
 **Settings → Advanced → Data → Automatic backups.** Writes a config snapshot, and
 optionally the data archive, on an interval you choose — keeping the most recent
 few and deleting the rest. Switching the schedule on writes the first backup
-straight away, with the options and destination set at that moment, so set the
-destination before switching it on.
+straight away (or once the service it would run in is over), with the options and
+destination set at that moment, so set the destination before switching it on.
+
+Each scheduled backup is due a whole number of intervals after the first, at the
+same time of day in the app's time zone, through a clock change and however late the
+last one ran. **Back up now** runs at once whatever is live, and sets the time of day
+from then on. The server goes on serving screens, pages and recording while it writes
+one.
+
+A scheduled backup that comes due during a service waits for it: while a service is
+live or a recording is open, while the server has not yet read from Planning Center
+whether one is (30 minutes at most), and while a
+[planned service window](updates-and-logs.md#automatic-updates) is open. It does not wait for good.
+Once it is a day late it runs in an open window, and once it is two days late it
+runs even with a service live, since a service left live in Planning Center would
+otherwise stop backups. Each wait, and a run that goes ahead late, is a `[backup]`
+line.
 
 Leaving the destination blank keeps them in the data directory, which does not
 survive a disk failure. Point it at a mounted network share and the copies land
@@ -1016,13 +1031,15 @@ works — SMB, NFS, an external disk — with no credentials stored here. The
 destination is an absolute path (`/mnt/nas/stage-backups`); a relative one is
 refused, since it would resolve against wherever the service was started.
 
-A failed run leaves the existing backups untouched and is retried on the next
-check rather than skipping an interval. A config file or uploaded image that is
+A failed run leaves the existing backups untouched and is tried again rather than
+skipping an interval: after 15 minutes, then twice as long after each further
+failure, to once a day. Saving a change to the schedule, or restarting the server,
+tries it at once. A config file or uploaded image that is
 there but cannot be read, or a config file that does not parse, fails the run
 rather than being left out of it, and the run's error names the file. Saving a
 snapshot or downloading one is refused the same way. A
 machine that was switched off runs one backup when it returns rather than one per
-interval it missed.
+interval it missed, and then keeps the day and time it had.
 
 **Keeping the key out of a synced backup.** By default the key sits beside
 `secrets.bin` so the service can decrypt unattended at boot, which means it travels

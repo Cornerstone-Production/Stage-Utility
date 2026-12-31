@@ -8,10 +8,11 @@
 // share and the backups land on the NAS. No credentials here, no protocol
 // implementation, nothing to keep maintained.
 //
-// Two safeguards worth naming. The due-time is persisted, so a box that is off for
-// a week runs one backup on the next boot rather than none — and equally not one
-// per missed interval. And a run that fails leaves the previous backups untouched:
-// pruning happens after a successful write, never before.
+// Three safeguards worth naming. What a run is due by is persisted, so a box that is
+// off for a week runs one backup on the next boot rather than none — and equally not
+// one per missed interval. A run that fails leaves the previous backups untouched:
+// pruning happens after a successful write, never before. And a scheduled run keeps
+// out of a service, for a bounded time (held).
 
 import { clampSchedule } from "./settings-rules.js";
 import { errorMessage, isNotFound } from "./errors.js";
@@ -21,11 +22,15 @@ import * as path from "node:path";
 
 import { buildArchive } from "./archive/archive-bundle.js";
 import { getUserDataPath } from "./app-paths.js";
+import { addZonedDays, clockWithDayOf } from "./app-timezone.js";
 import { configSnapshot, RestoreBusyError } from "./config-snapshot.js";
+import { restartLock } from "./service-activity.js";
+import { serviceWindow } from "./service-window.js";
 import { settingsStore } from "./settings-store.js";
+import { plural } from "./plural.js";
 import { atomicWrite } from "./write-queue.js";
 import { scrub, scrubCause } from "./scrub.js";
-import { clearedInterval } from "./timers.js";
+import { backoffMs, clearedInterval } from "./timers.js";
 
 export interface BackupSchedule {
   enabled: boolean;
@@ -39,6 +44,8 @@ export interface BackupSchedule {
   destination: string;
   /** ISO time of the last successful run, for the UI and for scheduling. */
   lastRunAt?: string | null;
+  /** ISO time the interval is counted from: the last run by hand, else the first run. Absent on a schedule an older build saved: lastRunAt. */
+  countedFrom?: string | null;
   /** Why the last run failed, or null when it succeeded. */
   lastError?: string | null;
 }
@@ -57,6 +64,10 @@ export const DEFAULT_BACKUP_SCHEDULE: BackupSchedule = {
  *  is measured in days, so a missed minute never matters. */
 const TICK_MS = 15 * 60_000;
 
+const DAY_MS = 24 * 60 * 60_000;
+/** How far past due a scheduled run goes ahead with a service live. Outside one, a day. */
+const LIVE_HOLD_MS = 2 * DAY_MS;
+
 const CONFIG_PREFIX = "config-";
 const ARCHIVE_PREFIX = "archive-";
 
@@ -71,6 +82,13 @@ class BackupScheduler {
   private running: Promise<BackupSchedule> | null = null;
   /** Set by a config restore while it lands (pause). */
   private paused = false;
+  /** When start() last ran: what a schedule that has never run is due from. */
+  private since = 0;
+  /** Scheduled runs failed in a row, and when the next may start. */
+  private failures = 0;
+  private retryAt = 0;
+  /** What held() has said, by the due time it said it of. */
+  private readonly said = new Set<string>();
 
   async getSchedule(): Promise<BackupSchedule> {
     const s = await settingsStore.load();
@@ -102,6 +120,9 @@ class BackupScheduler {
 
   start(): void {
     this.stop();
+    this.since = Date.now();
+    this.failures = this.retryAt = 0; // a changed destination is tried at once
+    this.said.clear();
     this.timer = setInterval(() => void this.tick(), TICK_MS);
     this.timer.unref?.();
     void this.tick(); // catch up on a boot that missed one
@@ -114,12 +135,16 @@ class BackupScheduler {
   private async tick(): Promise<void> {
     if (this.running || this.paused) return;
     const sched = await this.getSchedule();
-    if (!sched.enabled) return;
-    if (!isDue(sched, Date.now())) return;
-    // Again after the awaits above: a restore may have paused runs meanwhile.
-    if (this.paused) return;
+    const now = Date.now();
+    if (!sched.enabled || now < this.retryAt) return;
+    const due = nextDue(sched, this.since);
+    // Both again, after the await above: a restore may have paused runs meanwhile, or another run begun.
+    if (due > now || this.running || this.paused || this.held(due, now)) return;
     try {
-      await this.runNow();
+      if (!(await this.runNow(true)).lastError) return;
+      const wait = backoffMs(++this.failures, TICK_MS, DAY_MS);
+      this.retryAt = now + wait - TICK_MS / 2; // half a check early, so the check at that time takes it
+      console.log(`[backup] the scheduled backup is tried again at ${scrub(clockWithDayOf(now + wait, now))}`);
     } catch (err) {
       // Only a restore landing refuses a run (the rest is lastError); the next check runs it.
       if (!(err instanceof RestoreBusyError)) throw err;
@@ -128,17 +153,48 @@ class BackupScheduler {
   }
 
   /**
-   * Write one backup set. Also the "Back up now" button.
+   * Does the scheduled run due at `due` wait? For a service that is live, or may be
+   * (restartLock, as an update asks), and for the window around one. Never for good:
+   * a day past due the window stops holding it, and at LIVE_HOLD_MS so does a live
+   * service, since one left live would stop backups with nothing to show for it.
+   * Each decision is said once for each due time.
+   */
+  private held(due: number, now: number): boolean {
+    const say = (what: string, line: string) => {
+      if (this.said.has(`${what} ${due}`)) return;
+      this.said.add(`${what} ${due}`);
+      console.log(`[backup] the scheduled backup due at ${scrub(clockWithDayOf(due, now))} ${scrub(line, 600)}`);
+    };
+    const late = now - due;
+    const lock = restartLock();
+    const live = lock.reasons.join("; ");
+    if (lock.active && late < LIVE_HOLD_MS) {
+      say("live", `waits: ${live}`);
+      if (late >= DAY_MS) say("day", `is a day late and still waits: ${live}. It runs from ${clockWithDayOf(due + LIVE_HOLD_MS, now)} whatever is live`);
+      return true;
+    }
+    const inWindow = serviceWindow.activeUntil(now) !== null;
+    if (inWindow && late < DAY_MS) {
+      say("window", "waits for the service window open now to close");
+      return true;
+    }
+    if (lock.active || inWindow) say("anyway", `is ${plural(Math.floor(late / DAY_MS), "day")} late, so it runs now: ${lock.active ? live : "a service window is open"}`);
+    return false;
+  }
+
+  /**
+   * Write one backup set. Also the "Back up now" button, which nothing holds and
+   * which sets the time of day the next ones run at.
    *
    * `lastRunAt` advances only on success, so a failing destination — an unmounted
-   * share, a full disk — is retried on the next tick instead of being silently
+   * share, a full disk — is retried (tick) instead of being silently
    * skipped for a whole interval. A second call while one runs answers that
    * run's result, not the schedule from before it.
    */
-  async runNow(): Promise<BackupSchedule> {
+  async runNow(scheduled = false): Promise<BackupSchedule> {
     if (this.paused) throw configSnapshot.busy("backup");
     if (this.running) return this.running;
-    this.running = this.run();
+    this.running = this.run(scheduled);
     try {
       return await this.running;
     } finally {
@@ -180,12 +236,14 @@ class BackupScheduler {
     }
   }
 
-  private async run(): Promise<BackupSchedule> {
+  private async run(scheduled: boolean): Promise<BackupSchedule> {
     try {
       const sched = await this.getSchedule();
       const dir = await this.destinationDir();
       await fs.mkdir(dir, { recursive: true });
-      const at = stamp(new Date());
+      const started = new Date();
+      const at = stamp(started);
+      const from = scheduled ? countedFrom(sched) : NaN;
 
       // Both built before either is written. The archive refuses while a
       // recorded file cannot be read, and a run that had written its config
@@ -201,7 +259,8 @@ class BackupScheduler {
       await this.pruneOrSay(dir, CONFIG_PREFIX, sched.keep, ".json");
       if (sched.includeArchive) await this.pruneOrSay(dir, ARCHIVE_PREFIX, sched.keep, ".zip");
 
-      return this.patchSchedule({ lastRunAt: new Date().toISOString(), lastError: null });
+      this.failures = this.retryAt = 0;
+      return this.patchSchedule({ lastRunAt: new Date().toISOString(), lastError: null, countedFrom: new Date(from || started).toISOString() });
     } catch (err) {
       // A restore began while this run was starting: refused whole, with nothing
       // saved, since saving lastError would write settings.json under the restore.
@@ -214,12 +273,25 @@ class BackupScheduler {
   }
 }
 
-/** Is a backup due? Never run means yes, so enabling it produces one promptly. */
-export function isDue(sched: BackupSchedule, now: number): boolean {
-  if (!sched.lastRunAt) return true;
-  const last = Date.parse(sched.lastRunAt);
-  if (!Number.isFinite(last)) return true; // unparseable — treat as never run
-  return now - last >= sched.intervalDays * 24 * 60 * 60 * 1000;
+/** When the interval is counted from (epoch ms); NaN with no run yet, or a time that does not parse. */
+const countedFrom = (sched: BackupSchedule): number => Date.parse(sched.countedFrom ?? sched.lastRunAt ?? "");
+
+/**
+ * When the next scheduled run is due (epoch ms): the first whole number of
+ * intervals from countedFrom that is after the last run, at the same time of day in
+ * the app's zone. Counted from there and not from the last run, whose time is when
+ * it finished, or was let through, so the time of day would creep; and not from one
+ * due time to the next, where an hour a clock change skips would move it for good.
+ * With no run yet, `neverRun`: enabling a schedule produces one promptly.
+ */
+export function nextDue(sched: BackupSchedule, neverRun: number): number {
+  const from = countedFrom(sched);
+  const last = Date.parse(sched.lastRunAt ?? "");
+  if (Number.isNaN(from) || Number.isNaN(last)) return neverRun;
+  for (let n = Math.floor((last - from) / (sched.intervalDays * DAY_MS)); ; n++) {
+    const due = addZonedDays(from, n * sched.intervalDays);
+    if (due > last) return due;
+  }
 }
 
 /** Match only names this scheduler writes. A shared destination may hold
