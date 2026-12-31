@@ -224,6 +224,8 @@ function useReadFailure<K extends string>({ fail, clear }: FailedReads<K>, which
 export function usePublishScope(): {
   typeNames: string[];
   goneTypeNames: string[];
+  /** The landing page's types, or their names, have not been answered yet. */
+  typesLoading: boolean;
   layoutNames: string[];
   timeZone: string | undefined;
   failed: ScopeFailed;
@@ -245,6 +247,8 @@ export function usePublishScope(): {
   return {
     typeNames: (types.data ?? []).filter((t) => shown.has(t.id)).map((t) => t.name),
     goneTypeNames: goneTypes([...shown], types.error ? null : (types.data ?? null)).map((t) => t.name),
+    // A switched-off query stays pending, so it is waited for only while Planning Center is or may be connected.
+    typesLoading: (config.isPending && !config.error) || (pcoConfigured !== false && types.isPending && !types.error),
     layoutNames: byOrder(layouts.data ?? []).map((l) => l.name),
     timeZone: appZoneOf(stage.state),
     failed: { layouts: !!layouts.error, types: !!config.error || !!types.error },
@@ -303,6 +307,7 @@ const EMBEDDED_LOOK = { failed: undefined, card: "flex flex-col gap-3", title: "
 export function PublicLinkCard({
   typeNames,
   goneTypeNames = [],
+  typesLoading = false,
   layoutNames,
   timeZone,
   failed: scopeFailed,
@@ -312,6 +317,8 @@ export function PublicLinkCard({
   typeNames: string[];
   /** Ticked landing page types Planning Center no longer lists, marked as such (goneTypes). */
   goneTypeNames?: string[];
+  /** The types are still being read: "No service types yet" is not true of a list that has not answered. */
+  typesLoading?: boolean;
   layoutNames: string[];
   /** The app's zone, which the page's deploy time is written in. The browser's own when the app's is not known yet. */
   timeZone?: string;
@@ -731,7 +738,7 @@ export function PublicLinkCard({
               <li className="list-none"><ErrorNote>Couldn't load the service types, so this list is incomplete.</ErrorNote></li>
             ) : (
               <li>
-                {typeNames.length > 0 ? typeNames.join(", ") : "No service types yet"}{" "}
+                {typeNames.length > 0 ? typeNames.join(", ") : typesLoading ? "Loading service types…" : "No service types yet"}{" "}
                 <span className="text-fg-muted">· follows Landing page</span>
               </li>
             )}

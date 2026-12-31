@@ -51,7 +51,7 @@ const ORIGIN = "https://servicecue.example-account.example";
 
 /** The server's publish settings, which a write changes as the real route does. `refuse` are the reads that fail,
  *  `hostNames` what the page's host names read answers, `ticked` the landing page's service types. */
-function publishServer(t: TestContext, refuse: readonly ("layouts" | "config" | "types")[] = [], hostNames: unknown = idleReads(HOST_NAMES)[HOST_NAMES], ticked: string[] = ["sun"]) {
+function publishServer(t: TestContext, refuse: readonly ("layouts" | "config" | "types" | "types-unanswered")[] = [], hostNames: unknown = idleReads(HOST_NAMES)[HOST_NAMES], ticked: string[] = ["sun"]) {
   let dto = { enabled: false, url: "", token: "", status: { enabled: false, state: "off", lastSentAt: null, lastError: null, sourceProblem: null, counts: { types: 0, plans: 0, layouts: 0 }, now: 0 }, deploy: { state: "off" } };
   const saves: Record<string, unknown>[] = [];
   const server = serviceCueSettingsServer({ layouts: LAYOUTS, shown: ticked, types: TYPES });
@@ -61,7 +61,8 @@ function publishServer(t: TestContext, refuse: readonly ("layouts" | "config" | 
       // What the Advanced page reads beside the card it shows.
       ...idleReads("GET /api/update/status"),
       [HOST_NAMES]: () => hostNames,
-      ...Object.fromEntries(refuse.map((read) => [read === "types" ? "GET /api/service-types" : `GET /api/servicecue/${read}`, () => reply(500, { error: "boom" })])),
+      ...Object.fromEntries(refuse.filter((read) => read !== "types-unanswered").map((read) => [read === "types" ? "GET /api/service-types" : `GET /api/servicecue/${read}`, () => reply(500, { error: "boom" })])),
+      ...(refuse.includes("types-unanswered") ? { "GET /api/service-types": () => new Promise(() => {}) } : {}),
       "POST /api/servicecue/publish/test": { ok: true, message: "Reached the page." },
       "GET /api/servicecue/publish": () => dto,
       "POST /api/servicecue/publish": (req) => {
@@ -173,7 +174,7 @@ test("Search finds the Public link card", async (t) => {
 });
 
 /** Turns the card on against a server that refuses `refuse`, and says what "what the public sees" holds. */
-async function publishingWithout(t: TestContext, refuse: ("layouts" | "config")[]): Promise<string> {
+async function publishingWithout(t: TestContext, refuse: ("layouts" | "config" | "types-unanswered")[]): Promise<string> {
   publishServer(t, refuse);
   mount("public-link");
   await waitFor(() => assert.ok(sw()));
@@ -190,6 +191,12 @@ test("a layouts read that fails says so, and the layouts line is not drawn as if
   assert.ok(summary.includes("Couldn't load the layouts, so this list is incomplete."), summary);
   assert.equal(summary.includes("every ServiceCue layout"), false, "the layouts line was drawn from a failed read");
   assert.ok(summary.includes("Sunday Morning"), "the service types line went with it");
+});
+
+test("service types still being read are not drawn as none yet", async (t) => {
+  const summary = await publishingWithout(t, ["types-unanswered"]);
+  assert.ok(summary.includes("Loading service types…"), summary);
+  assert.equal(summary.includes("No service types yet"), false, "the types line was drawn before the read answered");
 });
 
 test("a service types read that fails says so, and the types line is not drawn as if there were none", async (t) => {
