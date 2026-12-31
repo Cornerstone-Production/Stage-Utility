@@ -10,10 +10,23 @@ service time so a 9am and an 11am stay separate. They finalise at the plan's
 service-end marker and are reconciled on startup, so a restart mid-service does
 not lose the record. A record a crash left open is closed at boot the way the
 recorders close one, every item with an end and each rundown item with its
-length, at the last moment the records show the service running. That is the
-last in-service attendance sample when one came after the last item change;
-otherwise the item that was on air keeps no length, since nothing measured it.
-If the service is still live, the next tick reopens the record and that item.
+length, at the last moment the records show the service running: the last
+in-service attendance sample, or the last time a recorder saw it live, which each
+saves at least once a minute and on a normal stop. An item nothing saw past its
+own start keeps no length.
+
+If the service is still live, the next tick reopens the record. When the item that
+was on air still is, it carries on as if nothing had happened. When Planning Center
+has moved on, that item ends at the time Planning Center says the next one started.
+If there is no such time to believe, or the plan has other items between the two,
+it ends at the last moment the server saw it live, and the log says that end is an
+estimate. Items that came and went while the server was down are not recorded: the
+log names the ones the plan has between the two. **Edit times** can correct either.
+
+```
+[service-recorder] service-timeline-recorder: "Songs" went off air while this server was not recording, so it ended at 2026-11-08T15:16:00.000Z, when Planning Center says "Message" went live
+[service-recorder] service-timeline-recorder: "Songs" went off air while this server was not recording, so it ended at 2026-11-08T15:15:00.000Z, an ESTIMATE: the last moment this server saw it live; planned between the two, and not recorded if they ran: "Message"
+```
 
 Versions before 1.29.0 closed those records differently: an SPL record's item on
 air was left running and the rundown's had no length, so the Actual total left it

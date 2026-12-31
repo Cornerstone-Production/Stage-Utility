@@ -369,14 +369,16 @@ class SampleArchive {
    * The column set is FIXED: two header shapes would roll the file on every
    * alternation, a new file each time. An automation row writes empty cells
    * where a `kind=item` row carries identity (see rebuildTimelineRecord).
+   *
+   * `at` is passed for a change that happened while the server was down.
    */
-  recordEvent(ctx: ServiceCtx, source: string, kind: string, detail: string, item?: EventItemFields): void {
+  recordEvent(ctx: ServiceCtx, source: string, kind: string, detail: string, item?: EventItemFields, at: string = new Date().toISOString()): void {
     this.submit(
       ctx,
       "events",
       ["at", "source", "kind", "detail", "itemId", "plannedLengthSec", "preService"],
       [
-        new Date().toISOString(),
+        at,
         source,
         kind,
         detail,

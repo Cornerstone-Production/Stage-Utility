@@ -38,6 +38,8 @@ export interface SplItemHistory {
   sampleCount: number;
   startedAt: string;
   endedAt: string | null;
+  /** As on ServiceTimelineItem. */
+  endEstimated?: true;
 }
 
 /** One service's SPL per metric for trend reads. The count lets clients energy-weight rows without fetching per-item records. */
@@ -104,6 +106,8 @@ export interface ServiceSplHistory extends ServiceOccurrence, UnreadableItems {
   meterId: string | null;
   /** Legacy "primary" metric key (first preferred) — for back-compat display. */
   metricKey: string | null;
+  /** As on ServiceTimeline. */
+  lastSeenLiveAt?: string;
   items: SplItemHistory[];
 }
 
@@ -178,6 +182,9 @@ export interface ServiceTimelineItem {
   endedAt: string | null;
   /** Actual elapsed seconds (endedAt − startedAt), null while still live. */
   actualDurationSec: number | null;
+  /** The item ended while the server was not running, and nothing gave the time:
+   *  `endedAt` is the last moment the server knew it was live. */
+  endEstimated?: true;
   /** Auto: item was above the plan's SERVICE START header when recorded (pre-service).
    *  Drives the default "not counted" state. Absent on older records. */
   preService?: boolean;
@@ -239,6 +246,9 @@ export interface ServiceTimeline extends ServiceOccurrence, UnreadableItems {
    *  /api/service-timeline/current/reset-pacing sets it, and nothing clears it;
    *  a new record always starts null. */
   pacingResetAt?: string | null;
+  /** The last tick this service was seen running, saved at least once a minute and
+   *  on the way out: what an item that ends while the server is down is ended by. */
+  lastSeenLiveAt?: string;
   items: ServiceTimelineItem[];
   /** Operator corrections to individual items' recorded timings, applied over
    *  `items` on every read (never into them). Absent on a record nobody has

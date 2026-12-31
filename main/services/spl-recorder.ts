@@ -130,6 +130,7 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
             plannedLengthSec: plannedLengthSec(live),
             preService: live.beforeServiceStart === true,
           },
+          this.wentLiveWhileDown,
         );
       }
     }

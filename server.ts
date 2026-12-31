@@ -62,6 +62,8 @@ import { SYSTEM_DATA_DIRS, wrongDataDirWarning } from "./main/services/port-hold
 import { deviceManager } from "./main/services/device-manager.js";
 import { baptismTimerService } from "./main/services/baptism-timer-service.js";
 import { sampleArchive } from "./main/services/archive/sample-archive.js";
+import { serviceTimelineRecorder } from "./main/services/service-timeline-recorder.js";
+import { splRecorder } from "./main/services/spl-recorder.js";
 import { exitOnSignals } from "./main/services/shutdown.js";
 import { messagesService } from "./main/services/messages-service.js";
 import { homeSnoozes } from "./main/services/home-snoozes.js";
@@ -143,6 +145,11 @@ await sampleArchive.recoverExitRows().catch((err) => console.error("[archive] re
 console.log("[server] initialising services...");
 await streamStartStore.init();
 await stageController.init();
+// Close any history record left open by a prior run (crash / restart mid/after a
+// service). Before the integrations: Planning Center's starts the live poller, and a tick
+// that read a record this had not closed yet kept its last item open beside the live one.
+// A genuinely live service reopens on the next tick.
+await reconcileAtBoot();
 await integrationManager.init();
 await baptismTimerService.init();
 // Stage messages: load the day's thread, clear it if the date has moved on while
@@ -160,9 +167,6 @@ await trendsPrefs.start();
 // Unattended backups, if the operator has turned them on.
 backupScheduler.start();
 
-// Close any history record left open by a prior run (crash / restart mid/after a
-// service) before the poller starts — a genuinely-live service reopens on the next tick.
-await reconcileAtBoot();
 // An update script an earlier run spawned may still be running: hold it, so a
 // new update is refused until it exits, or clear its record if it is gone.
 updater.recoverApplyRecord();
@@ -183,6 +187,7 @@ exitOnSignals(async () => {
   stageController.stopUpdateChecks();
   stageController.stopDeviceStatusUpdates();
   livePoller.stop();
+  const saved = Promise.all([splRecorder.saveOnExit(), serviceTimelineRecorder.saveOnExit()]);
   // The public page keeps what it holds: a restart is not a reason to blank it.
   servicecuePublisher.stop();
   void stageplotsPublisher.stop();
@@ -195,6 +200,7 @@ exitOnSignals(async () => {
   tslService.stop();
   oscManager.stop();
   messagesService.stop();
+  await saved;
   await remoteServer.stop();
   await deviceManager.stop();
 });

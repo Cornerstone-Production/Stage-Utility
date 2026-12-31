@@ -59,6 +59,23 @@ function inServiceWitness(records: ServiceAttendance[]): Map<string, number> {
   return out;
 }
 
+/** The same map, with the last tick each item recorder saw the service running. */
+function withLastSeen(witness: Map<string, number>, records: { serviceKey: string; lastSeenLiveAt?: string }[]): Map<string, number> {
+  for (const { serviceKey, lastSeenLiveAt } of records) {
+    const t = Date.parse(lastSeenLiveAt ?? "");
+    if (t > (witness.get(serviceKey) ?? -Infinity)) witness.set(serviceKey, t);
+  }
+  return witness;
+}
+
+/** End a record's open items by `close`, each marked an estimate: nobody saw them end, and a
+ *  recorder that resumes the service may learn better (interrupted-item.ts). */
+function closeEstimated(items: { endedAt: string | null; endEstimated?: true }[], close: () => void): void {
+  const open = items.filter((it) => !it.endedAt);
+  close();
+  for (const it of open) it.endEstimated = true;
+}
+
 /** The end for an orphan, and whether a clock saw the service run up to it. */
 function endFor(rec: OpenRecord, witness: Map<string, number>): { iso: string; measured: boolean } {
   const own = latestOwnMs(rec);
@@ -271,7 +288,7 @@ export interface ClosedRecord {
   serviceKey: string;
   store: "attendance" | "spl" | "timeline";
   endedAt: string;
-  /** True when an in-service people count saw the service run to that end. */
+  /** True when an in-service people count or a recorder's last tick saw the service run to that end. */
   measured: boolean;
 }
 
@@ -283,8 +300,8 @@ export interface CloseResult {
 
 /**
  * Close the open records no recorder is writing, at the end endFor gives them:
- * the last moment their own stamps or an in-service people count show the
- * service running, never "now". `only` limits it to those keys (an import's);
+ * the last moment their own stamps, an in-service people count or a recorder's
+ * last tick show the service running, never "now". `only` limits it to those keys (an import's);
  * a key `held` answers true for is left open, since a recorder here is writing
  * it. A save that fails is returned in `failed` and the rest still closed.
  */
@@ -292,7 +309,7 @@ export async function closeOpenRecords(
   opts: { only?: ReadonlySet<string>; held?: (serviceKey: string) => boolean } = {},
 ): Promise<CloseResult> {
   const attendance = await attendanceStore.list();
-  const witness = inServiceWitness(attendance);
+  const witness = withLastSeen(inServiceWitness(attendance), [...(await splHistoryStore.list()), ...(await serviceTimelineStore.list())]);
   const wanted = (key: string) => (!opts.only || opts.only.has(key)) && !opts.held?.(key);
   const result: CloseResult = { closed: [], failed: [] };
   const save = async <T extends { serviceKey: string }>(
@@ -319,19 +336,19 @@ export async function closeOpenRecords(
   }
   for (const rec of await openRecords(splHistoryStore, (await splHistoryStore.list()).filter((r) => wanted(r.serviceKey)))) {
     const end = endFor(rec, witness);
-    stampItemEnds(rec.items, end.iso);
+    closeEstimated(rec.items, () => stampItemEnds(rec.items, end.iso));
     rec.endedAt = end.iso;
     await save("spl", (r) => splHistoryStore.upsert(r), rec, end);
   }
   for (const rec of await openRecords(serviceTimelineStore, (await serviceTimelineStore.list()).filter((r) => wanted(r.serviceKey)))) {
     const end = endFor(rec, witness);
-    if (end.measured) {
-      closeTimelineItems(rec.items, end.iso);
-    } else if (stampItemEnds(rec.items, end.iso) > 0) {
+    const unended = rec.items.some((it) => !it.endedAt);
+    closeEstimated(rec.items, () => (end.measured ? closeTimelineItems(rec.items, end.iso) : stampItemEnds(rec.items, end.iso)));
+    if (unended && !end.measured) {
       // Nothing saw the last item run past its own start, so its length is
       // unknown, and stays null rather than reading as a two-second item.
       console.log(
-        `[reconcile] ${scrub(rec.serviceKey)}: no in-service people count after the last item change, so that item is closed with no length`,
+        `[reconcile] ${scrub(rec.serviceKey)}: nothing saw the service running after the last item change, so that item is closed with no length`,
       );
     }
     rec.endedAt = end.iso;

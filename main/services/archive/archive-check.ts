@@ -177,6 +177,7 @@ const splRecord = shape({
   ...head,
   meterId: maybe(text),
   metricKey: maybe(text),
+  lastSeenLiveAt: opt(time),
   items: opt(
     listOf(
         shape({
@@ -188,6 +189,7 @@ const splRecord = shape({
           leqSpl: maybe(num),
           itemType: maybe(text),
           sampleCount: opt(num),
+          endEstimated: opt(yes),
           ...runTimes,
         }),
     ),
@@ -211,6 +213,7 @@ const attendanceRecord = shape({
 const timelineRecord = shape({
   ...head,
   pacingResetAt: maybe(time),
+  lastSeenLiveAt: opt(time),
   items: opt(
     listOf(
         shape({
@@ -222,6 +225,7 @@ const timelineRecord = shape({
           preService: opt(bool),
           counted: opt(bool),
           countedByOperator: opt(yes),
+          endEstimated: opt(yes),
           ...runTimes,
         }),
     ),

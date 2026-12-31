@@ -14,7 +14,10 @@
 // specific to this one.
 
 import type { ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
+import { ITEM_END, ITEM_END_ESTIMATE } from "./archive/rebuild.js";
+import { sampleArchive } from "./archive/sample-archive.js";
 import { broadcastTimeline } from "./history-item-times.js";
+import type { InterruptedEnd } from "./interrupted-item.js";
 import { serviceTimelineStore } from "./service-timeline-store.js";
 import { scrub } from "./scrub.js";
 import {
@@ -63,6 +66,19 @@ class ServiceTimelineRecorder extends ItemRecorder<ServiceTimeline> {
     this.openItem(live, record); // create/reopen the now-current item
     broadcastTimeline(record);
     this.schedulePersist();
+  }
+
+  /** Raw rows are written as things change, so none says this item ended: without one, a
+   *  rebuild would run it on to the first tick after the restart. */
+  protected override onInterruptedEnd(run: ServiceTimelineItem, end: InterruptedEnd, record: ServiceTimeline): void {
+    sampleArchive.recordEvent(
+      record,
+      "pco",
+      end.estimated ? ITEM_END_ESTIMATE : ITEM_END,
+      run.title,
+      { itemId: run.itemId, plannedLengthSec: null, preService: null },
+      end.iso,
+    );
   }
 
   /** Records already told about an unreadable start time: one line each, not one per item. */

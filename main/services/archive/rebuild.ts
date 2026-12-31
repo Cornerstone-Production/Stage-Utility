@@ -163,6 +163,18 @@ export async function rebuildSplRecord(record: ServiceSplHistory): Promise<Servi
 // Every summary must be derivable from the raw rows by the app: `events.csv`
 // holds every transition even when a recorder bug has merged two services.
 
+/** The kinds of the row that ends an item which changed while the server was down: at the next
+ *  item's own start, or at the last moment the server saw it live. */
+export const ITEM_END = "item-end";
+export const ITEM_END_ESTIMATE = "item-end-estimate";
+
+/** Close `item` at an end that is an estimate: no length when nothing saw it live past its start. */
+function closeOnEstimate(item: ServiceTimelineItem, at: string): void {
+  if (Date.parse(at) > Date.parse(item.startedAt)) closeTimelineItem(item, at);
+  else stampItemEnds([item], at);
+  item.endEstimated = true;
+}
+
 /** One row of `events.csv`, as readArchiveRows hands it back. */
 export type EventRow = ArchiveRow;
 
@@ -189,7 +201,8 @@ export function titleSlug(title: string, run = 0): string {
  * entry; anything later is a re-run. A step back is judged by the row's `at` in
  * place of PCO's `live_start_at`, which no raw row carries.
  *
- * Each entry ends when the next row fires. The last ends at the record's own
+ * Each entry ends when the next row fires, or at its own `item-end` row when it
+ * changed while the server was down. The last ends at the record's own
  * `endedAt` (no length if the stored record had none), and stays open when the
  * record is open.
  *
@@ -237,13 +250,22 @@ export function rebuildTimeline(prior: ServiceTimeline, rows: EventRow[]): { rec
 
   let skipped = 0;
   for (const row of rowsByTime(rows)) {
-    if (row.kind !== "item") continue;
+    const ends = row.kind === ITEM_END || row.kind === ITEM_END_ESTIMATE;
+    if (row.kind !== "item" && !ends) continue;
     // An unparseable stamp cannot be ordered, end the entry before it, or judge a
     // step back; taken anyway it corrupted startedAt and the previous endedAt.
     // Counted, not logged per row.
     const at = readableStamp(row.at);
     if (at === null) {
       skipped += 1;
+      continue;
+    }
+    if (ends) {
+      if (open?.itemId === row.itemId) {
+        if (row.kind === ITEM_END) closeTimelineItem(open, at);
+        else closeOnEstimate(open, at);
+        open = null;
+      }
       continue;
     }
     const atMs = Date.parse(at);

@@ -5,10 +5,12 @@ import type { LiveReadFor, PcoLiveDTO, ServiceOccurrence, ServiceTimelineItem } 
 import { isReadFor } from "../types/live.js";
 import { clockOf } from "./app-timezone.js";
 import { runLengthSec } from "./history-item-times.js";
+import { interruptedEnd, interruptedRun, plannedBetween, type InterruptedEnd } from "./interrupted-item.js";
 import { inLiveItem, serviceDateKey, serviceRunning, shouldRecordLive } from "./live-service-gate.js";
+import { pcoServicesApi } from "./pco-services-api.js";
 import { scrub, scrubError } from "./scrub.js";
 import { stageController } from "./stage-controller.js";
-import { armTimeout, cleared } from "./timers.js";
+import { armTimeout, cleared, settles } from "./timers.js";
 
 /** Ticks closer than this belong to one service when the gap is the only evidence. See shouldHoldThroughServiceTimeChange for back-to-back occurrences. */
 export const SERVICE_GAP_MS = 10 * 60_000;
@@ -125,11 +127,12 @@ export function plannedLengthSec(live: PcoLiveDTO): number | null {
  * Also the timeline's when nothing measured how long its last item ran — see
  * reconcile-records.ts, the one caller that can be in that position.
  */
-export function stampItemEnds(items: { endedAt: string | null }[], endIso: string): number {
+export function stampItemEnds(items: { endedAt: string | null; endEstimated?: true }[], endIso: string): number {
   let stamped = 0;
   for (const it of items) {
     if (it.endedAt) continue;
     it.endedAt = endIso;
+    delete it.endEstimated;
     stamped += 1;
   }
   return stamped;
@@ -139,6 +142,7 @@ export function stampItemEnds(items: { endedAt: string | null }[], endIso: strin
  *  negative: PCO's `live_start_at` can sit a moment ahead of this host's clock. */
 export function closeTimelineItem(item: ServiceTimelineItem, endIso: string): void {
   item.endedAt = endIso;
+  delete item.endEstimated;
   item.actualDurationSec = runLengthSec(item.startedAt, endIso);
 }
 
@@ -642,6 +646,17 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
       );
     }
     this.scheduleRetry();
+  }
+
+  /** Save the open record now, for the way out: what waits on the debounce would
+   *  be lost with the process. Never throws; a failed save is said. */
+  async saveOnExit(): Promise<void> {
+    const open = this.getOpenRecord();
+    if (!open) return;
+    this.cancelPersist();
+    await this.store.upsert(open).catch((err: unknown) => {
+      console.error(`[${this.label}] could not save ${scrub(open.serviceKey)} on the way out: ${scrubError(err)}`);
+    });
   }
 
   private cancelPersist(): void {
@@ -1153,7 +1168,16 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
 /** An item-shaped record's entries, as ItemRecorder needs to see them. */
 interface SequencedItem extends RecordedItem {
   sequence: number;
+  title: string;
+  startedAt: string;
+  endEstimated?: true;
 }
+
+/** How often a running record is saved for its lastSeenLiveAt alone: how far off an
+ *  estimated end can be after a crash or a power cut. */
+const SEEN_SAVE_MS = 60_000;
+/** How long the first tick after a restart waits for the plan, which the live reading has just read. */
+const PLAN_WAIT_MS = 2_000;
 
 /**
  * The two recorders that keep one entry per plan item run: SPL and the timeline.
@@ -1164,10 +1188,15 @@ interface SequencedItem extends RecordedItem {
  * records, and how an item closes, which is the same closer the boot-time close
  * in reconcile-records.ts uses for that kind of record.
  */
-export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedItem[] }> extends ServiceRecorder<T> {
+export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedItem[]; lastSeenLiveAt?: string }> extends ServiceRecorder<T> {
   /** The item on air at the last recorded tick; its entry is closed when it changes. */
   protected lastItemId: string | null = null;
   protected nextSequence = 0;
+  /** A record was just established: its last item may have ended while nobody watched. */
+  private justEstablished = false;
+  /** When the item of the first tick after a restart went live, if that was while the server was down. */
+  protected wentLiveWhileDown: string | undefined;
+  private seenSavedAt = 0;
 
   /** Close these entries at `endIso`. */
   protected abstract closeItems(items: T["items"][number][], endIso: string): void;
@@ -1236,8 +1265,12 @@ export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedI
       if (this.recordsLiveItem(live)) {
         await this.ensureRecord(live, readFor, this.noteLiveTick(true));
         if (!this.current) return;
-        if (this.current.endedAt) this.current.endedAt = null; // resumed after a lull
-        this.recordTick(live, this.current);
+        const record = this.current;
+        if (this.justEstablished && !(await this.endInterrupted(live, readFor, record))) return;
+        if (record.endedAt) record.endedAt = null; // resumed after a lull
+        this.recordTick(live, record);
+        this.wentLiveWhileDown = undefined;
+        this.noteSeen(record);
       } else if (await this.closeIfOpen()) {
         this.lastItemId = null;
       }
@@ -1252,7 +1285,67 @@ export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedI
     // short list would reissue sequences already in use.
     this.nextSequence = (this.current?.items ?? []).reduce((m, it) => Math.max(m, it.sequence), -1) + 1;
     this.lastItemId = null; // re-detect the live item on the next tick
+    this.justEstablished = true;
   }
+
+  /** Remember that the service was running just now, saved once a minute. */
+  private noteSeen(record: T): void {
+    const now = Date.now();
+    record.lastSeenLiveAt = new Date(now).toISOString();
+    const since = now - this.seenSavedAt;
+    if (since >= 0 && since < SEEN_SAVE_MS) return; // below 0: the clock was set back
+    this.seenSavedAt = now;
+    this.schedulePersist();
+  }
+
+  /**
+   * The first tick of an established record: end the item that was on air when the server
+   * stopped, if Planning Center has since moved on (interrupted-item.ts says when). The same
+   * item still live is left to the recorder, which reopens it; with no start time from Planning
+   * Center it is opened here, or a stop of over ten minutes would make a second run of it.
+   *
+   * False when the record was changed in History meanwhile: the tick is dropped.
+   */
+  private async endInterrupted(live: LiveItemTick, readFor: LiveReadFor, record: T): Promise<boolean> {
+    const nowMs = Date.now();
+    const seenMs = Date.parse(record.lastSeenLiveAt ?? "");
+    const liveMs = Date.parse(live.liveStartAt ?? "");
+    if (liveMs > seenMs && liveMs <= nowMs) this.wentLiveWhileDown = new Date(liveMs).toISOString();
+    const run = interruptedRun(record.items);
+    const same = run?.itemId === live.currentItemId;
+    if (run && same && (!Number.isFinite(liveMs) || isStepBackTo(run, liveMs))) {
+      run.endedAt = null;
+      delete run.endEstimated;
+    } else if (run) {
+      const read = pcoServicesApi.listPlanItems(readFor.serviceTypeId, readFor.planId).catch(() => null);
+      const plan = (await settles(read, PLAN_WAIT_MS)) ? await read : null;
+      if (this.current !== record) return false;
+      const missed = plannedBetween(plan ?? [], run.itemId, live.currentItemId);
+      const end = interruptedEnd(run, { liveStartAt: live.liveStartAt, missed: same || missed.length > 0, lastSeenAt: record.lastSeenLiveAt, nowMs });
+      run.endedAt = null;
+      if (end.measured) this.closeItems([run], end.iso);
+      else run.endedAt = end.iso;
+      if (end.estimated) run.endEstimated = true;
+      this.sayInterrupted(run, live, end, missed, plan == null);
+      this.onInterruptedEnd(run, end, record);
+    }
+    this.justEstablished = false;
+    return true;
+  }
+
+  private sayInterrupted(run: SequencedItem, live: LiveItemTick, end: InterruptedEnd, missed: string[], planUnread: boolean): void {
+    const said = !end.estimated
+      ? `ended at ${end.iso}, when Planning Center says "${scrub(liveItemTitle(live))}" went live`
+      : end.measured
+        ? `ended at ${end.iso}, an ESTIMATE: the last moment this server saw it live`
+        : "has no length: this server never saw it live after it started";
+    const gone = missed.length > 0 ? `; planned between the two, and not recorded if they ran: ${missed.map((t) => `"${scrub(t)}"`).join(", ")}` : "";
+    const unread = planUnread ? "; the plan could not be read, so any item that came and went meanwhile is not named" : "";
+    console.log(`[service-recorder] ${this.label}: "${scrub(run.title || run.itemId)}" went off air while this server was not recording, so it ${said}${gone}${unread}`);
+  }
+
+  /** An interrupted item was given its end. The timeline writes it to the raw rows. */
+  protected onInterruptedEnd(_run: T["items"][number], _end: InterruptedEnd, _record: T): void {}
 
   /**
    * Has the item on air changed since the last recorded tick? When it has, the
