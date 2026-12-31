@@ -613,14 +613,17 @@ Commit the public key, and keep an offline backup of the private key (a password
 manager, or an encrypted copy from `openssl pkey -aes256`). GitHub never shows a
 secret's value again, so that backup and the environment secret are the only copies. A
 lost key is replaced, not recovered: that is a rotation, below. Rotate to the spare, and
-only the git installs without it have to be moved by hand.
+the only git installs to move by hand are those without it.
 
 A spare is made with the first two commands, the second writing to
 `scripts/kiosk/release-signing-also.pub.pem`. Its private half goes to offline storage and
 is never given to `gh secret set` while it is a spare.
 
-**Rotating it** (a leaked key, or a lost one) is the same four commands, with the new
-public key committed in place of the old. Releases from then on are signed with the new
+**Rotating it** (a leaked key, or a lost one) to the spare makes no new main key. Copy
+`release-signing-also.pub.pem` over `release-signing.pub.pem`, make a new spare in its
+place, commit both files together, and give the old spare's private half to `gh secret set`
+as above. With no spare to use, it is the same four commands, with the new public key committed in place of the
+old. Releases from then on are signed with the new
 key. A machine keeps the key it was installed with and refuses every release signed
 with another, and running its installer again keeps that key too. So once their server
 runs the first release with the new key, run the installer on every Mac with
