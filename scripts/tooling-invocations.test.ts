@@ -107,6 +107,7 @@ function collect(): string[] {
 describe("how the scripts are started", () => {
   it("is exactly this list, one call to a line", () => {
     assert.deepEqual(collect(), [
+      ".github/workflows/archive-merge-windows.yml: node scripts/run-tests.ts",
       ".github/workflows/ci.yml: node --import tsx --test scripts/servicecue-bundle-wrangler.test.ts",
       ".github/workflows/ci.yml: node scripts/check-display-bundle.ts",
       ".github/workflows/ci.yml: node scripts/ci-scope.ts",
@@ -258,6 +259,7 @@ describe("a workflow job that runs a TypeScript script", () => {
 
   it("is one of exactly these, so a scan that finds none cannot pass", () => {
     assert.deepEqual(jobs, [
+      "archive-merge-windows.yml held-open",
       "ci.yml checks",
       "ci.yml scope",
       "ci.yml test",
