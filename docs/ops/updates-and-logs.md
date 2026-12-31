@@ -1091,8 +1091,9 @@ credential reads `<redacted>`: a name ending in `password`, `token`, `secret`, `
 `streamKey`, a cookie or an `Authorization` header, in a query, a form, JSON or a header. A
 `key=` or `auth=` is hidden in a URL's query and shown elsewhere, so `key=F13`, `auth: ok` and
 `serviceKey=` stay readable, as does prose after a colon (`could not read the token: ENOENT`).
-A secret under another name, or the words after the first of one written with a space and no
-quotes, can still show: read a log before sending it to anyone.
+A secret under another name, one written with spaces round its `=`, or the words after the
+first of one written with a space and no quotes, can still show: read a log before sending it
+to anyone.
 
 ### Why a value on the page can read `\n`
 
