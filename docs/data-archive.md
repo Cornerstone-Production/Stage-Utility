@@ -280,11 +280,16 @@ server without either service. If the two could not be compared it says that is 
 known. Deleting the target releases the service merged into it, and so does
 recording it again: it is then imported like any other.
 
+When the merged-away service comes back, the raw files the merge had moved into the target
+are a second copy of its readings. The import moves them out of the archive; see
+[Files set aside](#files-set-aside).
+
 A merge gives files new numbers, so an archive can hold a raw file this machine has under
 another name, or in another service: `spl.101.csv` of a service merged on another server,
 where this one still has the two apart. A numbered file of a service already here, when
 it is missing here or under **Merge**, is not written when one service of that date has
-every row of it, counting copies, in files the import is not replacing. One with a row
+every row of it, counting copies, in files the import is not replacing. A file a merge
+moved out of that very service does not count: its rows are the service's own. One with a row
 of its own is written or merged like any other. An `[archive] import: did not write` line
 names the file and where its rows are. One that cannot be compared, because a raw file
 here does not read, is listed with the files that could not be written; import again once
@@ -295,9 +300,7 @@ A server knows only the merges made since it began to remember them, in
 not import an archive from before it**: the service merged away arrives as new, while
 its rows also live in the one it was merged into. Deleting the returned service in
 History removes it from History and trends, but its raw samples stay in the archive and
-nothing in the app removes them. Export a fresh archive after merging. Nor use
-**Replace mine** with an archive from before a merge: the target keeps the raw files
-merged into it, so their rows are in both services.
+nothing in the app removes them. Export a fresh archive after merging.
 
 Finish a merge that [stopped part-way](#a-merge-that-stopped-part-way) before
 importing an archive: until it has finished, an import leaves both its services
@@ -442,6 +445,44 @@ normal cap. A live Finish afterward pares the store back toward that cap one
 session at a time rather than dropping the whole excess at once, and logs how
 many it evicted.
 
+### Files set aside
+
+A raw file is set aside when all three are true:
+
+- a History merge on this server moved it into a service (`spl.101.csv` and up),
+- an import has set that service to the archive's, after **Replace mine** or once it was
+  deleted, and the archive has no file of that name for it,
+- the service it came from is here again, with every row of it in its own files, counting
+  copies.
+
+Its readings are therefore in the other recording, and the file would show them twice. It
+is moved, unchanged, to `archive-set-aside/<service folder>/` in the data folder, beside
+`archive/`, under a free name if its own is taken. Nothing reads it there: no chart,
+**Rebuild from raw**, merge, export or backup. The screen says `set aside 2 files of
+readings "Morning" had from "Fragment", now back`, and the log names each:
+
+```text
+[archive] import: setting 2026-09-20_100-200-1002/spl.101.csv aside as archive-set-aside/2026-09-20_100-200-1002/spl.101.csv, which a merge had moved in: all 3120 rows of it are in 100:200:1001, which is back.
+```
+
+A merged-in file with even one row that is not there stays where it is. The screen says
+`Left 1 file of readings from an earlier merge in "Morning"; 12 readings may show twice.`,
+and an `[archive] import: left` line names the file.
+
+If a file cannot be read or moved, or a file of the service that comes back could not be
+written, the target is left unfinished with its History entry as it was, and the screen
+says `1 service is not finished`. Import the same archive again with the same choice. Files
+cannot be moved when `archive/` is on another disk than the rest of the data folder
+(`EXDEV` in the log).
+
+The app never removes a set-aside file. Once History looks right it is safe to delete. To
+put one back:
+
+1. Stop the server.
+2. Move the file into the service's folder under `archive/`, under a number not taken there,
+   such as `spl.101.csv`.
+3. Start the server and press **Rebuild from raw** on the service.
+
 ## Editing a recording in History
 
 Correcting a recording — trimming its window, recalculating attendance, merging
@@ -449,7 +490,8 @@ two same-day recordings, deleting one — is a different operation from importin
 an archive, and it treats the raw layer differently in each direction:
 
 - **An archive exported before a merge still holds the source.** Importing it
-  leaves the source out; see [Export and import](#export-and-import).
+  leaves the source out, or brings it back and [sets aside](#files-set-aside) the files
+  that were merged; see [Export and import](#export-and-import).
 - **Merging two recordings moves the raw files.** Each of the source's files is
   renamed into the target's folder under a new number, `spl.csv` to `spl.101.csv`,
   and nothing in it is rewritten. Numbers start at 101, or one past the highest

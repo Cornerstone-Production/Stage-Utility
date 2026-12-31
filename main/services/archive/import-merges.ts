@@ -1,16 +1,18 @@
 // import-merges.ts: what an import does about this server's History merges. An archive
 // taken before one still holds the recording it took away (A) beside its target (T).
 
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { errorMessage } from "../errors.js";
 import { scrub, scrubCause } from "../scrub.js";
+import { syncDirectory } from "../write-queue.js";
 import type { ArchiveServiceMeta } from "./archive-bundle.js";
-import { serviceDirPath } from "./archive-paths.js";
-import { ARCHIVE_SOURCES, isRawFile, RawRows, rawTexts, rollIndex } from "./archive-rows.js";
+import { archiveRoot, serviceDirPath, setAsideDir } from "./archive-paths.js";
+import { ARCHIVE_SOURCES, isRawFile, RawRows, rawTexts, rolledFiles, rollIndex } from "./archive-rows.js";
 import type { UnpackedArchive } from "./archive-unzip.js";
-import { mergedInto } from "./merge-marks.js";
-import { FIRST_MERGED, type ServiceCtx } from "./sample-archive.js";
+import { hasRecord, mergedInto, setMark } from "./merge-marks.js";
+import { FIRST_MERGED, holdLimits, sampleArchive, taken, type ServiceCtx } from "./sample-archive.js";
 
 export type ServicesHere = ReadonlyMap<string, { serviceDate: string; label: string | null }>;
 
@@ -85,4 +87,135 @@ export async function rowsAlreadyIn(
     if (await ours.holds([text])) return key;
   }
   return null;
+}
+
+/** A raw file a merge had moved into a service (`<folder>/spl.101.csv`), left there by an import that set the service to the archive's, which has none of that name. */
+export interface MergedFileLeft {
+  file: string;
+  serviceKey: string;
+  label: string | null;
+  /** How many of its rows are in a service that is back too. */
+  twice: number;
+}
+
+/** One moved out of the archive, to `to` under the data folder: every row of it is in the service it came from, which is back. */
+export interface MergedFileSetAside extends Omit<MergedFileLeft, "twice"> {
+  to: string;
+  rows: number;
+  heldBy: { serviceKey: string; label: string | null };
+}
+
+const dirOf = (s: ServiceCtx) => serviceDirPath(s.serviceKey, s.serviceDate);
+const dataFolder = () => path.dirname(archiveRoot());
+
+/** What one import does with the files merges had moved into the services it sets to the archive's. */
+export class MergedInFiles {
+  readonly setAside: MergedFileSetAside[] = [];
+  readonly left: MergedFileLeft[] = [];
+
+  constructor(
+    private readonly services: ArchiveServiceMeta[],
+    private readonly merges: Merges,
+    private readonly inArchive: InArchive,
+  ) {}
+
+  /** How many merges led on from this service. An import writes the one with more first, so each before those it went into. */
+  steps(serviceKey: string): number {
+    return this.merges.get(serviceKey)?.length ?? 0;
+  }
+
+  /** The services in the archive that merges led from into this one. None that marks going round lead back to: it may not be written yet. */
+  sourcesOf(serviceKey: string): ArchiveServiceMeta[] {
+    return this.services.filter((s) => this.steps(s.serviceKey) > this.steps(serviceKey) && this.merges.get(s.serviceKey)?.some((into) => into.serviceKey === serviceKey));
+  }
+
+  /**
+   * Move each merged-in file of `t` out of the archive when a service that is back has every
+   * row of it, and forget the merges once no such file is left. Before the records of `t` are
+   * written: until they are the archive's, the same import does what is left of this again.
+   * Throws when a file could not be read, moved or synced.
+   */
+  async settle(t: ArchiveServiceMeta): Promise<void> {
+    const sources = this.sourcesOf(t.serviceKey);
+    if (sources.length === 0 && (await this.mergedInto(t)).length === 0) return;
+    const back: ArchiveServiceMeta[] = [];
+    for (const s of sources) if (await hasRecord(s.serviceKey)) back.push(s);
+    const left: MergedFileLeft[] = [];
+    const work = async () => {
+      for (const base of ARCHIVE_SOURCES) left.push(...(await this.settleKind(t, base, back)));
+      // The new names first: a power cut between the two leaves both, never neither.
+      const aside = setAsideDir(t.serviceKey, t.serviceDate);
+      for (const dir of [aside, path.dirname(aside), dataFolder(), dirOf(t)]) if (await taken(dir)) await syncDirectory(dir);
+      for (const s of back) {
+        // Whatever its rows, a merged-in file still there may be from `s`.
+        const there = await Promise.all(this.merges.get(s.serviceKey)!.map((into) => this.mergedInto(into)));
+        if (there.flat().length === 0) await setMark(s.serviceKey, () => undefined);
+      }
+    };
+    await sampleArchive.withHold([path.basename(dirOf(t))], work, {
+      stoppedMessage: "the disk was too slow to answer",
+      startBy: Date.now() + holdLimits.importServiceMs,
+    });
+    this.left.push(...left);
+  }
+
+  /** The same for its files of one kind; returns those it left. */
+  private async settleKind(t: ArchiveServiceMeta, base: string, back: ArchiveServiceMeta[]): Promise<MergedFileLeft[]> {
+    const left: MergedFileLeft[] = [];
+    const names = await this.mergedInto(t, [base]);
+    if (names.length === 0) return left;
+    const files: { name: string; text: string; rows: number; twice: number; holder: ArchiveServiceMeta | null }[] = [];
+    for (const name of names) files.push({ name, text: await fs.readFile(path.join(dirOf(t), name), "utf8"), rows: 0, twice: 0, holder: null });
+
+    for (const s of back) {
+      // Not the files merged into it: those may be set aside in turn.
+      const own = new RawRows(await rawTexts(dirOf(s), base, (name) => isMergedIn(s.serviceKey, name, base, this.inArchive)));
+      const leaning: typeof files = [];
+      for (const f of files) {
+        const { rows, missing } = await own.compare([f.text]);
+        f.rows = rows;
+        f.twice = Math.max(f.twice, rows - missing);
+        if (!f.holder && rows > 0 && missing === 0) leaning.push(f);
+      }
+      // Together, and with those set aside before: two files could each lean on one copy.
+      const texts = leaning.map((f) => f.text);
+      const before = this.setAside.filter((f) => f.heldBy.serviceKey === s.serviceKey && isRawFile(path.basename(f.file), base));
+      for (const f of before) texts.push(await fs.readFile(path.join(dataFolder(), f.to), "utf8"));
+      if (await own.holds(texts)) for (const f of leaning) f.holder = s;
+    }
+
+    for (const { name, rows, twice, holder } of files) {
+      const from = path.join(dirOf(t), name);
+      const mergedIn = { file: path.relative(archiveRoot(), from), serviceKey: t.serviceKey, label: t.label ?? null };
+      if (!holder) {
+        left.push({ ...mergedIn, twice });
+        console.warn(`[archive] import: left ${scrub(mergedIn.file)} where it is, which a merge had moved in: no service it is known to be from is back with a copy of each row in it. ${scrub(twice)} of its rows are in one that is, and may show twice.`);
+        continue;
+      }
+      const to = await freePath(setAsideDir(t.serviceKey, t.serviceDate), name);
+      const shown = path.relative(dataFolder(), to);
+      await fs.mkdir(path.dirname(to), { recursive: true });
+      // Said before the move: a stop right after it leaves the line.
+      console.log(`[archive] import: setting ${scrub(mergedIn.file)} aside as ${scrub(shown)}, which a merge had moved in: all ${scrub(rows)} rows of it are in ${scrub(holder.serviceKey)}, which is back.`);
+      sampleArchive.beginWrite(from);
+      await fs.rename(from, to);
+      this.setAside.push({ ...mergedIn, to: shown, rows, heldBy: { serviceKey: holder.serviceKey, label: holder.label ?? null } });
+      sampleArchive.endWrite();
+    }
+    return left;
+  }
+
+  /** The files that merges moved into this service, and the archive has none of the name of. */
+  private async mergedInto(s: ServiceCtx, bases: readonly string[] = ARCHIVE_SOURCES): Promise<string[]> {
+    const names = bases.map(async (base) => (await rolledFiles(dirOf(s), base)).filter((name) => isMergedIn(s.serviceKey, name, base, this.inArchive)));
+    return (await Promise.all(names)).flat();
+  }
+}
+
+/** `name` in `dir`, or when that is taken `spl.101-2.csv`, `spl.101-3.csv`: a rename replaces what is there. */
+async function freePath(dir: string, name: string): Promise<string> {
+  const { name: stem, ext } = path.parse(name);
+  let to = path.join(dir, name);
+  for (let n = 2; await taken(to); n++) to = path.join(dir, `${stem}-${n}${ext}`);
+  return to;
 }

@@ -11,6 +11,7 @@
 // something, Replace mine, is the exception: it asks, and says what goes.
 
 import { errorMessage } from "@main/services/errors";
+import type { MergedFileLeft, MergedFileSetAside } from "@main/services/archive/import-merges";
 import { plural } from "@main/services/plural";
 import { DownloadIcon, UploadIcon } from "lucide-react";
 import { useRef, useState, type ChangeEvent } from "react";
@@ -79,6 +80,9 @@ interface ImportOutcome {
   /** `stopped`: left out because the import stopped, not a failed write. */
   /** `keptHere`: the write failed over a file this machine had, which keeps its own copy. */
   rawFilesFailed?: { file: string; reason: string; stopped?: true; keptHere?: true }[];
+  /** Files a merge had moved into a service: those it took out again, as their service is back, and those it left. */
+  mergedFilesSetAside?: MergedFileSetAside[];
+  mergedFilesLeft?: MergedFileLeft[];
   /** Readers not told of rows written when the import let a folder go: the import is done, a page may be stale. */
   readersNotTold?: string[];
   /** The archive's item time corrections the import did not keep, and this machine's own it removed. */
@@ -86,7 +90,7 @@ interface ImportOutcome {
   ownItemTimeEditsDropped?: { runs: string[] }[];
   /** Why the check of corrections after the import closed a record could not finish, else null. */
   itemTimeEditsCheckFailed?: string | null;
-  /** Services the stop left unwritten, records included: the retry redoes
+  /** Services it left unfinished, records unwritten: the retry redoes
    *  them whole, in the same mode. */
   stoppedServices?: string[];
   /** Records written as they came although their fields are not what the
@@ -152,11 +156,9 @@ function leftOutWhy(group: LeftOut[]): string {
     }
     case "merged": {
       const merged = group.filter((s) => s.reason === "merged");
-      const { serviceKey, label } = merged[0]!.into;
-      const into = merged.every((s) => s.into.serviceKey === serviceKey) ? `"${label ?? serviceKey}"` : "other services (the server log names each)";
       const known = merged.reduce((n, s) => n + (s.notHere ?? 0), 0);
       const them = one ? "it" : "them";
-      let text = `${one ? "it was" : "they were"} merged into ${into} on this machine.`;
+      let text = `${one ? "it was" : "they were"} merged into ${serviceNames(merged.map((s) => s.into))} on this machine.`;
       if (known > 0) text += ` The archive holds ${plural(known, "reading")} of ${them} that ${known === 1 ? "is" : "are"} not here.`;
       if (merged.every((s) => s.notHere !== null)) return text;
       return text + (known > 0 ? " Whether it holds more is not known." : ` Whether the archive holds readings of ${them} that are not here is not known.`);
@@ -182,6 +184,11 @@ function leftOutText(services: LeftOut[], when: "done" | "would"): string {
     })
     .filter(Boolean)
     .join(" ");
+}
+
+/** `"Morning" and "Evening"`, each once. */
+function serviceNames(services: Pick<ServiceMeta, "serviceKey" | "label">[]): string {
+  return [...new Set(services.map((s) => `"${s.label ?? s.serviceKey}"`))].join(" and ");
 }
 
 export function DataArchivePanel() {
@@ -235,12 +242,14 @@ export function DataArchivePanel() {
         headers: { "X-Archive-Mode": choice },
         failure: "Import failed.",
       });
+      const setAside = body.mergedFilesSetAside ?? [];
       const parts = [
         body.added.length > 0 && `added ${plural(body.added.length, "service")}`,
         body.merged.length > 0 && `merged ${body.merged.length}`,
         body.replaced.length > 0 && `replaced ${body.replaced.length}`,
         (body.filled?.length ?? 0) > 0 && `brought in the missing raw files of ${plural(body.filled!.length, "service")}`,
         (body.baptismSessionsAdded ?? 0) > 0 && `added ${plural(body.baptismSessionsAdded!, "baptism session")}`,
+        setAside.length > 0 && `set aside ${plural(setAside.length, "file")} of readings ${serviceNames(setAside)} had from ${serviceNames(setAside.map((f) => f.heldBy))}, now back`,
       ].filter(Boolean);
       // A raw-file failure does not abort the import — the summary records are
       // already applied — but it must not read as a clean success either. On a
@@ -264,7 +273,9 @@ export function DataArchivePanel() {
             (stoppedServices > 0 ? `, nor the records of ${plural(stoppedServices, "service")}` : "") +
             `: the disk was too slow to answer, so the import stopped. Nothing recorded was lost; import the archive again${sameChoice} to bring ` +
             `${stopped === 1 && stoppedServices === 0 ? "it" : "them"} in.`
-          : "";
+          : stoppedServices > 0
+            ? ` ${plural(stoppedServices, "service is", "services are")} not finished; import the archive again${sameChoice}. The server log says why.`
+            : "";
       // Said on every outcome: the readings are kept, but History lists a service
       // by its timeline or its attendance, so these would otherwise look lost.
       const splOnly = body.splOnlyServices?.length ?? 0;
@@ -296,7 +307,11 @@ export function DataArchivePanel() {
         ? " Its time corrections could not all be checked once the import finished, so they are kept as they came; the server log says which."
         : "";
       const leftOut = body.leftOut ?? [];
-      const leftOutNote = leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "";
+      const mergedLeft = body.mergedFilesLeft ?? [];
+      const twice = mergedLeft.reduce((n, f) => n + f.twice, 0);
+      const leftOutNote =
+        (leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "") +
+        (mergedLeft.length > 0 ? ` Left ${plural(mergedLeft.length, "file")} of readings from an earlier merge in ${serviceNames(mergedLeft)}${twice > 0 ? `; ${plural(twice, "reading")} may show twice` : ""}.` : "");
       if (failed.length > 0) {
         toast.error(
           `Import finished, but ${plural(failed.length, "raw sample file")} could not be written ` +
@@ -320,7 +335,7 @@ export function DataArchivePanel() {
             correctionsNote +
             checkNote,
         );
-      } else if (stopped > 0) {
+      } else if (stopNote) {
         toast.error(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but` +
             stopNote +
@@ -344,7 +359,7 @@ export function DataArchivePanel() {
             `${body.recordsFlagged.length === 1 ? "was" : "were"} stored as ${body.recordsFlagged.length === 1 ? "it" : "they"} came ` +
             `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote,
         );
-      } else if (leftOut.length > 0 || notToldNote || checkNote) {
+      } else if (leftOutNote || notToldNote || checkNote) {
         toast.error(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote);
       } else if (correctionsNote) {
         toast.info(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + splNote + correctionsNote);

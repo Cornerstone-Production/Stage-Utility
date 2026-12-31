@@ -694,7 +694,15 @@ back instead, in `added`; see
 [Export and import](../data-archive.md#export-and-import). A left-out service
 is in none of the other four lists. `stoppedServices` lists the services an
 import stopped at its deadline left with raw files unwritten: their records were not written
-either, and they too are in none of the four lists.
+either, and they too are in none of the four lists. So are the services whose merged-in raw
+files could not be read or set aside, and those waiting for a service merged into them that
+did not come back whole; the `[archive]` log line says which. Import again in the same mode.
+`mergedFilesSetAside` names the raw files a History merge had moved into a service the import
+set to the archive's and that it moved out of the archive, each `{file, serviceKey, label, to, rows, heldBy: {serviceKey, label}}`, `to` being its
+path under the data folder and `heldBy` the service that is back and has every row.
+`mergedFilesLeft` names those it left, each `{file, serviceKey, label, twice}`, `twice` being
+how many of its rows are in a service that is back too; see
+[Files set aside](../data-archive.md#files-set-aside).
 `readersNotTold` lists, as `"<folder> (<source>)"`, readers that could not be told of rows recorded while the import held a service's folder and written when it let go, an empty list when every reader was told: the import itself succeeded, and a page showing such a service may be out of date until it is reloaded.
 `rawFilesFailed` names archive members it could not write, each `{file, reason}`, with `stopped: true` for one an import stopped at its deadline left out and `keptHere: true` for a failed write over a file this server already had, which keeps its own copy (one without it is missing here, and the next import brings it in); and
 `itemTimeEditsDropped` names per service, as `{serviceKey, runs, corrections}` with each correction `{run, item, startedAt?, endedAt?}` (as the History merge reply carries them), the archive's item time corrections the import did not keep, in any mode: their run was gone after the merge, the correction did not fit the run it would land on (a new or replaced record's included), or this box has its own, different

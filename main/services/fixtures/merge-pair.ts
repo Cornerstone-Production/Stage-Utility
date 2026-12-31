@@ -131,7 +131,7 @@ export const WRITES: FsName[] = ["mkdir", "open", "rename", "rm", "rmdir"];
 
 /**
  * Run `fn` with `hook` in place of each of these fs/promises calls that names one of
- * the services' folders, the folder they are in (`open archive`) or the marks file. The hook answers for the call: `call.act()`
+ * the services' folders, the folder they are in (`open archive`), the one files are set aside in or the marks file. The hook answers for the call: `call.act()`
  * makes it, a throw fails it.
  */
 export async function onFsCall<T>(names: FsName[], serviceKeys: string[], hook: (call: FsCall) => Promise<unknown>, fn: () => Promise<T>): Promise<T> {
@@ -146,7 +146,7 @@ export async function onFsCall<T>(names: FsName[], serviceKeys: string[], hook: 
     const real = (fsp[name] as (...args: unknown[]) => Promise<unknown>).bind(fsp);
     return mock.method(fsp, name, (async (...args: unknown[]) => {
       const paths = args.filter((a): a is string => typeof a === "string" && path.isAbsolute(a));
-      if (!paths.some((p) => p === archiveRoot() || path.basename(p).includes(path.basename(MARKS)) || folders.some(([folder]) => p.split(path.sep).includes(folder)))) return real(...args);
+      if (!paths.some((p) => p === archiveRoot() || path.basename(p) === "archive-set-aside" || path.basename(p).includes(path.basename(MARKS)) || folders.some(([folder]) => p.split(path.sep).includes(folder)))) return real(...args);
       return hook({ name, text: `${name} ${paths.map(said).join(" -> ")}`, act: () => real(...args) });
     }) as never);
   });

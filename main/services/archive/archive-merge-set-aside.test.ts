@@ -1,0 +1,385 @@
+// An archive from before a History merge, imported so that the service merged away is back
+// and the one it went into is the archive's again. The files the merge had moved are then a
+// second copy, and the import moves them out of the archive (import-merges.ts).
+//
+// Real files, real stores, the marks file included. A stop between any two of its steps is
+// in archive-merge-restart.test.ts.
+import assert from "node:assert/strict";
+import fsp from "node:fs/promises";
+import * as path from "node:path";
+import { beforeEach, test } from "node:test";
+
+import { recordConsole } from "../fixtures/console-record.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
+
+tempDataDir("archive-merge-set-aside-", { home: true });
+
+const { DATE, at, ctx, dirOf, errno, filesIn: everyFile, marksOnDisk, merge, onFsCall, recorded, recordsOf, rowsIn } = await import("../fixtures/merge-pair.js");
+const { buildArchive, importArchive, inspectArchive } = await import("./archive-bundle.js");
+const { setAsideDir } = await import("./archive-paths.js");
+const { filesAlreadyIn } = await import("./archive-rows.js");
+const { markOf, mergeMarks, setMark } = await import("./merge-marks.js");
+const { deleteServiceRecords, rebuildServiceRecords } = await import("../history-edit.js");
+const { attendanceStore } = await import("../attendance-store.js");
+const { serviceTimelineStore } = await import("../service-timeline-store.js");
+const { splHistoryStore } = await import("../spl-history-store.js");
+
+const KEYS = ["a", "z", "b", "t", "t2"];
+const MODES = ["skip", "merge", "replace"] as const;
+const stores = [attendanceStore, splHistoryStore, serviceTimelineStore];
+async function clear() {
+  for (const m of await mergeMarks()) await setMark(m.source.serviceKey, () => undefined);
+  for (const key of KEYS) {
+    for (const store of stores) await store.delete(key);
+    for (const dir of [dirOf(key), setAsideDir(key, DATE)]) await fsp.rm(dir, { recursive: true, force: true });
+  }
+}
+beforeEach(clear);
+
+const folder = (key: string) => path.basename(dirOf(key));
+const file = (key: string, name: string) => path.join(dirOf(key), name);
+/** One raw file, of three readings: one of its own, and one that every service has twice. */
+const sound = (key: string, min: number) => ({ "spl.csv": `at,itemId,item,dbA\n${at(min)},${key},x,80\n${at(3)},,x,70\n${at(3)},,x,70\n` });
+/** The raw files: the list of them a merge leaves (`manifest.json`) is read by nothing here. */
+const filesIn = async (...keys: string[]) => Object.fromEntries(Object.entries(await everyFile(...keys)).filter(([name]) => name.endsWith(".csv")));
+/** What was set aside from this service, by file name. */
+async function asideOf(key: string): Promise<Record<string, string>> {
+  const dir = setAsideDir(key, DATE);
+  const names = await fsp.readdir(dir).catch((err: NodeJS.ErrnoException) => (err.code === "ENOENT" ? [] : Promise.reject(err)));
+  return Object.fromEntries(await Promise.all(names.sort().map(async (name) => [name, await fsp.readFile(path.join(dir, name), "utf8")] as const)));
+}
+const merged = async (a: string, t: string) => assert.equal((await merge(a, t)).status, 200);
+const counts = async (...keys: string[]) => Promise.all(keys.map(async (key) => (await rowsIn(key)).length));
+const replace = (zip: Uint8Array) => importArchive(zip, { mode: "replace" });
+/** Replace, with this one call failing. */
+const replaceFailing = (zip: Uint8Array, text: string, code = "EIO") =>
+  onFsCall(["open", "readFile", "rename"], ["a", "t"], (call) => (call.text === text ? Promise.reject(errno(code)) : call.act()), () => replace(zip));
+
+for (const a of ["a", "z"]) {
+  test(`replace: a service merged away here, ${a === "a" ? "before" : "after"} its target in the archive, comes back, and the files the merge moved are set aside as they are`, async (t) => {
+    const said = recordConsole(t);
+    await recorded("t", 0, { title: "Morning" });
+    await recorded(a, 20, { title: "Fragment" });
+    const [zip, files] = [await buildArchive(), await filesIn(a, "t")];
+    await merged(a, "t");
+    const moved = Object.fromEntries(Object.entries(await filesIn("t")).filter(([name]) => name.includes(".10")).map(([name, text]) => [path.basename(name), text]));
+    assert.deepEqual(Object.keys(moved), ["attendance.101.csv", "baptism.101.csv", "events.101.csv", "spl.101.csv", "spl.102.csv"]);
+
+    said.lines.length = 0;
+    const done = await replace(zip);
+    assert.deepEqual([done.added, done.replaced, done.stoppedServices, done.mergedFilesLeft, done.rawFilesFailed], [[a], ["t"], [], [], []]);
+    assert.deepEqual([await filesIn(a, "t"), await asideOf("t"), await marksOnDisk()], [files, moved, []]);
+    const rows = [["spl.101.csv", 3], ["spl.102.csv", 1], ["attendance.101.csv", 1], ["events.101.csv", 1], ["baptism.101.csv", 2]] as const;
+    assert.deepEqual(
+      done.mergedFilesSetAside,
+      rows.map(([name, n]) => ({ file: `${folder("t")}/${name}`, serviceKey: "t", label: "Morning", to: `archive-set-aside/${folder("t")}/${name}`, rows: n, heldBy: { serviceKey: a, label: "Fragment" } })),
+    );
+    assert.deepEqual(
+      said.matching("aside"),
+      rows.map(([name, n]) => `[archive] import: setting ${folder("t")}/${name} aside as archive-set-aside/${folder("t")}/${name}, which a merge had moved in: all ${n} rows of it are in ${a}, which is back.`),
+    );
+    const again = await replace(zip);
+    assert.deepEqual([again.mergedFilesSetAside, again.added, again.replaced, await asideOf("t")], [[], [], [], moved]);
+  });
+}
+
+test("a second file of a name takes a free one, whatever case the first is written in, and nothing already there changes", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0, { raw: sound("t", 0) });
+  await recorded("a", 20, { raw: sound("a", 20) });
+  const zip = await buildArchive();
+  await fsp.mkdir(setAsideDir("t", DATE), { recursive: true });
+  await fsp.writeFile(path.join(setAsideDir("t", DATE), "SPL.101.CSV"), "there before");
+  for (let round = 1; round <= 2; round++) {
+    await merged("a", "t");
+    await replace(zip);
+    const aside = Object.values(await asideOf("t")).sort();
+    assert.deepEqual(aside, [...Array<string>(round).fill(sound("a", 20)["spl.csv"]), "there before"].sort(), `round ${round}`);
+  }
+});
+
+/** A merged into T, both exported before it, with `change` made since. `twice` is what the reply says of each file left. */
+interface Case {
+  what: string;
+  zip?: () => Promise<Uint8Array>;
+  change?: () => Promise<unknown>;
+  twice: number[];
+}
+const addTo = (key: string, name: string, text: string) => () => fsp.appendFile(file(key, name), text);
+const CASES: Case[] = [
+  {
+    what: "its service is not in the archive",
+    zip: async () => {
+      for (const store of stores) await store.delete("a");
+      const without = await buildArchive();
+      await recorded("a", 20, { raw: sound("a", 20) });
+      return without;
+    },
+    twice: [0],
+  },
+  { what: "it has a row its service has not", change: addTo("t", "spl.101.csv", `${at(9)},a,x,99\n`), twice: [3] },
+  { what: "it has one more copy of a row than its service", change: addTo("t", "spl.101.csv", `${at(20)},a,x,80\n`), twice: [3] },
+  { what: "no row of it is in the service that is back", change: () => fsp.writeFile(file("t", "spl.101.csv"), `at,itemId,item,dbA\n${at(9)},a,x,99\n`), twice: [0] },
+  { what: "it holds a header alone", change: () => fsp.writeFile(file("t", "spl.101.csv"), "at,itemId,item,dbA\n"), twice: [0] },
+  { what: "another file leans on the same copy of its rows", change: () => fsp.copyFile(file("t", "spl.101.csv"), file("t", "spl.102.csv")), twice: [3, 3] },
+];
+for (const { what, zip: made, change, twice } of CASES) {
+  test(`a merged-in file stays as it is, and is said, when ${what}; the mark stays with it, and the target is finished`, async (t) => {
+    const said = recordConsole(t);
+    await recorded("t", 0, { raw: sound("t", 0), title: "Morning" });
+    await recorded("a", 20, { raw: sound("a", 20) });
+    const zip = await (made ?? buildArchive)();
+    await merged("a", "t");
+    await change?.();
+    const before = await filesIn("t");
+    const done = await replace(zip);
+    const names = twice.map((_, i) => `${folder("t")}/spl.${101 + i}.csv`);
+    assert.deepEqual(done.mergedFilesLeft, names.map((name, i) => ({ file: name, serviceKey: "t", label: "Morning", twice: twice[i] })));
+    assert.deepEqual([done.mergedFilesSetAside, done.replaced, done.stoppedServices], [[], ["t"], []]);
+    assert.deepEqual([await filesIn("t"), await asideOf("t"), await marksOnDisk()], [before, {}, ["a into t: finished"]]);
+    assert.deepEqual(
+      said.matching("import: left "),
+      names.map((name, i) => `[archive] import: left ${name} where it is, which a merge had moved in: no service it is known to be from is back with a copy of each row in it. ${twice[i]} of its rows are in one that is, and may show twice.`),
+    );
+  });
+}
+
+test("a file no mark says the source of is left, and said: a merge from before the marks, or another server's", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0, { raw: sound("t", 0) });
+  await recorded("a", 20, { raw: sound("a", 20) });
+  const zip = await buildArchive();
+  await merged("a", "t");
+  await setMark("a", () => undefined);
+  const done = await replace(zip);
+  assert.deepEqual([done.mergedFilesLeft.map((f) => [f.file, f.twice]), await asideOf("t")], [[[`${folder("t")}/spl.101.csv`, 0]], {}]);
+});
+
+// Two went into T, and one is not in the archive: its file may be the other's for all the import can tell.
+test("a file left that has no row of the service that is back keeps that one's mark too", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0, { raw: sound("t", 0) });
+  await recorded("a", 20, { raw: sound("a", 20) });
+  const zip = await buildArchive();
+  await recorded("b", 40, { raw: { "spl.csv": `at,itemId,item,dbA\n${at(40)},b,x,80\n` } });
+  await merged("a", "t");
+  await merged("b", "t");
+  const done = await replace(zip);
+  assert.deepEqual([done.mergedFilesSetAside.map((f) => f.file), done.mergedFilesLeft.map((f) => [f.file, f.twice])], [[`${folder("t")}/spl.101.csv`], [[`${folder("t")}/spl.102.csv`, 0]]]);
+  assert.deepEqual([await counts("a", "t"), await marksOnDisk()], [[3, 4], ["a into t: finished", "b into t: finished"]]);
+});
+
+test("a chain of merges: two services each hold the first one's rows, and it has one copy: one file is set aside, the other left and said", async (t) => {
+  recordConsole(t);
+  await recorded("t2", 0, { raw: sound("t2", 0) });
+  await recorded("t", 20, { raw: sound("t", 20) });
+  await recorded("a", 40, { raw: sound("a", 40) });
+  const zip = await buildArchive();
+  await merged("a", "t");
+  await merged("t", "t2");
+  await fsp.mkdir(dirOf("t"), { recursive: true });
+  await fsp.writeFile(file("t", "spl.101.csv"), sound("a", 40)["spl.csv"]);
+  const done = await replace(zip);
+  assert.deepEqual(done.mergedFilesSetAside.map((f) => [f.serviceKey, f.heldBy.serviceKey]), [["t", "a"], ["t2", "t"]]);
+  assert.deepEqual(done.mergedFilesLeft.map((f) => [f.serviceKey, f.twice]), [["t2", 3]]);
+  assert.deepEqual([await counts("a", "t", "t2"), Object.keys(await asideOf("t")), Object.keys(await asideOf("t2")).length], [[3, 3, 6], ["spl.101.csv"], 1]);
+  assert.equal((await marksOnDisk()).length, 2);
+});
+
+// B went into A, and A into T. A's copy of B's rows is a merged-in file itself.
+test("rows the service that is back has only in a file merged into it are not counted on", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0, { raw: sound("t", 0) });
+  await recorded("a", 20, { raw: sound("a", 20) });
+  const zip = await buildArchive();
+  await merged("a", "t");
+  const extra = sound("b", 40)["spl.csv"];
+  await fsp.mkdir(dirOf("a"), { recursive: true });
+  await fsp.writeFile(file("a", "spl.101.csv"), extra);
+  await fsp.writeFile(file("t", "spl.102.csv"), extra);
+  const done = await replace(zip);
+  assert.deepEqual(done.mergedFilesLeft.map((f) => f.file).sort(), [`${folder("a")}/spl.101.csv`, `${folder("t")}/spl.102.csv`]);
+});
+
+test("two that each went into the other once: nothing is taken for done before both are written", async (t) => {
+  recordConsole(t);
+  await recorded("a", 20, { raw: sound("a", 20) });
+  await recorded("t", 0, { raw: sound("t", 0) });
+  const zip = await buildArchive();
+  // T is asked first, and what A has now is about to be replaced.
+  await recorded("a", 20, { title: "Edited", raw: { "spl.csv": sound("b", 40)["spl.csv"] } });
+  await recorded("t", 0, { title: "Edited", raw: { ...sound("t", 0), "spl.101.csv": sound("b", 40)["spl.csv"] } });
+  await fsp.writeFile(file("a", "spl.101.csv"), sound("t", 0)["spl.csv"]);
+  await setMark("a", () => markOf(ctx("a"), ctx("t"), "finished"));
+  await setMark("t", () => markOf(ctx("t"), ctx("a"), "finished"));
+  const done = await replace(zip);
+  assert.deepEqual([done.mergedFilesSetAside, done.mergedFilesLeft.length, done.stoppedServices], [[], 2, []]);
+});
+
+for (const [what, text, code] of [
+  ["the service that is back does not read", "readFile a/spl.csv", "EIO"],
+  ["it does not read", "readFile t/spl.101.csv", "EIO"],
+  ["it is on another disk than the data folder", `rename t/spl.101.csv -> archive-set-aside/${folder("t")}/spl.101.csv`, "EXDEV"],
+  ["the folder it went to does not reach the disk", `open archive-set-aside/${folder("t")}`, "EIO"],
+  ["the mark cannot be saved", "rename .history-merges.json.tmp -> history-merges.json", "ENOSPC"],
+] as const) {
+  test(`${what}: the target is not finished and nothing is said to be left, its records stay as they were, and the same import again ends it`, async (t) => {
+    const said = recordConsole(t);
+    await recorded("t", 0, { raw: sound("t", 0) });
+    await recorded("a", 20, { raw: sound("a", 20) });
+    const [zip, files] = [await buildArchive(), await filesIn("a", "t")];
+    await merged("a", "t");
+    // The first is A's file after the import wrote it: before that A has none.
+    const done = await replaceFailing(zip, text, code);
+    assert.deepEqual([done.added, done.replaced, done.stoppedServices, done.mergedFilesLeft], [["a"], [], ["t"], []]);
+    assert.deepEqual([(await serviceTimelineStore.get("t"))?.items.map((i) => i.itemId), await marksOnDisk()], [["t0", "a0"], ["a into t: finished"]]);
+    assert.equal(said.matching(`t is not finished, so its records are as they were; import the archive again: `).length, 1, said.text().join("\n"));
+    const next = await replace(zip);
+    assert.deepEqual([next.replaced, next.stoppedServices, await filesIn("a", "t"), await marksOnDisk(), Object.values(await asideOf("t"))], [["t"], [], files, [], [sound("a", 20)["spl.csv"]]]);
+  });
+}
+
+test("a file left before another fails to move is not said: the import that ends it says it", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0);
+  await recorded("a", 20);
+  const zip = await buildArchive();
+  await merged("a", "t");
+  await addTo("t", "spl.101.csv", `${at(9)},a,x,99\n`)();
+  const done = await replaceFailing(zip, `rename t/attendance.101.csv -> archive-set-aside/${folder("t")}/attendance.101.csv`);
+  assert.deepEqual([done.stoppedServices, done.mergedFilesLeft], [["t"], []]);
+  const next = await replace(zip);
+  assert.deepEqual([next.stoppedServices, next.mergedFilesLeft.map((f) => f.file)], [[], [`${folder("t")}/spl.101.csv`]]);
+});
+
+// B went into A, and A into T. A is not back until B's file is out of it, and nor is T.
+test("a service that is not finished holds back the one it went into, and the same import again ends both", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0, { raw: sound("t", 0) });
+  await recorded("a", 20, { raw: sound("a", 20) });
+  await recorded("b", 40, { raw: sound("b", 40) });
+  const [zip, files] = [await buildArchive(), await filesIn("a", "b", "t")];
+  await merged("b", "a");
+  const from = await fsp.readFile(file("a", "spl.101.csv"), "utf8");
+  await merged("a", "t");
+  await fsp.mkdir(dirOf("a"), { recursive: true });
+  await fsp.writeFile(file("a", "spl.101.csv"), from);
+  const done = await replaceFailing(zip, `rename a/spl.101.csv -> archive-set-aside/${folder("a")}/spl.101.csv`);
+  assert.deepEqual([done.added, done.replaced, done.stoppedServices], [["b"], [], ["a", "t"]]);
+  const next = await replace(zip);
+  assert.deepEqual([next.stoppedServices, next.added, next.replaced, (await filesIn("a"))["a/spl.csv"]], [[], ["a"], ["t"], files["a/spl.csv"]]);
+});
+
+// As a delete in History that got through the records and not the files leaves it.
+test("a service whose records went while the import ran is not back, whatever its files hold: the file stays", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0, { raw: sound("t", 0) });
+  await recorded("a", 20, { raw: sound("a", 20) });
+  const zip = await buildArchive();
+  await merged("a", "t");
+  let went = 0;
+  const done = await onFsCall(["rename"], ["a", "t"], async (call) => {
+    if (call.text.endsWith("-> t/spl.csv") && went++ === 0) for (const store of stores) await store.delete("a");
+    return call.act();
+  }, () => replace(zip));
+  assert.equal(went, 1);
+  assert.deepEqual([done.mergedFilesSetAside, done.mergedFilesLeft.length, await asideOf("t"), await marksOnDisk()], [[], 1, {}, ["a into t: finished"]]);
+});
+
+for (const second of MODES) {
+  test(`a second file of the service that is back could not be written: its target waits, and after ${second} first, a Replace ends with each row once`, async (t) => {
+    recordConsole(t);
+    await recorded("t", 0);
+    await recorded("a", 20);
+    const [zip, files] = [await buildArchive(), await filesIn("a", "t")];
+    await merged("a", "t");
+    const done = await onFsCall(["rename"], ["a", "t"], (call) => (call.text.endsWith("-> a/spl.2.csv") ? Promise.reject(errno("ENOSPC")) : call.act()), () => replace(zip));
+    assert.deepEqual([done.rawFilesFailed.map((f) => f.file), done.replaced, done.stoppedServices, done.mergedFilesSetAside], [[`${folder("a")}/spl.2.csv`], [], ["t"], []]);
+    assert.deepEqual([(await inspectArchive(zip)).identicalMissingFiles, await marksOnDisk()], [1, ["a into t: finished"]]);
+    assert.deepEqual((await importArchive(zip, { mode: second })).filled, ["a"]);
+    await replace(zip);
+    assert.deepEqual([await filesIn("a", "t"), Object.keys(await asideOf("t")).length, await marksOnDisk()], [files, 5, []]);
+  });
+}
+
+test("the service merged away has been recorded again and is in a merge of its own that is part-way: the target waits for it", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0, { raw: sound("t", 0) });
+  await recorded("a", 20, { raw: sound("a", 20) });
+  const [zip, files] = [await buildArchive(), await filesIn("a", "t")];
+  await merged("a", "t");
+  await recorded("a", 60, { raw: sound("a", 60) });
+  await recorded("b", 40, { raw: sound("b", 40) });
+  await setMark("b", () => markOf(ctx("b"), ctx("a"), "started"));
+  const done = await replace(zip);
+  assert.deepEqual([done.leftOut.map((l) => `${l.serviceKey} ${l.reason}`), done.stoppedServices, await counts("t")], [["a merging"], ["t"], [6]]);
+  await setMark("b", () => undefined);
+  await replace(zip);
+  assert.deepEqual([await filesIn("a", "t"), await marksOnDisk()], [files, []]);
+});
+
+test("a file set aside is read by nothing: no reader, Rebuild, export, later merge or import counts it", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0);
+  await recorded("a", 20);
+  const [zip, rows] = [await buildArchive(), await rowsIn("t")];
+  await merged("a", "t");
+  await replace(zip);
+  const aside = await asideOf("t");
+  assert.equal(Object.keys(aside).length, 5);
+  assert.deepEqual(await rowsIn("t"), rows);
+  assert.deepEqual(await filesAlreadyIn(dirOf("a"), dirOf("t"), "spl"), []);
+  await rebuildServiceRecords("t");
+  assert.deepEqual((await serviceTimelineStore.get("t"))?.items.map((i) => i.itemId), ["t0"]);
+  const after = await buildArchive();
+  assert.equal(Buffer.from(after).includes("set-aside"), false);
+  // The same merge can be made again, from the first number; and T can go on into another.
+  await merged("a", "t");
+  assert.ok("t/spl.101.csv" in (await filesIn("t")) && "t/spl.102.csv" in (await filesIn("t")) && !("t/spl.103.csv" in (await filesIn("t"))));
+  await recorded("t2", 40);
+  await merged("t", "t2");
+  assert.deepEqual([await counts("t2"), await everyFile("t"), await asideOf("t")], [[24], {}, aside]);
+  await deleteServiceRecords("t2");
+  assert.deepEqual([await recordsOf("t2"), await asideOf("t"), await asideOf("t2")], [[], aside, {}]);
+});
+
+// Each round: random merges of four services, some deleted, imports in any mode, some cut
+// off at a random call. No row may be gone from everywhere, and one Replace ends it all.
+//
+// Not merged: a service that is back while a stopped Replace has not finished its target. The
+// new merge takes the place of its mark, so the file still in the old target has no known source.
+test("random merges, deletes and stopped imports of one archive: no row is lost, and a Replace leaves every service as the archive has it", { timeout: 115_000 }, async (t) => {
+  recordConsole(t);
+  let state = 20_260_920;
+  const random = (n: number) => (state = (state * 48_271) % 2_147_483_647) % n;
+  const keys = ["a", "b", "t", "z"];
+  const own = (row: string) => !row.includes(`"at":"${at(3)}"`);
+  let [seen, stops] = [0, 0];
+  for (let round = 0; round < 15; round++) {
+    await clear();
+    for (const [i, key] of keys.entries()) await recorded(key, 20 * i);
+    const byService = () => Promise.all(keys.map((key) => rowsIn(key)));
+    const [zip, rows] = [await buildArchive(), await byService()];
+    const did: string[] = [];
+    for (let step = 0; step < 7; step++) {
+      const [x, y] = [keys[random(4)]!, keys[random(4)]!];
+      const act = random(10);
+      const halfBack = async () => (await recordsOf(x)).length > 0 && (await mergeMarks()).some((m) => m.source.serviceKey === x);
+      if (act < 5 && x !== y && !(await halfBack())) did.push(`merge ${x} ${y} ${(await merge(x, y)).status}`);
+      else if (act === 5) did.push(`delete ${x} ${(await deleteServiceRecords(x)).deleted}`);
+      else {
+        const mode = MODES[random(3)]!;
+        let left = random(3) === 0 ? 1_000 : random(60);
+        await onFsCall(["mkdir", "open", "rename"], keys, (call) => (left-- > 0 ? call.act() : Promise.reject(errno("EIO"))), () => importArchive(zip, { mode })).catch(() => undefined);
+        if (left < 0) stops++;
+        did.push(`import ${mode} ${left < 0 ? "stopped" : ""}`);
+      }
+      const here = new Set(await rowsIn(...keys));
+      for (const row of rows.flat().filter(own)) assert.ok(here.has(row), `round ${round}: ${row} is in no folder after ${did.join(", ")}`);
+    }
+    await replace(zip);
+    assert.deepEqual([await byService(), await marksOnDisk()], [rows, []], `round ${round}: ${did.join(", ")}`);
+    for (const key of keys) seen += Object.keys(await asideOf(key)).length;
+  }
+  assert.ok(seen > 40 && stops > 8, `it set ${seen} files aside over ${stops} stops`);
+});

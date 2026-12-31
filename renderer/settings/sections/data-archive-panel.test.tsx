@@ -284,7 +284,7 @@ for (const [what, services, said] of [
   ["one, with nothing the machine lacks", [mergedAway("a", "t", 0)], 'Left out 1 service: it was merged into "Morning" on this machine.'],
   ["one, and its readings that are not here", [mergedAway("a", "t", 12)], 'Left out 1 service: it was merged into "Morning" on this machine. The archive holds 12 readings of it that are not here.'],
   ["one that could not be compared", [mergedAway("a", "u", null)], 'Left out 1 service: it was merged into "u" on this machine. Whether the archive holds readings of it that are not here is not known.'],
-  ["several into several", [mergedAway("a", "t", 1), mergedAway("b", "u", null)], "Left out 2 services: they were merged into other services (the server log names each) on this machine. The archive holds 1 reading of them that is not here. Whether it holds more is not known."],
+  ["several into several", [mergedAway("a", "t", 1), mergedAway("b", "u", null)], 'Left out 2 services: they were merged into "Morning" and "u" on this machine. The archive holds 1 reading of them that is not here. Whether it holds more is not known.'],
 ] as const) {
   test(`services merged away here are said as left out: ${what}`, async () => {
     const text = await leftOutAfterImport([...services]);
@@ -553,3 +553,26 @@ test("a check of corrections that could not finish says so, and that they are ke
   const text = await mergeLeavingOut({ itemTimeEditsCheckFailed: "disk full" });
   assert.match(text, /Import done: merged 2\. Its time corrections could not all be checked once the import finished, so they are kept as they came; the server log says which\./);
 });
+
+const DONE = { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut: [] };
+const wasIn = (label: string | null) => ({ file: "x/spl.101.csv", serviceKey: label === null ? "k" : label, label });
+const setAside = (label: string, from = "Fragment") => ({ ...wasIn(label), to: "archive-set-aside/x/spl.101.csv", rows: 3, heldBy: { serviceKey: from, label: from } });
+
+for (const [what, outcome, said] of [
+  ["set aside", { added: ["a"], mergedFilesSetAside: [setAside("Morning"), setAside("Morning")] }, 'Import done: added 1 service, set aside 2 files of readings "Morning" had from "Fragment", now back.'],
+  ["set aside from two services", { mergedFilesSetAside: [setAside("Morning"), setAside("Evening", "Late")] }, 'Import done: set aside 2 files of readings "Morning" and "Evening" had from "Fragment" and "Late", now back.'],
+  ["left, with readings that are in another service too", { mergedFilesLeft: [{ ...wasIn("Morning"), twice: 12 }] }, 'Import done. Left 1 file of readings from an earlier merge in "Morning"; 12 readings may show twice.'],
+  ["left, with none that are", { mergedFilesLeft: [{ ...wasIn(null), twice: 0 }, { ...wasIn(null), twice: 0 }] }, 'Import done. Left 2 files of readings from an earlier merge in "k".'],
+  ["not moved, so its service is not finished", { added: ["a"], stoppedServices: ["t"] }, "Import done: added 1 service, but 1 service is not finished; import the archive again and choose Merge again. The server log says why."],
+  [
+    "not moved, as a file of the service that is back could not be written",
+    { stoppedServices: ["t"], rawFilesFailed: [{ file: "a/spl.csv", reason: "ENOSPC" }] },
+    "import again — keep the file. 1 service is not finished; import the archive again and choose Merge again. The server log says why.",
+  ],
+] as const) {
+  test(`files a merge had moved in, after an import: ${what}`, async () => {
+    stubWith(PLAN, { ...DONE, ...outcome });
+    await mergeAll();
+    assert.ok(bodyText().includes(said), bodyText());
+  });
+}

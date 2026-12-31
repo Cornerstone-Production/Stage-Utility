@@ -64,7 +64,7 @@ import {
   recordingOpen,
   type RecordingOpen,
 } from "../history-edit.js";
-import { heldInAnother, rowsAlreadyIn, type HeldInAnother, type InArchive } from "./import-merges.js";
+import { heldInAnother, MergedInFiles, rowsAlreadyIn, type HeldInAnother, type InArchive, type MergedFileLeft, type MergedFileSetAside } from "./import-merges.js";
 import { finishedMerges, partWayMerges, partWayServices } from "./merge-marks.js";
 import { closeOpenRecords, repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
@@ -221,14 +221,17 @@ export interface ImportResult {
    *  marks a failed write over a file this machine already had, which keeps
    *  its own copy; one without it is missing here. Empty on a clean import. */
   rawFilesFailed: { file: string; reason: string; stopped?: true; keptHere?: true }[];
+  /** Raw files a merge had moved into a service this import set to the archive's: those it moved out of the archive, their rows being back in the service they came from, and those it left. */
+  mergedFilesSetAside: MergedFileSetAside[];
+  mergedFilesLeft: MergedFileLeft[];
   /** Readers that could not be told of rows recorded while the import held a
    *  folder and written when it let go, as `<folder> (<source>)`, each on an
    *  [archive] line. The import is done; a page showing such a service may be
    *  out of date until reloaded. Empty on a clean import. */
   readersNotTold: string[];
-  /** Services it would have added, merged or replaced whose raw files the stop
-   *  left out: their records were not written either, so importing again in
-   *  the same mode redoes each whole. In none of the four lists above. */
+  /** Services it would have added, merged or replaced that a stop left without raw
+   *  files, or whose merged-in files could not be settled: their records were not
+   *  written, so importing again in the same mode redoes each whole. In none of the four lists above. */
   stoppedServices: string[];
   /**
    * Records and baptism sessions written as they came although their fields
@@ -887,6 +890,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const namesOf = (s: ArchiveServiceMeta) => [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`));
   const inArchive = archiveHas(services, files);
   const merges = await finishedMerges();
+  const mergedIn = new MergedInFiles(services, merges, inArchive);
   const holderOf: HolderOf = (name, s) =>
     rowsAlreadyIn(name, s, files, local, merges, inArchive, (key, file) => replace.has(key) && !leftOut.has(key) && inArchive(key, file));
   const csvFault = await csvMergeFault(touched.filter((t) => merge.has(t.serviceKey)), files, holderOf);
@@ -1110,10 +1114,8 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const filledKeys: string[] = [];
   // Services the stop left with raw files to write: their records wait too.
   const stoppedKeys = new Set<string>();
-  // One a merge took away goes before each it went into: the other way round, stopped
-  // between them and run again, it was left out as merged into one that was here.
-  const steps = (s: ArchiveServiceMeta) => merges.get(s.serviceKey)?.length ?? 0;
-  for (const s of [...services].sort((x, y) => steps(y) - steps(x))) {
+  // One merged away here goes before each it went into: the other way round, a stop between them left it out for good.
+  for (const s of [...services].sort((x, y) => mergedIn.steps(y.serviceKey) - mergedIn.steps(x.serviceKey))) {
     const isTouched = touchedKeys.has(s.serviceKey);
     if (!isTouched && !(s.dir && fillsOnly(s.serviceKey))) continue;
     if (s.dir && !stopped) {
@@ -1201,9 +1203,26 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
         continue;
       }
     }
-    // Written without one that went into it, that one could not come back on the retry.
-    if ([...stoppedKeys].some((key) => merges.get(key)?.some((t) => t.serviceKey === s.serviceKey))) stoppedKeys.add(s.serviceKey);
-    else if (isTouched) await writeRecords(s);
+    if (!isTouched) continue;
+    if (isNew(s.serviceKey) || replace.has(s.serviceKey)) {
+      if (!admit(s)) continue;
+      // Its records last. Written while a service merged into it is not back whole, or a file
+      // of that one is still in it, they would be the archive's, and the retry would pass it by.
+      const waits = mergedIn.sourcesOf(s.serviceKey).find((x) => {
+        const out = leftOut.get(x.serviceKey);
+        return stoppedKeys.has(x.serviceKey) || (out && out.reason !== "merged") || rawFilesFailed.some((f) => path.dirname(f.file) === serviceDirName(x.serviceKey, x.serviceDate));
+      });
+      try {
+        if (waits) throw new Error(`${waits.serviceKey}, which a merge had moved into it, is not back whole`);
+        await mergedIn.settle(s);
+      } catch (err) {
+        console.error(`[archive] import: ${scrub(s.serviceKey)} is not finished, so its records are as they were; import the archive again: ${scrubCause(scrubError(err))}`);
+        if (err instanceof HoldStoppedError) stopped = err;
+        stoppedKeys.add(s.serviceKey);
+        continue;
+      }
+    }
+    await writeRecords(s);
   }
   // A service whose recording opened since the plan, and that this import has
   // not begun writing, is left out now, sessions and all; one it began
@@ -1324,6 +1343,8 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     leftOut: [...leftOut.values()],
     baptismSessionsAdded,
     rawFilesFailed,
+    mergedFilesSetAside: mergedIn.setAside,
+    mergedFilesLeft: mergedIn.left,
     readersNotTold,
     stoppedServices: [...stoppedKeys],
     recordsFlagged: bundle.flagged,

@@ -1452,7 +1452,7 @@ async function removeEmptied(dir: string, into: string): Promise<void> {
 }
 
 /** Whether anything is at this path, by any spelling the disk takes for it. Throws when that cannot be told. */
-const taken = (file: string): Promise<boolean> =>
+export const taken = (file: string): Promise<boolean> =>
   fs.lstat(file).then(() => true, (err: unknown) => (isNotFound(err) ? false : Promise.reject(err)));
 
 export const sampleArchive = new SampleArchive();

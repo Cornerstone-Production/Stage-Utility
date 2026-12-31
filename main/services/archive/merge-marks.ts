@@ -121,7 +121,7 @@ export async function finishedMerges(): Promise<Map<string, ServiceCtx[]>> {
   return out;
 }
 
-async function hasRecord(serviceKey: string): Promise<boolean> {
+export async function hasRecord(serviceKey: string): Promise<boolean> {
   for (const records of [serviceTimelineStore, attendanceStore, splHistoryStore]) {
     if (await records.get(serviceKey)) return true;
     // Any record it could not read may be this one.
