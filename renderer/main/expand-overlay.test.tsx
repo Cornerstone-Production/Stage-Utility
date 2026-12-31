@@ -26,6 +26,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installRenderDom, settle } from "../test-dom.js";
+import { withSizes } from "../test-fixtures/element-size.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import type { LayoutRenderCtx } from "./layout-renderer";
 
@@ -287,18 +288,10 @@ for (const [kind, stopped, what] of [
 // motion path bails on its own divide-by-zero guard and the assertion below
 // would pass for a component that never animates.
 describe("prefers-reduced-motion", () => {
-  const rect = (left: number, top: number, width: number, height: number) => ({
-    left, top, width, height, right: left + width, bottom: top + height, x: left, y: top,
-    toJSON() {},
-  });
-
   /** Open a tile with the media query answering `reduce: <reduced>`, and report
    *  what the panel's inline transform was before the release frame. */
   async function transformOnOpen(reduced: boolean) {
     const realMatchMedia = window.matchMedia;
-    // Element, not HTMLElement: getBoundingClientRect is defined one level up,
-    // so HTMLElement.prototype has no own descriptor to put back afterwards.
-    const realRect = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect")!;
     (window as unknown as { matchMedia: unknown }).matchMedia = (q: string) => ({
       matches: q.includes("reduced-motion") ? reduced : false,
       media: q, onchange: null,
@@ -306,27 +299,21 @@ describe("prefers-reduced-motion", () => {
       dispatchEvent: () => false,
     });
     // The panel is the overlay root's only child; everything else is the tile.
-    Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-      configurable: true,
-      value(this: HTMLElement) {
-        return this.parentElement?.hasAttribute("data-expand-overlay")
-          ? rect(0, 0, 1000, 800)
-          : rect(100, 200, 250, 200);
-      },
-    });
+    const rect = (el: Element) => (el.parentElement?.hasAttribute("data-expand-overlay") ? { width: 1000, height: 800 } : { left: 100, top: 200, width: 250, height: 200 });
     try {
-      const { container } = await renderTile({ interactive: true });
-      const btn = expandControl(container);
-      assert.ok(btn, "no way to expand the tile");
-      // No settle(): the release is two requestAnimationFrames away, and this
-      // reads the INVERTED position the transition starts from.
-      await act(async () => { fireEvent.click(btn); });
-      const panel = document.querySelector<HTMLElement>("[data-expand-overlay] > div");
-      assert.ok(panel, "the overlay opened without a panel");
-      return { transform: panel.style.transform, transition: panel.style.transition };
+      return await withSizes({ rect }, async () => {
+        const { container } = await renderTile({ interactive: true });
+        const btn = expandControl(container);
+        assert.ok(btn, "no way to expand the tile");
+        // No settle(): the release is two requestAnimationFrames away, and this
+        // reads the INVERTED position the transition starts from.
+        await act(async () => { fireEvent.click(btn); });
+        const panel = document.querySelector<HTMLElement>("[data-expand-overlay] > div");
+        assert.ok(panel, "the overlay opened without a panel");
+        return { transform: panel.style.transform, transition: panel.style.transition };
+      });
     } finally {
       (window as unknown as { matchMedia: unknown }).matchMedia = realMatchMedia;
-      Object.defineProperty(Element.prototype, "getBoundingClientRect", realRect);
     }
   }
 

@@ -24,6 +24,7 @@ import { LAYOUT_OBJECT_TYPES } from "@main/types/layout-object-types";
 import type { MessagesState } from "@main/types/messages";
 import type { LayoutObject, LayoutObjectType, View } from "@main/types/views";
 import { installRenderDom, resetClientCaches, settle } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { manifest } from "../test-fixtures/button-server.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
@@ -252,7 +253,7 @@ describe("every layout object", () => {
 
   test("on the layout editor's canvas, none sends", async (t) => {
     // jsdom lays nothing out, and the canvas draws nothing until it has a size.
-    t.mock.method(Element.prototype, "getBoundingClientRect", () => ({ width: 1200, height: 700, top: 0, left: 0, right: 1200, bottom: 700, x: 0, y: 0 }));
+    stubSizes({ rect: { width: 1200, height: 700 } }, t);
     let drew = 0;
     const senders = await sendersAmong((type) => inEditor(type), (c) => (drew += c.querySelectorAll('button[aria-label="Next timer item"]').length));
     // Live controls, a stage display in a tile, and the custom view's two.

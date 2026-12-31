@@ -11,6 +11,7 @@ import { after, afterEach, beforeEach, mock, test } from "node:test";
 import type { ResiDevice, ResiDevicesDTO } from "@main/types/resi";
 import { fakeNetwork, reply } from "../../../main/services/fixtures/fake-network.js";
 import { installRenderDom, settle } from "../../test-dom.js";
+import { stubSizes } from "../../test-fixtures/element-size.js";
 import { fakeAudioContext } from "../../test-fixtures/fake-audio-context.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { FakeHls, installFakeHls } from "../../test-fixtures/fake-hls.js";
@@ -307,10 +308,7 @@ test("one picture is made large, and all of them come back, with its preview sti
 
 test("the wall travels when a picture is made large or put back, and holds still for reduced motion", async (t) => {
   // A picture is 100 wide, and 300 while its own button says it is large.
-  t.mock.method(window.Element.prototype, "getBoundingClientRect", function (this: Element) {
-    const large = this.matches("[aria-label$='show all']");
-    return { left: 0, top: 0, width: large ? 300 : 100, height: large ? 200 : 60 } as DOMRect;
-  });
+  stubSizes({ rect: (el) => (el.matches("[aria-label$='show all']") ? { width: 300, height: 200 } : { width: 100, height: 60 }) }, t);
   await open();
   const picture = tile(/^Flint Encoder, /);
   const start = () => moved.find((m) => m.el === picture)?.from;

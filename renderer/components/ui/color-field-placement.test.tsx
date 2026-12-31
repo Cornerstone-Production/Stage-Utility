@@ -17,9 +17,10 @@
 // it measures is the real one.
 
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
 import { installDom, settle } from "../../test-dom.js";
+import { stubSizes } from "../../test-fixtures/element-size.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
@@ -43,35 +44,12 @@ const GAP = 8; // what place() leaves between the panel and the anchor
 let colourBodyHeight = 320;
 let gridHeight = 200;
 
-before(() => {
-  const rect = (top: number, bottom: number): DOMRect =>
-    ({
-      top,
-      bottom,
-      left: 272,
-      right: 300,
-      x: 272,
-      y: top,
-      width: 28,
-      height: bottom - top,
-      toJSON: () => ({}),
-    }) as DOMRect;
-
-  Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
-    return this.matches?.('button[aria-haspopup="dialog"]')
-      ? rect(SWATCH_TOP, SWATCH_BOTTOM)
-      : rect(0, 0);
-  };
-
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
-    configurable: true,
-    get(this: HTMLElement) {
-      if (!this.hasAttribute("data-color-panel")) return 0;
-      // Which body is on screen, read off the DOM rather than off a flag — the
-      // colour body is the only one with sliders in it.
-      return this.querySelector('[role="slider"]') ? colourBodyHeight : gridHeight;
-    },
-  });
+// The swatch is a 28px box at the foot of the window and every other box has no height; the
+// open panel is as tall as the body on screen, which the DOM says: the colour body is the
+// only one with sliders in it.
+stubSizes({
+  rect: (el) => ({ left: 272, top: el.matches?.('button[aria-haspopup="dialog"]') ? SWATCH_TOP : 0, width: 28, height: el.matches?.('button[aria-haspopup="dialog"]') ? SWATCH_BOTTOM - SWATCH_TOP : 0 }),
+  offsetHeight: (el) => (!el.hasAttribute("data-color-panel") ? 0 : el.querySelector('[role="slider"]') ? colourBodyHeight : gridHeight),
 });
 
 after(teardown);

@@ -10,6 +10,7 @@
 //   stubSizes({ rect: { width: 1000, height: 600 } }, t);
 //   const sizes = stubSizes({ clientWidth: 100, scrollWidth: (el) => Number(el.dataset.fit) * 10 });
 //   boxOf(svg, { rect: { width: 500, height: 300 } });
+//   const rows = withSizes({ clientHeight: 253 }, () => draw());   // a helper with no `t`
 //
 // Only the properties named are answered; the rest stay jsdom's, so a test that
 // guards WHICH property the code reads can give the others nothing at all. Every
@@ -123,6 +124,24 @@ export function stubSizes(sizes: Sizes, t?: TestContext): SizeStub {
   if (t) t.after(stub.restore);
   else runner.after(stub.restore);
   return stub;
+}
+
+/** Answer these sizes for every element while `run` runs, a promise's too, and put the original
+ *  back when it returns or throws: for a helper a test calls with no `t` of its own. */
+export function withSizes<T>(sizes: Sizes, run: () => T): T {
+  const stub = define(sizes);
+  let result: T;
+  try {
+    result = run();
+  } catch (e) {
+    stub.restore();
+    throw e;
+  }
+  if (!(result instanceof Promise)) {
+    stub.restore();
+    return result;
+  }
+  return result.finally(stub.restore) as T;
 }
 
 /** Answer these sizes for one element, the way its layout would. */

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
-import { boxOf, stubSizes } from "./element-size.js";
+import { boxOf, stubSizes, withSizes } from "./element-size.js";
 
 const teardown = installDom();
 after(teardown);
@@ -104,6 +104,20 @@ describe("what is put back", () => {
     const before = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight");
     boxOf(div(), { clientHeight: 3 });
     assert.deepEqual(Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight"), before);
+  });
+
+  test("withSizes answers while it runs, and puts the original back when it returns, throws or resolves", async () => {
+    const before = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
+    assert.equal(withSizes({ clientWidth: 5 }, () => div().clientWidth), 5);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth"), before);
+    assert.throws(() => withSizes({ clientWidth: 5 }, () => { throw new Error("boom"); }), /boom/);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth"), before);
+    let during = 0;
+    await withSizes({ clientWidth: 6 }, async () => { await Promise.resolve(); during = div().clientWidth; });
+    assert.equal(during, 6);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth"), before);
+    await assert.rejects(withSizes({ clientWidth: 7 }, async () => { throw new Error("late"); }), /late/);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth"), before);
   });
 
   test("called with no test, inside a test, it refuses", () => {

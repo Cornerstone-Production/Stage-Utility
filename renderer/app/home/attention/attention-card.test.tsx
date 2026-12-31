@@ -8,6 +8,7 @@ import { after, afterEach, mock, test } from "node:test";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
+import { withSizes } from "../../../test-fixtures/element-size.js";
 import { attentionInput, integration, mic } from "./test-input.js";
 
 const teardown = installRenderDom();
@@ -274,17 +275,7 @@ test("off Home, and while Home is being arranged, '+N more' stays a count, with 
 // loads no stylesheet, so no computed style says whether anything scrolls. The
 // checks below read what the markup itself sets: the fixed heights, and the
 // overflow classes and inline styles of every element in the card.
-function inBox<T>(w: number, h: number, run: () => T): T {
-  const proto = (globalThis as unknown as { HTMLElement: { prototype: object } }).HTMLElement.prototype;
-  Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => w });
-  Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => h });
-  try {
-    return run();
-  } finally {
-    delete (proto as Record<string, unknown>).clientWidth;
-    delete (proto as Record<string, unknown>).clientHeight;
-  }
-}
+const inBox = <T,>(w: number, h: number, run: () => T): T => withSizes({ clientWidth: w, clientHeight: h }, run);
 
 /** The pixel heights the section's own children claim, in order. */
 function claimedHeights(container: HTMLElement): number[] {
