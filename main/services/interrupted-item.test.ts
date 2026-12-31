@@ -10,7 +10,7 @@ import { recordConsole } from "./fixtures/console-record.js";
 import { splItem, splRecord, timelineItem, timelineRecord } from "./fixtures/history-records.js";
 import { makeLive, readForState } from "./fixtures/live-dto.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import type { PlanItemDTO, ServiceTimeline } from "../types/stage.js";
+import type { PcoLiveDTO, PlanItemDTO, ServiceTimeline } from "../types/stage.js";
 
 tempDataDir("stage-interrupted-", { home: true });
 const { settingsStore } = await import("./settings-store.js");
@@ -44,7 +44,7 @@ const PLAN = ["Welcome", "Songs", "SERVICE", "Message", "Response"].map((title) 
 
 describe("interruptedEnd", () => {
   const run = { itemId: "songs", startedAt: iso(SONGS), endedAt: iso(SONGS), endEstimated: true as const };
-  const at = (liveStartAt: string | null, over = {}) => interruptedEnd(run, { liveStartAt, missed: false, lastSeenAt: iso(SEEN), nowMs: BACK, ...over });
+  const at = (liveStartAt: string | null, over = {}) => interruptedEnd(run, { liveStartAt, followed: true, lastSeenAt: iso(SEEN), nowMs: BACK, ...over });
   const guess = { iso: iso(SEEN), estimated: true, measured: true };
 
   it("is the next item's start, when that can be believed", () => {
@@ -62,9 +62,14 @@ describe("interruptedEnd", () => {
     it(`is the last moment it was seen live, an estimate, with a next start that is ${what}`, () => assert.deepEqual(at(start), guess));
   }
 
-  it("is an estimate when another planned item lies between, never past the next start", () => {
-    assert.deepEqual(at(iso(SEEN + MIN), { missed: true }), guess);
-    assert.equal(at(iso(SEEN - MIN), { missed: true }).iso, iso(SEEN - MIN));
+  it("is an estimate when the next item did not follow directly, never past the next start", () => {
+    assert.deepEqual(at(iso(SEEN + MIN), { followed: false }), guess);
+    assert.equal(at(iso(SEEN - MIN), { followed: false }).iso, iso(SEEN - MIN));
+  });
+
+  it("is never before its own start, with a clock that is behind it", () => {
+    assert.deepEqual(at(iso(SEEN + MIN), { nowMs: SONGS - 20 * MIN }), guess);
+    assert.deepEqual(at(null, { nowMs: SONGS - 20 * MIN, lastSeenAt: undefined }), { iso: iso(SONGS), estimated: true, measured: false });
   });
 
   it("gives no length to an item never seen live after its start", () => {
@@ -140,10 +145,10 @@ describe("a restart with an item on air", () => {
       }),
     );
   }
-  async function tick(atMs: number, itemId: string, liveStartAt: string | null) {
+  async function tick(atMs: number, itemId: string, liveStartAt: string | null, over: Partial<PcoLiveDTO> = {}) {
     mock.timers.setTime(atMs);
     const title = PLAN.find((p) => p.id === itemId)!.title;
-    const live = makeLive({ mode: "item", currentItemId: itemId, label: title, itemType: "item", lengthSec: 300, liveStartAt, serverNow: iso(atMs), currentItemTitle: title, serviceTimeId: "occ-a", serviceTimeStartsAt: iso(T0) });
+    const live = makeLive({ mode: "item", currentItemId: itemId, label: title, itemType: "item", lengthSec: 300, liveStartAt, serverNow: iso(atMs), currentItemTitle: title, serviceTimeId: "occ-a", serviceTimeStartsAt: iso(T0), ...over });
     for (const rec of [splRecorder, serviceTimelineRecorder]) await rec.onLiveTick(live, readForState(stageController.getState()));
   }
   const back = async (itemId: string, liveStartAt: string | null, atMs = BACK) => {
@@ -172,6 +177,34 @@ describe("a restart with an item on air", () => {
     assert.deepEqual(ends(timeline()), [["welcome", iso(SONGS)], ["songs", iso(SEEN), "estimate"], ["response", null]]);
     assert.equal(timeline().items[1]!.actualDurationSec, 5 * 60);
     assert.match(said()[0]!, /"Songs" .* an ESTIMATE: the last moment this server saw it live; planned between the two, and not recorded if they ran: "Message"$/);
+  });
+
+  for (const [what, idle] of [
+    ["nothing live", { mode: "none", currentItemId: null }],
+    ["the service parked past its end", { serviceEnded: true }],
+  ] as const) {
+    for (const [next, title] of [["message", "the next item"], ["welcome", "the first item again"]] as const) {
+      it(`ends it when it was last seen when the server came back to ${what}, then ${title}`, async () => {
+        await left();
+        mock.timers.setTime(BACK);
+        await reconcileOpenRecords();
+        await tick(BACK, "response", iso(BACK), idle);
+        assert.equal(serviceTimelineRecorder.getCurrent(), null, "the idle reading opened no record");
+        await back(next, iso(BACK + 40 * MIN), BACK + 40 * MIN);
+        const want = ["songs", iso(SEEN), "estimate"];
+        assert.deepEqual(ends(timeline())[1], want);
+        assert.deepEqual(ends(splRecorder.getCurrent()!)[1], want);
+        assert.equal(timeline().items[1]!.actualDurationSec, 5 * 60);
+        assert.match(said()[0]!, /"Songs" .* an ESTIMATE/);
+      });
+    }
+  }
+
+  it("keeps the length it had when the server comes back with its clock behind", async () => {
+    await left();
+    await back("message", iso(SEEN + MIN), SONGS - 5 * MIN);
+    assert.deepEqual(ends(timeline())[1], ["songs", iso(SEEN), "estimate"]);
+    assert.equal(timeline().items[1]!.actualDurationSec, 5 * 60);
   });
 
   it("keeps the estimate through a second restart, and closes the item that was then on air", async () => {

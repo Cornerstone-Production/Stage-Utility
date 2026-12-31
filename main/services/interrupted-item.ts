@@ -47,16 +47,18 @@ export interface InterruptedEnd {
 
 /**
  * When an interrupted run ended. The next item's start, as Planning Center gives it, when that
- * is after this run's own start and not after now, and no planned item lies between the two
- * (that start is then the end of an item nobody saw). Otherwise the last moment the server
- * knows the run was live, and never past a start that can be believed.
+ * is after this run's own start and not after now, and the next item followed directly. It did
+ * not when a planned item lies between the two, or the server came back to nothing running:
+ * that start is then not this run's end. Otherwise the last moment the server knows the run was
+ * live, never past a start that can be believed. A clock behind the run's start decides nothing.
  */
-export function interruptedEnd(run: Run, next: { liveStartAt: string | null; missed: boolean; lastSeenAt?: string; nowMs: number }): InterruptedEnd {
+export function interruptedEnd(run: Run, next: { liveStartAt: string | null; followed: boolean; lastSeenAt?: string; nowMs: number }): InterruptedEnd {
   const startMs = ms(run.startedAt);
   const nextMs = ms(next.liveStartAt);
   const believable = nextMs > startMs && nextMs <= next.nowMs;
-  if (believable && !next.missed) return { iso: new Date(nextMs).toISOString(), estimated: false, measured: true };
+  if (believable && next.followed) return { iso: new Date(nextMs).toISOString(), estimated: false, measured: true };
   const seen = [ms(next.lastSeenAt), ms(run.endedAt), startMs].filter(Number.isFinite);
-  const seenMs = Math.min(seen.length > 0 ? Math.max(...seen) : next.nowMs, believable ? nextMs : next.nowMs);
+  const lastMs = seen.length > 0 ? Math.max(...seen) : next.nowMs;
+  const seenMs = believable ? Math.min(lastMs, nextMs) : lastMs;
   return { iso: new Date(seenMs).toISOString(), estimated: true, measured: seenMs > startMs };
 }

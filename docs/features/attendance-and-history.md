@@ -18,9 +18,9 @@ own start keeps no length.
 If the service is still live, the next tick reopens the record. When the item that
 was on air still is, it carries on as if nothing had happened. When Planning Center
 has moved on, that item ends at the time Planning Center says the next one started.
-If there is no such time to believe, or the plan has other items between the two,
-it ends at the last moment the server saw it live, and the log says that end is an
-estimate. Items that came and went while the server was down are not recorded: the
+If there is no such time to believe, the plan has other items between the two, or
+nothing was live when the server came back, it ends at the last moment the server
+saw it live, and the log says that end is an estimate. Items that came and went while the server was down are not recorded: the
 log names the ones the plan has between the two. **Edit times** can correct either.
 
 ```

@@ -1154,6 +1154,9 @@ export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedI
   protected nextSequence = 0;
   /** A record was just established: its last item may have ended while nobody watched. */
   private justEstablished = false;
+  /** A reading since the last recorded tick had nothing to record: whatever goes live next
+   *  did not follow the last item directly. */
+  private nothingRan = false;
   /** When the item of the first tick after a restart went live, if that was while the server was down. */
   protected wentLiveWhileDown: string | undefined;
   private seenSavedAt = 0;
@@ -1230,9 +1233,11 @@ export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedI
         if (record.endedAt) record.endedAt = null; // resumed after a lull
         this.recordTick(live, record);
         this.wentLiveWhileDown = undefined;
+        this.nothingRan = false;
         this.noteSeen(record);
-      } else if (await this.closeIfOpen()) {
-        this.lastItemId = null;
+      } else {
+        this.nothingRan = true;
+        if (await this.closeIfOpen()) this.lastItemId = null;
       }
     } finally {
       this.busy = false;
@@ -1281,7 +1286,7 @@ export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedI
       const plan = (await settles(read, PLAN_WAIT_MS)) ? await read : null;
       if (this.current !== record) return false;
       const missed = plannedBetween(plan ?? [], run.itemId, live.currentItemId);
-      const end = interruptedEnd(run, { liveStartAt: live.liveStartAt, missed: same || missed.length > 0, lastSeenAt: record.lastSeenLiveAt, nowMs });
+      const end = interruptedEnd(run, { liveStartAt: live.liveStartAt, followed: !same && !this.nothingRan && missed.length === 0, lastSeenAt: record.lastSeenLiveAt, nowMs });
       run.endedAt = null;
       if (end.measured) this.closeItems([run], end.iso);
       else run.endedAt = end.iso;
