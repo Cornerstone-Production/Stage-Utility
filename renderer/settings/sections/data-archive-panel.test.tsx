@@ -307,6 +307,7 @@ const keptFile = (label: string | null, twice: number | null) => ({ file: "x/spl
 for (const [what, mergedFilesKept, said] of [
   ["one", [keptFile("Morning", 12)], 'Kept 1 raw file merged into "Morning" earlier, so 12 readings may show twice; the server log says why.'],
   ["several of one service", [keptFile("Morning", 1), keptFile("Morning", 0)], 'Kept 2 raw files merged into "Morning" earlier, so 1 reading may show twice; the server log says why.'],
+  ["whose readings are nowhere else", [keptFile("Morning", 0)], 'Kept 1 raw file merged into "Morning" earlier; the server log says why.'],
   ["of two services, one not known", [keptFile("Morning", 3), keptFile(null, null)], 'Kept 2 raw files merged into "Morning" and "k" earlier, so some readings may show twice; the server log says why.'],
 ] as const) {
   test(`raw files merged in earlier that an import kept are said, with how many readings may show twice: ${what}`, async () => {

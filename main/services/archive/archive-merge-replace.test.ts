@@ -110,6 +110,8 @@ for (const [what, zipKeys] of [["all three in the archive", ["b", "t", "t2"]], [
 /** A merged into T, both exported before it, with `change` made since. `b` is a third one, exported or not. */
 interface Case {
   what: string;
+  /** The archive, when it is not of both. */
+  zip?: () => Promise<Uint8Array>;
   change?: () => Promise<unknown>;
   mode?: (typeof MODES)[number];
   /** Fail this call, as `call.text` says it. */
@@ -123,6 +125,17 @@ const COULD_NOT = "it could not be compared or removed, so import the archive ag
 const NOT_ENOUGH = "a has its rows, but not a copy for each such file";
 const addTo = (key: string, name: string, text: string) => () => fsp.appendFile(file(key, name), text);
 const CASES: Case[] = [
+  {
+    what: "its source is nowhere else, being neither here nor in the archive",
+    zip: async () => {
+      for (const store of stores) await store.delete("a");
+      await fsp.rm(dirOf("a"), { recursive: true });
+      const without = await buildArchive();
+      await recorded("a", 20, { raw: sound("a", 20) });
+      return without;
+    },
+    kept: [["spl.101.csv", 0, UNKNOWN]],
+  },
   { what: "no mark says where it came from", change: () => setMark("a", () => undefined), kept: [["spl.101.csv", null, UNKNOWN]] },
   {
     what: "its source is here, but not as the archive has it",
@@ -149,12 +162,12 @@ const CASES: Case[] = [
   { what: "it does not read", fails: "readFile t/spl.101.csv", kept: [["spl.101.csv", null, `${COULD_NOT}EIO: injected`]] },
   { what: "it cannot be removed", fails: "rm t/spl.101.csv", kept: [["spl.101.csv", 3, `${COULD_NOT}EIO: injected`]] },
 ];
-for (const { what, change, mode = "replace", fails, notIts, kept } of CASES) {
+for (const { what, zip: made, change, mode = "replace", fails, notIts, kept } of CASES) {
   test(`a merged-in file stays as it is, and is said, when ${what}`, async (t) => {
     const said = recordConsole(t);
     await recorded("t", 0, { raw: sound("t", 0), title: "Morning" });
     await recorded("a", 20, { raw: sound("a", 20) });
-    const zip = await buildArchive();
+    const zip = await (made ?? buildArchive)();
     await merged("a", "t");
     await change?.();
     const [before, marks] = [await filesIn("t"), await marksOnDisk()];

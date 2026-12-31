@@ -105,9 +105,8 @@ export async function removeMergedFiles(asArchived: ReadonlyMap<string, ArchiveS
         console.warn(`[archive] import: could not look for files a merge here had moved into ${scrub(s.serviceKey)}: ${scrubCause(errorMessage(err))}`);
         return need(from), [];
       });
-      for (const name of names.filter((n) => isExtra(s, n))) {
-        open.push({ file: path.relative(archiveRoot(), path.join(dirOf(s), name)), serviceKey: s.serviceKey, label: s.label ?? null, twice: null, from, text: "" });
-      }
+      const twice = from.length > 0 && !(await Promise.all(from.map((key) => mergedInto(key)))).includes(null) ? 0 : null; // 0: they are nowhere else
+      for (const name of names.filter((n) => isExtra(s, n))) open.push({ file: path.relative(archiveRoot(), path.join(dirOf(s), name)), serviceKey: s.serviceKey, label: s.label ?? null, twice, from, text: "" });
     }
     const keep = (f: (typeof open)[number], reason: string) => {
       if (!open.includes(f)) return; // said already, when the work was stopped
@@ -126,14 +125,15 @@ export async function removeMergedFiles(asArchived: ReadonlyMap<string, ArchiveS
         }
         for (const f of [...open]) {
           f.text = await fs.readFile(path.join(archiveRoot(), f.file), "utf8");
-          for (const key of f.from.filter((k) => own.has(k))) {
+          const near = f.from.filter((k) => own.has(k));
+          for (const key of near) {
             const { rows, missing } = await own.get(key)!.compare([f.text]);
             f.twice = Math.max(f.twice ?? 0, rows - missing);
             if (rows > 0 && missing === 0) f.holder ??= key;
             // With no row of it, that one is not where it came from. One that is not here may be.
             if (rows === missing) f.from = f.from.filter((k) => k !== key);
           }
-          if (!f.holder) keep(f, f.twice === null ? "which recording it came from is not known, or not here as the archive has it" : `not every row of it is in ${[...own.keys()].join(", ")}; ${f.twice} may show twice`);
+          if (!f.holder) keep(f, near.length === 0 ? "which recording it came from is not known, or not here as the archive has it" : `not every row of it is in ${[...own.keys()].join(", ")}; ${f.twice} may show twice`);
         }
         for (const [key, rows] of own) {
           const files = open.filter((f) => f.holder === key);

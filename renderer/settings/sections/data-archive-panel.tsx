@@ -297,7 +297,7 @@ export function DataArchivePanel() {
       const leftOut = body.leftOut ?? [];
       const files = body.mergedFilesKept ?? [];
       const twice = files.some((f) => f.twice === null) ? "some readings" : plural(files.reduce((n, f) => n + f.twice!, 0), "reading");
-      const keptNote = ` Kept ${plural(files.length, "raw file")} merged into ${[...new Set(files.map((f) => `"${f.label ?? f.serviceKey}"`))].join(" and ")} earlier, so ${twice} may show twice; the server log says why.`;
+      const keptNote = ` Kept ${plural(files.length, "raw file")} merged into ${[...new Set(files.map((f) => `"${f.label ?? f.serviceKey}"`))].join(" and ")} earlier${twice === "0 readings" ? "" : `, so ${twice} may show twice`}; the server log says why.`;
       const leftOutNote = (leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "") + (files.length > 0 ? keptNote : "");
       if (failed.length > 0) {
         toast.error(
