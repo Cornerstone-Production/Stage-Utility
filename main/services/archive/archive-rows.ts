@@ -80,13 +80,12 @@ export class RawRows {
     return { rows, missing };
   }
 
-  /** How many rows these texts hold when every one is here, counting copies; null when one is not. Parses all of it only when each text's first stamp is here. */
-  async holds(texts: string[]): Promise<number | null> {
+  /** Whether these texts hold a row, and every one is here, counting copies. Parses all of it only when each text's first stamp is here. */
+  async holds(texts: string[]): Promise<boolean> {
     const first = texts.map((text) => archiveFileRows(text.slice(0, 4096))[0] ?? archiveFileRows(text)[0]).filter((row) => row !== undefined);
-    if (first.length === 0) return 0;
-    if (!first.every((row) => this.texts.some((t) => t.includes(row.at ?? "")))) return null;
+    if (first.length === 0 || !first.every((row) => this.texts.some((t) => t.includes(row.at ?? "")))) return false;
     const { rows, missing } = await this.compare(texts);
-    return missing ? null : rows;
+    return rows > 0 && missing === 0;
   }
 }
 
