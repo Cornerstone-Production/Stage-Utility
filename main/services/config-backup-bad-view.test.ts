@@ -62,6 +62,8 @@ describe("a box already holding a view a save would refuse", () => {
     // The real timer path: start() checks at once, and a schedule never run is due.
     backupScheduler.start();
     while (!(await backupScheduler.getSchedule()).lastRunAt) await new Promise((r) => setTimeout(r, 20));
+    // Saved before the older copies are pruned: the next test's run would join this one.
+    await (backupScheduler as unknown as { running: Promise<unknown> | null }).running;
     backupScheduler.stop();
     assert.equal((await backupScheduler.getSchedule()).lastError, null);
     assert.deepEqual(backupLines(said.text("warn", "log")), [BACKUP_LINE]);

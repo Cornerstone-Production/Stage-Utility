@@ -142,14 +142,17 @@ class BackupScheduler {
     if (due > now || this.running || this.paused || this.held(due, now)) return;
     try {
       if (!(await this.runNow(true)).lastError) return;
-      const wait = backoffMs(++this.failures, TICK_MS, DAY_MS);
-      this.retryAt = now + wait - TICK_MS / 2; // half a check early, so the check at that time takes it
-      console.log(`[backup] the scheduled backup is tried again at ${scrub(clockWithDayOf(now + wait, now))}`);
     } catch (err) {
-      // Only a restore landing refuses a run (the rest is lastError); the next check runs it.
-      if (!(err instanceof RestoreBusyError)) throw err;
-      console.log("[backup] the scheduled backup waits: a config restore is landing. It runs on the next check if the server does not restart first");
+      if (err instanceof RestoreBusyError) {
+        console.log("[backup] the scheduled backup waits: a config restore is landing. It runs on the next check if the server does not restart first");
+        return;
+      }
+      // Its result could not be saved in settings.json: a failed run too, or every check would write one more copy.
+      console.error("[backup] what the scheduled backup came to could not be saved, so Settings does not show it:", scrubCause(errorMessage(err)));
     }
+    const wait = backoffMs(++this.failures, TICK_MS, DAY_MS);
+    this.retryAt = now + wait - TICK_MS / 2; // half a check early, so the check at that time takes it
+    console.log(`[backup] the scheduled backup is tried again at ${scrub(clockWithDayOf(now + wait, now))}`);
   }
 
   /**
@@ -253,14 +256,16 @@ class BackupScheduler {
       await atomicWrite(path.join(dir, `${CONFIG_PREFIX}${at}.json`), JSON.stringify(bundle, null, 2));
       if (archive) await atomicWrite(path.join(dir, `${ARCHIVE_PREFIX}${at}.zip`), archive);
 
-      // Only after a successful write — a failed run must not delete the copies
-      // that are still good.
       console.log(`[backup] wrote ${scrub(at)} to ${scrub(dir)}`);
+      const saved = await this.patchSchedule({ lastRunAt: new Date().toISOString(), lastError: null, countedFrom: new Date(from || started).toISOString() });
+
+      // Only after a write that landed and was saved as run: a run that fails is
+      // made again, and each one would remove a copy that is still good.
       await this.pruneOrSay(dir, CONFIG_PREFIX, sched.keep, ".json");
       if (sched.includeArchive) await this.pruneOrSay(dir, ARCHIVE_PREFIX, sched.keep, ".zip");
 
       this.failures = this.retryAt = 0;
-      return this.patchSchedule({ lastRunAt: new Date().toISOString(), lastError: null, countedFrom: new Date(from || started).toISOString() });
+      return saved;
     } catch (err) {
       // A restore began while this run was starting: refused whole, with nothing
       // saved, since saving lastError would write settings.json under the restore.

@@ -244,7 +244,10 @@ they wrote themselves (`config-<stamp>.json`, `archive-<stamp>.zip`). Pointing
 the destination at a folder that already holds other files is safe — anything
 this app did not write is left alone.
 
-Old copies are removed only after the new one is written. A destination the
+Old copies are removed only after the new one is written and the run is saved in
+`settings.json`. A run that cannot be saved there (a full data disk, with the
+destination on a share) counts as failed: it removes nothing, is said on a
+`[backup]` line, and is tried again as any failed run is. A destination the
 service can write to but not list, or an old copy it cannot delete, leaves the
 new backup recorded as written, keeps more than N, and says so on a `[backup]`
 line each run.

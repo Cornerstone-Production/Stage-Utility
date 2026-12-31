@@ -473,3 +473,23 @@ test("a failed run is tried again after 15 minutes, then twice as long each time
   const next = SUNDAY + 7 * DAY;
   assert.deepEqual(await triedAt(next - 15 * MIN, 60), [15, 30, 60]);
 });
+
+test("a backup that lands but cannot be saved as run removes no older one, and is made again as a failed run is", async (t) => {
+  // The data disk is full and the destination is a share: every check wrote one more
+  // copy and removed the oldest, so ten weeks of backups became ten of one morning.
+  const { said, check, destination } = await onClock(t, { keep: 1 });
+  await seed(destination, "config-", 3);
+  const old = (await fs.readdir(destination)).sort();
+  const { tearing } = await import("./fixtures/tear-writes.js");
+  const wroteAt: number[] = [];
+  await tearing((file) => path.basename(file).includes("settings.json"), async () => {
+    for (let m = 0; m <= 120; m += 15) if (await check(SUNDAY + m * MIN)) wroteAt.push(m);
+  });
+  assert.deepEqual(wroteAt, [0, 15, 45, 105]);
+  const kept = await fs.readdir(destination);
+  assert.deepEqual(old.filter((name) => !kept.includes(name)), []);
+  assert.equal(said.text("error").filter((l) => l.startsWith("[backup] what the scheduled backup came to could not be saved")).length, 4);
+
+  await check(SUNDAY + 225 * MIN);
+  assert.equal((await fs.readdir(destination)).length, 1, "the older copies stay once a run is saved");
+});
