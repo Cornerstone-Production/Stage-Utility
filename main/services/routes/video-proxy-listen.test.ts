@@ -5,9 +5,8 @@
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, test } from "node:test";
-import * as http from "node:http";
-import type { AddressInfo } from "node:net";
 import { FakeSupervisor } from "../fixtures/fake-supervisor.js";
+import { serveOnSocket, type SocketServer } from "../fixtures/socket-server.js";
 import { within } from "../fixtures/within.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
@@ -23,15 +22,15 @@ type RelayPath = import("../video/relay.js").RelayPath;
 type FfmpegFinder = import("../video/ffmpeg-system.js").FfmpegFinder;
 
 const received: { method: string; path: string }[] = [];
-let upstream: http.Server;
+let upstream: SocketServer;
 let upstreamPort = 0;
-let su: http.Server;
+let su: SocketServer;
 let suPort = 0;
 /** While set, the relay drops the connection on the converted feed's listening path. */
 let breakListen = false;
 
 before(async () => {
-  upstream = http.createServer((req, res) => {
+  upstream = await serveOnSocket((req, res) => {
     received.push({ method: req.method ?? "", path: req.url ?? "" });
     req.resume();
     if (breakListen && req.url === "/aac-listen/whep") {
@@ -49,10 +48,9 @@ before(async () => {
     res.writeHead(200);
     res.end("reached the relay");
   });
-  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
-  upstreamPort = (upstream.address() as AddressInfo).port;
+  upstreamPort = upstream.port;
 
-  su = http.createServer((req, res) => {
+  su = await serveOnSocket((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       await videoProxyRoutes({ req, res, pathname: url.pathname, url, method: (req.method ?? "GET").toUpperCase() });
@@ -62,12 +60,11 @@ before(async () => {
       }
     })();
   });
-  await new Promise<void>((r) => su.listen(0, "127.0.0.1", r));
-  suPort = (su.address() as AddressInfo).port;
+  suPort = su.port;
 });
 after(async () => {
-  await new Promise<void>((r) => upstream.close(() => r()));
-  await new Promise<void>((r) => su.close(() => r()));
+  await upstream.close();
+  await su.close();
 });
 
 const post = (pathname: string) => fetch(`http://127.0.0.1:${suPort}${pathname}`, { method: "POST", headers: { "Content-Type": "application/sdp" }, body: "v=0" });

@@ -23,13 +23,12 @@ import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as http from "node:http";
-import type { AddressInfo } from "node:net";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
+import { serveOnSocket, type SocketServer } from "../main/services/fixtures/socket-server.js";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { TEST_ENV } from "./run-tests.js";
 
@@ -48,7 +47,7 @@ const OLD = Buffer.from("Write-Output 'old launcher'\r\n");
 const NEW = Buffer.from("Write-Output 'new launcher'\r\n# a comment\r\n");
 
 interface Fake {
-  server: http.Server;
+  server: SocketServer;
   base: string;
   /** The query of every check, in order. */
   checks: Record<string, string>[];
@@ -74,7 +73,7 @@ interface Fake {
 
 async function fakeServer(): Promise<Fake> {
   const fake = { checks: [], downloads: 0, answer: {}, launcher: NEW, failDownload: false, keyXml: KEY.publicXml, paths: [] } as unknown as Fake;
-  fake.server = http.createServer((req, res) => {
+  fake.server = await serveOnSocket((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
     fake.paths.push(url.pathname);
     if (fake.redirect?.includes(url.pathname)) {
@@ -107,8 +106,7 @@ async function fakeServer(): Promise<Fake> {
       res.end("{}");
     }
   });
-  await new Promise<void>((resolve) => fake.server.listen(0, "127.0.0.1", resolve));
-  fake.base = `http://127.0.0.1:${(fake.server.address() as AddressInfo).port}`;
+  fake.base = `http://${fake.server.host}`;
   return fake;
 }
 
@@ -157,7 +155,7 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
     fs.writeFileSync(path.join(app, "release-signing.pub.xml"), KEY.publicXml);
   });
   afterEach(async () => {
-    for (const f of fakes.splice(0)) await new Promise((r) => f.server.close(r));
+    for (const f of fakes.splice(0)) await f.server.close();
   });
 
   const pointAt = (origin: string, file = path.join(app, "update-from")) => fs.writeFileSync(file, origin);
@@ -490,7 +488,7 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
       // Nobody listens on the port a server had a moment ago.
       const dead = await serve();
       const gone = dead.base;
-      await new Promise((r) => dead.server.close(r));
+      await dead.server.close();
       pointAt(gone);
       for (let i = 0; i < 3; i++) assert.equal((await runUpdater()).status, 0);
       assert.equal(log().length, 1, log().join("\n"));

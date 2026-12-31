@@ -13,13 +13,13 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import * as http from "node:http";
-import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, afterEach, describe, it, mock } from "node:test";
 import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 import { fakeNetwork, reply } from "./fixtures/fake-network.js";
+import { tcpPort } from "./fixtures/free-port.js";
+import { serveOnSocket } from "./fixtures/socket-server.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("test-switched-off-", { home: true });
@@ -65,26 +65,17 @@ const connectedFrames = (id: string) => told.filter((t) => t.id === id && t.conn
 
 /** An HTTP stand-in for ProPresenter, which dials with http.get and so never reaches the fake network; counts what it was asked. */
 const asked: string[] = [];
-const held: net.Socket[] = [];
-const stand = http.createServer((req, res) => {
+const stand = await serveOnSocket((req, res) => {
   asked.push(req.url ?? "");
   if ((req.url ?? "").startsWith("/version")) return void res.end(JSON.stringify({ host_description: "Stand-in" }));
   res.statusCode = 404;
   res.end("{}");
 });
-stand.on("connection", (s) => void held.push(s));
-await new Promise<void>((r) => stand.listen(0, "127.0.0.1", r));
-const standPort = (stand.address() as net.AddressInfo).port;
+const standPort = stand.port;
 /** A port nothing listens on, so a dial is refused. */
-const probe = net.createServer();
-await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
-const closedPort = (probe.address() as net.AddressInfo).port;
-await new Promise<void>((r) => probe.close(() => r()));
+const closedPort = await tcpPort();
 
-after(async () => {
-  for (const s of held) s.destroy();
-  await new Promise<void>((r) => stand.close(() => r()));
-});
+after(() => stand.close());
 
 /** What a refused dial throws from fetch: Node's "fetch failed", with the reason under it. */
 const refusedDial = (): never => {

@@ -1,7 +1,7 @@
 // The held ProPresenter status stream: its framing, its refusal path, and
 // its liveness.
 //
-// Every case runs against a REAL http.createServer on an ephemeral port that
+// Every case runs against a REAL HTTP server on an ephemeral port that
 // speaks ProPresenter's own wire format — chunked, CRLF-framed, `event:` names
 // exactly as 21.3 sends them, and the 1Hz `timer/system_time` heartbeat. The
 // service dials it with `http.request`, so what the stub receives is what a booth
@@ -31,7 +31,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, after, before, describe, it } from "node:test";
-import * as http from "node:http";
+import type * as http from "node:http";
 
 import { propresenterService, propresenterManager } from "./propresenter-service.js";
 import { addBroadcastListener, setSubscriberCheck } from "./broadcaster.js";
@@ -39,6 +39,7 @@ import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 import { SSE_MAX_BUFFER } from "./sse-reader.js";
 import type { ProPresenterStatusDTO } from "../types/stage.js";
 import { recordConsole } from "./fixtures/console-record.js";
+import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { sleep, until } from "./fixtures/within.js";
 
 // The whole file, not per case: the log lines below are asserted on, and a reconnect case
@@ -156,7 +157,7 @@ const PLAYLIST_ITEMS = {
 
 // ── The stub ─────────────────────────────────────────────────────────────────
 
-let server: http.Server;
+let server: SocketServer;
 let port = 0;
 
 /** Every request the stub saw, as "METHOD path". */
@@ -234,7 +235,7 @@ function snapshotBurst(doc: unknown = presentationDoc()): string {
 }
 
 before(async () => {
-  server = http.createServer((req, res) => {
+  server = await serveOnSocket((req, res) => {
     const url = req.url ?? "";
     seen.push(`${req.method} ${url}`);
 
@@ -319,8 +320,7 @@ before(async () => {
     res.writeHead(404);
     res.end();
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  port = (server.address() as { port: number }).port;
+  port = server.port;
 });
 
 after(async () => {
@@ -328,7 +328,7 @@ after(async () => {
   propresenterManager.apply(null, []);
   for (const t of heartbeats) clearInterval(t);
   for (const s of streams) s.destroy();
-  await new Promise<void>((r) => server.close(() => r()));
+  await server.close();
 });
 
 // ── Log capture ──────────────────────────────────────────────────────────────

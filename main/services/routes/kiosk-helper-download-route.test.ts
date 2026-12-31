@@ -10,12 +10,13 @@ import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as http from "node:http";
-import type { AddressInfo } from "node:net";
 import * as path from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 
 import { recordConsole } from "../fixtures/console-record.js";
+import { tcpPort } from "../fixtures/free-port.js";
 import { scratchDir } from "../fixtures/scratch-dir.js";
+import { serveOnSocket, type SocketServer } from "../fixtures/socket-server.js";
 import { testSigningKey } from "../fixtures/test-signing-key.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
@@ -32,9 +33,9 @@ const VERSION = pkgVersion();
 const ZIP = "StageUtilityOutput-arm64.zip";
 const sha = (b: Buffer) => crypto.createHash("sha256").update(b).digest("hex");
 
-let app: http.Server;
+let app: SocketServer;
 let appBase: string;
-let github: http.Server;
+let github: SocketServer;
 let githubBase: string;
 const published = new Map<string, Buffer>();
 let githubHits: string[] = [];
@@ -44,11 +45,8 @@ afterEach(() => {
   assert.deepEqual(routeErrors.splice(0), [], "the route threw");
 });
 
-const listen = (server: http.Server) =>
-  new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)));
-
 before(async () => {
-  app = http.createServer((req, res) => {
+  app = await serveOnSocket((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     kioskDeviceRoutes({ req, res, url, pathname: url.pathname, method: req.method ?? "GET" }).then(
       () => {
@@ -66,7 +64,7 @@ before(async () => {
       },
     );
   });
-  github = http.createServer((req, res) => {
+  github = await serveOnSocket((req, res) => {
     githubHits.push(req.url ?? "");
     const body = published.get(req.url ?? "");
     if (!body) {
@@ -77,13 +75,13 @@ before(async () => {
     res.writeHead(200, { "content-length": body.length });
     res.end(body);
   });
-  appBase = await listen(app);
-  githubBase = await listen(github);
+  appBase = `http://${app.host}`;
+  githubBase = `http://${github.host}`;
 });
 
 after(async () => {
-  await new Promise((r) => app.close(r));
-  await new Promise((r) => github.close(r));
+  await app.close();
+  await github.close();
 });
 
 beforeEach(async () => {
@@ -150,9 +148,7 @@ describe("GET /kiosk/StageUtilityOutput-<arch>.zip", () => {
 
   it("answers 404 naming the problem when there is no internet and no cache", async () => {
     // A port nothing listens on.
-    const dead = http.createServer();
-    const deadBase = await listen(dead);
-    await new Promise((r) => dead.close(r));
+    const deadBase = `http://127.0.0.1:${await tcpPort()}`;
     process.env.STAGE_UTILITY_TEST_RELEASE_BASE = deadBase;
 
     const res = await fetch(`${appBase}/kiosk/${ZIP}`);
@@ -296,14 +292,14 @@ describe("GET /kiosk/install-macos.sh behind TLS", () => {
   // route from a socket that carries that flag, the way an https server's does.
   it("stamps an https address, and an http one when the socket is not encrypted", async () => {
     const serve = (encrypted: boolean) =>
-      http.createServer((req, res) => {
+      serveOnSocket((req, res) => {
         if (encrypted) Object.defineProperty(req.socket, "encrypted", { value: true });
         const url = new URL(req.url ?? "/", "http://localhost");
         void kioskDeviceRoutes({ req, res, url, pathname: url.pathname, method: "GET" });
       });
     const stamped = async (encrypted: boolean) => {
-      const server = serve(encrypted);
-      const base = await listen(server);
+      const server = await serve(encrypted);
+      const base = `http://${server.host}`;
       try {
         const u = new URL(base);
         return await new Promise<string>((resolve, reject) => {
@@ -317,7 +313,7 @@ describe("GET /kiosk/install-macos.sh behind TLS", () => {
             .on("error", reject);
         });
       } finally {
-        await new Promise((r) => server.close(r));
+        await server.close();
       }
     };
     assert.equal(await stamped(true), 'FETCHED_FROM="https://192.0.2.10:8788"');

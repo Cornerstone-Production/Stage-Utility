@@ -18,9 +18,10 @@
 import { strict as assert } from "node:assert";
 import { after, before, describe, test } from "node:test";
 import * as http from "node:http";
-import type { AddressInfo } from "node:net";
 import { recordConsole } from "../fixtures/console-record.js";
+import { tcpPort } from "../fixtures/free-port.js";
 import { FakeSupervisor } from "../fixtures/fake-supervisor.js";
+import { serveOnSocket, type SocketServer } from "../fixtures/socket-server.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-video-proxy-");
@@ -53,11 +54,11 @@ const publish = () => (videoService as unknown as { publish(): Promise<void> }).
 
 const received: { method: string; path: string; headers: http.IncomingHttpHeaders; body: Buffer }[] = [];
 
-let upstream: http.Server;
+let upstream: SocketServer;
 let upstreamPort = 0;
 
 before(async () => {
-  upstream = http.createServer(async (req, res) => {
+  upstream = await serveOnSocket(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
     const body = Buffer.concat(chunks);
@@ -190,10 +191,9 @@ before(async () => {
     res.writeHead(404);
     res.end();
   });
-  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
-  upstreamPort = (upstream.address() as AddressInfo).port;
+  upstreamPort = upstream.port;
 });
-after(() => new Promise<void>((r) => upstream.close(() => r())));
+after(() => upstream.close());
 
 // ── A real Stage Utility server hosting only this one module ──────────────
 //
@@ -207,11 +207,11 @@ after(() => new Promise<void>((r) => upstream.close(() => r())));
 // are actually exercising (a raw client's un-normalized request line still
 // meets this on the way in).
 
-let su: http.Server;
+let su: SocketServer;
 let suPort = 0;
 
 before(async () => {
-  su = http.createServer((req, res) => {
+  su = await serveOnSocket((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       try {
@@ -227,10 +227,9 @@ before(async () => {
       }
     })();
   });
-  await new Promise<void>((r) => su.listen(0, "127.0.0.1", r));
-  suPort = (su.address() as AddressInfo).port;
+  suPort = su.port;
 });
-after(() => new Promise<void>((r) => su.close(() => r())));
+after(() => su.close());
 
 function fetchSu(pathname: string, init?: RequestInit): Promise<Response> {
   return fetch(`http://127.0.0.1:${suPort}${pathname}`, init);
@@ -646,12 +645,8 @@ describe("an unreachable relay", () => {
   let deadPort = 0;
 
   before(async () => {
-    // A port nothing listens on: bind, note the port, close — guaranteed
-    // free and guaranteed to refuse the next connection.
-    const probe = http.createServer();
-    await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
-    deadPort = (probe.address() as AddressInfo).port;
-    await new Promise<void>((r) => probe.close(() => r()));
+    // A port nothing listens on, so the next connection is refused.
+    deadPort = await tcpPort();
 
     videoService.attachRelay(relay, new VersionedSupervisor(), { ...DEFAULT_VIDEO_PORTS, webrtcHttp: deadPort, hls: deadPort }, { on: false, why: null });
     await videoService.reconcileRelay();

@@ -8,9 +8,9 @@
 // Nothing here contacts a real ProPresenter: the stub is a server on an ephemeral port on 127.0.0.1.
 
 import assert from "node:assert/strict";
-import * as http from "node:http";
-import * as net from "node:net";
 import { after, before, describe, it, mock } from "node:test";
+import { tcpPort } from "./fixtures/free-port.js";
+import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { until } from "./fixtures/within.js";
 
@@ -22,29 +22,22 @@ const { setSubscriberCheck } = await import("./broadcaster.js");
 setSubscriberCheck(() => false);
 
 /** Accepts the status subscription and never answers it, so the primary stays CONNECTING. */
-let silent: http.Server;
+let silent: SocketServer;
 let silentPort = 0;
 /** A port nothing listens on, so the dial is refused and the primary reads ERROR. */
 let closedPort = 0;
-const held: net.Socket[] = [];
 
 before(async () => {
-  silent = http.createServer((req) => void req.resume());
-  silent.on("connection", (s) => void held.push(s));
-  await new Promise<void>((r) => silent.listen(0, "127.0.0.1", r));
-  silentPort = (silent.address() as net.AddressInfo).port;
-  const probe = net.createServer();
-  await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
-  closedPort = (probe.address() as net.AddressInfo).port;
-  await new Promise<void>((r) => probe.close(() => r()));
+  silent = await serveOnSocket((req) => void req.resume());
+  silentPort = silent.port;
+  closedPort = await tcpPort();
 });
 
 after(async () => {
   await integrationManager.setEnabled("propresenter", false);
   propresenterService.stop();
   propresenterManager.apply(null, []);
-  for (const s of held) s.destroy();
-  await new Promise<void>((r) => silent.close(() => r()));
+  await silent.close();
 });
 
 const states = (integrationManager as unknown as { states: Map<string, { id: string; enabled: boolean; connection: string; message: string | null; config: Record<string, unknown> }> }).states;

@@ -404,14 +404,6 @@ BASES.push(
     word: "createServer",
     byHandIn: makesHttpServer,
     byHand: [
-      "main/services/integration-test-switched-off.test.ts",
-      "main/services/propresenter-primary-conn.test.ts",
-      "main/services/propresenter-stream.test.ts",
-      "main/services/routes/kiosk-helper-download-route.test.ts",
-      "main/services/routes/video-proxy-listen.test.ts",
-      "main/services/routes/video-proxy-routes.test.ts",
-      "scripts/kiosk-install-macos.test.ts",
-      "scripts/kiosk-windows-update.test.ts",
     ],
     exceptions: {
       "main/services/fixtures/http-fixture.ts": "the shell fake-cloudflare and publish-receiver share: it hands the handler the whole body first",
@@ -431,9 +423,6 @@ BASES.push(
     word: "createServer",
     byHandIn: closesAServerForItsPort,
     byHand: [
-      "main/services/integration-test-switched-off.test.ts",
-      "main/services/propresenter-primary-conn.test.ts",
-      "main/services/routes/video-proxy-routes.test.ts",
       "scripts/update-scripts.test.ts",
     ],
     exceptions: {

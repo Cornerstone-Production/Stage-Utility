@@ -15,7 +15,6 @@ import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as http from "node:http";
 import * as https from "node:https";
 import type { AddressInfo } from "node:net";
 import * as os from "node:os";
@@ -24,6 +23,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
+import { serveOnSocket, type SocketServer } from "../main/services/fixtures/socket-server.js";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { writeShim } from "../main/services/fixtures/write-shim.js";
 
@@ -419,7 +419,7 @@ function makeZip(dir: string, marker: string, version = "1.26.0", extra: (conten
 }
 
 interface Fake {
-  server: http.Server;
+  server: SocketServer;
   base: string;
   /** path -> reply. */
   routes: Map<string, { status?: number; body: Buffer | string }>;
@@ -429,7 +429,7 @@ interface Fake {
 async function fakeHost(): Promise<Fake> {
   const routes = new Map<string, { status?: number; body: Buffer | string }>();
   const hits: string[] = [];
-  const server = http.createServer((req, res) => {
+  const server = await serveOnSocket((req, res) => {
     hits.push(req.url ?? "");
     const r = routes.get(req.url ?? "") ?? routes.get((req.url ?? "").split("?")[0]);
     if (!r) {
@@ -440,8 +440,7 @@ async function fakeHost(): Promise<Fake> {
     res.writeHead(r.status ?? 200);
     res.end(r.body);
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, routes, hits };
+  return { server, base: `http://${server.host}`, routes, hits };
 }
 
 describe("fetching, verifying and swapping the app", { skip: !has("zip") && "zip is not installed" }, () => {
@@ -455,8 +454,8 @@ describe("fetching, verifying and swapping the app", { skip: !has("zip") && "zip
     github = await fakeHost();
   });
   after(async () => {
-    await new Promise((r) => stageServer.server.close(r));
-    await new Promise((r) => github.server.close(r));
+    await stageServer.server.close();
+    await github.server.close();
   });
   beforeEach(() => {
     stageServer.routes.clear();
@@ -1260,7 +1259,7 @@ describe("--check-update", { skip: !(has("zip") && has("unzip") && has("uuidgen"
     uid = (await sh("id -u")).out.trim();
   });
   after(async () => {
-    await new Promise((r) => server.server.close(r));
+    await server.server.close();
   });
   beforeEach(() => {
     server.routes.clear();
@@ -2010,7 +2009,7 @@ describe("the names the installer and the helper share", () => {
 describe("following a redirect while downloading", { skip: !has("openssl") && "openssl is not installed" }, () => {
   let dir: string;
   let tls: https.Server;
-  let plain: http.Server;
+  let plain: SocketServer;
   let base: string;
   let plainBase: string;
 
@@ -2035,15 +2034,14 @@ describe("following a redirect while downloading", { skip: !has("openssl") && "o
         res.end("the file\n");
       }
     });
-    plain = http.createServer((_req, res) => res.end("the file over http\n"));
+    plain = await serveOnSocket((_req, res) => res.end("the file over http\n"));
     await new Promise<void>((resolve) => tls.listen(0, "127.0.0.1", resolve));
-    await new Promise<void>((resolve) => plain.listen(0, "127.0.0.1", resolve));
     base = `https://127.0.0.1:${(tls.address() as AddressInfo).port}`;
-    plainBase = `http://127.0.0.1:${(plain.address() as AddressInfo).port}`;
+    plainBase = `http://${plain.host}`;
   });
   after(async () => {
     await new Promise((r) => tls.close(r));
-    await new Promise((r) => plain.close(r));
+    await plain.close();
   });
 
   /** fetch_to on `url`: whether it got the file, and the reason when it did not. */
