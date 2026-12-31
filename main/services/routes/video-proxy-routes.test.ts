@@ -97,7 +97,16 @@ before(async () => {
     if (req.method === "GET" && (req.url ?? "").startsWith("/cam/index.m3u8")) {
       // Models LL-HLS's blocking playlist reload: the fixture holds the
       // request open until the next part exists.
-      await new Promise((r) => setTimeout(r, 2000));
+      // Ends when the proxy hangs up on this request, too: the hold is a timer, and one left
+      // running keeps the file's process alive for what is left of it after the client is gone.
+      await new Promise<void>((resolve) => {
+        const hold = setTimeout(resolve, 2000);
+        res.once("close", () => {
+          clearTimeout(hold);
+          resolve();
+        });
+      });
+      if (res.destroyed) return;
       res.writeHead(200, { "Content-Type": "application/vnd.apple.mpegurl" });
       res.end("#EXTM3U\n#EXT-X-VERSION:9\n");
       return;
