@@ -4,7 +4,8 @@
 // answering: it stops with nothing of it written, and the rows are written.
 // Once it is replacing a file it cannot stop, and nothing is dropped.
 //
-// Run on a mocked clock (Date and setTimeout), so a deadline passes when the
+// Run on a mocked clock (Date and setTimeout, with performance.now moved along by the
+// same ticks), so a deadline passes when the
 // test ticks it, never in real time. fs is real and wrapped only to hold the
 // work at a chosen call; a promise that must settle is polled with setImmediate.
 // That wait is on real fs work the mocked clock does not drive, so it cannot
@@ -42,6 +43,7 @@ const folderOf = (key: string) => serviceDirName(key, DATE);
 const att = (key: string, n: number) => sampleArchive.recordAttendance(ctxOf(key), { attendance: n, occupancy: n, rawAttendance: n });
 
 const late = Symbol("late");
+const realNow = performance.now.bind(performance);
 /** What `p` settles with, polled for up to `ms` of real time; `late` if it has not. */
 async function within<T>(p: Promise<T>, ms = 30_000): Promise<T | unknown> {
   let done = false;
@@ -50,14 +52,16 @@ async function within<T>(p: Promise<T>, ms = 30_000): Promise<T | unknown> {
     (v) => ((done = true), (out = v)),
     (e: unknown) => ((done = true), (out = e)),
   );
-  const end = performance.now() + ms;
-  while (!done && performance.now() < end) await new Promise((r) => setImmediate(r));
+  const end = realNow() + ms;
+  while (!done && realNow() < end) await new Promise((r) => setImmediate(r));
   return done ? out : late;
 }
 const stillPending = async (p: Promise<unknown>) => (await within(p, 40)) === late;
 
 function clock(t: TestContext) {
-  mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(`${DATE}T15:00:00.000Z`) });
+  const start = Date.parse(`${DATE}T15:00:00.000Z`);
+  mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+  t.mock.method(performance, "now", () => Date.now() - start);
   t.after(() => mock.timers.reset());
 }
 

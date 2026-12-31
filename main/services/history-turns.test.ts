@@ -34,7 +34,13 @@ const recorded = (serviceKey: string) =>
   serviceTimelineStore.upsert(timelineRecord({ serviceKey, serviceDate: DATE, startedAt: `${DATE}T14:00:00.000Z`, endedAt: `${DATE}T15:00:00.000Z`, items: [timelineItem()] }));
 const counted = async (serviceKey: string) => (await serviceTimelineStore.get(serviceKey))?.items[0]?.counted;
 
-const clock = (t: TestContext) => t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(`${DATE}T18:00:00.000Z`) });
+/** What performance.now() answers under clock(): moved by pass() and by a test, never by setTime(), as setting a machine's clock does not move it. */
+let elapsed = 0;
+const clock = (t: TestContext) => {
+  elapsed = 0;
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(`${DATE}T18:00:00.000Z`) });
+  t.mock.method(performance, "now", () => elapsed);
+};
 
 /** Let real file work and its callbacks run; the mocked clock drives none of it. */
 const turns = async (n = 200) => {
@@ -43,6 +49,7 @@ const turns = async (n = 200) => {
 /** Move the clock on in the steps a waiting change looks in. */
 const pass = async (t: TestContext, ms: number) => {
   for (let left = ms; left > 0; left -= 1_000) {
+    elapsed += Math.min(1_000, left);
     t.mock.timers.tick(Math.min(1_000, left));
     await turns(3);
   }
@@ -281,12 +288,44 @@ test("a change whose turn comes after the limit is refused, though nothing looke
   await read.arrived;
   const change = setItemCounted("stalled", "i1", false);
   // As packing a large archive does to the server: the time goes by and no timer runs.
-  t.mock.timers.setTime(Date.now() + 241_000);
+  elapsed += 241_000;
   read.open();
   await assert.rejects(change, { message: HISTORY_BUSY });
   await building;
   assert.equal(await counted("stalled"), undefined);
 });
+
+for (const { name, byMs } of [
+  { name: "back", byMs: -3_600_000 },
+  { name: "forward", byMs: 3_600_000 },
+]) {
+  test(`the server's clock set ${name} an hour does not move the limit on a wait`, { timeout: 20_000 }, async (t) => {
+    recordConsole(t);
+    const K = `clock-${name}`;
+    await recorded(K);
+    const dir = serviceDirPath(K, DATE);
+    await fsp.mkdir(dir, { recursive: true });
+    await fsp.writeFile(path.join(dir, "spl.csv"), "at,dbA\n");
+    clock(t);
+    const read = holdAt(t, "readFile", path.join(dir, "spl.csv"));
+    const building = buildArchive();
+    await read.arrived;
+    const waiting = answer(setItemCounted(K, "i1", false));
+    await pass(t, 9_000);
+    // Between one look and the next being armed: a mocked timer is armed for a time of day, where a real one is not.
+    elapsed += 1_000;
+    t.mock.timers.tick(1_000);
+    t.mock.timers.setTime(Date.now() + byMs);
+    await turns(3);
+    await pass(t, 229_000);
+    assert.equal(waiting.is, null, "refused too soon");
+    await pass(t, 2_000);
+    assert.equal(waiting.is, `409 ${HISTORY_BUSY}`);
+    read.open();
+    await building;
+    assert.equal(await counted(K), undefined);
+  });
+}
 
 test("a change that waited is applied, and says what for", { timeout: 20_000 }, async (t) => {
   const said = recordConsole(t);
@@ -303,8 +342,17 @@ test("a change that waited is applied, and says what for", { timeout: 20_000 }, 
   read.open();
   await Promise.all([exporting, waiting]);
   assert.equal(await counted("logged"), false);
-  await setItemCounted("logged", "i1", true);
   assert.deepEqual(said.matching(/^\[history\] .* waited/), ["[history] an item counted change waited 12 s behind an archive export"]);
+
+  // Asked in the same moment as the export, so before that has its turn: not named after the last one to have had it.
+  said.lines.length = 0;
+  const again = holdAt(t, "readFile", path.join(dir, "spl.csv"));
+  const both = [buildArchive(), setItemCounted("logged", "i1", true)];
+  await again.arrived;
+  await pass(t, 6_000);
+  again.open();
+  await Promise.all(both);
+  assert.deepEqual(said.matching(/^\[history\] .* waited/), ["[history] an item counted change waited 6 s behind another History change"]);
 });
 
 for (const kind of ["export", "import"] as const) {

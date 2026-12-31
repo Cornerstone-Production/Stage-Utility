@@ -336,17 +336,22 @@ function writeStuck(): Refused | null {
   return notWritten(`${stuck.file} of ${service}${stuck.more ? ` and ${plural(stuck.more, "more file", "more files")}` : ""}`);
 }
 
-/** Wait for `p`, or say and throw what `refusal` answers: given how long it has waited: asked now, every second, and once `p` is there. */
-async function waitUnless(what: string, p: Promise<unknown>, refusal: (waitedMs: number) => Refused | null): Promise<void> {
-  const since = Date.now();
+/**
+ * Wait for `p`, and answer how many ms that took. `refusal` is asked at the start,
+ * every second, and once more when `p` is there, each time with the ms waited so
+ * far. The first refusal it gives is logged and thrown. Not timed by the wall
+ * clock: one set back would let a change apply after the browser gave up.
+ */
+async function waitUnless(what: string, p: Promise<unknown>, refusal: (waitedMs: number) => Refused | null): Promise<number> {
+  const since = performance.now();
   for (let there = false; ; there = await settles(p, 1_000)) {
-    const waitedMs = Date.now() - since;
+    const waitedMs = performance.now() - since;
     const refused = refusal(waitedMs);
     if (refused) {
       console.warn(`[history] ${scrub(what)} was refused after waiting ${scrub(Math.round(waitedMs / 1000))} s: ${scrub(refused.message)}`);
       throw refused;
     }
-    if (there) return;
+    if (there) return waitedMs;
   }
 }
 
@@ -360,17 +365,15 @@ async function waitUnless(what: string, p: Promise<unknown>, refusal: (waitedMs:
  * stuck one does not refuse it. That is when a copy is needed most.
  */
 export async function inTurn<R>(what: string, run: () => Promise<R>, readsOnly = false): Promise<R> {
-  const asked = Date.now();
   const behind = turn ?? "another History change";
   let end!: () => void;
   const ended = new Promise<void>((resolve) => (end = resolve));
   const front = new Promise<void>((resolve) => void edits.enqueue(() => (resolve(), ended)));
   try {
-    await waitUnless(what, front, (waitedMs) =>
+    const waitedMs = await waitUnless(what, front, (waitedMs) =>
       (readsOnly ? null : writeStuck()) ?? (waitedMs > holdLimits.queueWaitMs ? new Refused(HISTORY_BUSY, 409) : null),
     );
-    const waitedSec = Math.round((Date.now() - asked) / 1000);
-    if (waitedSec >= 5) console.log(`[history] ${scrub(what)} waited ${scrub(waitedSec)} s behind ${scrub(behind)}`);
+    if (waitedMs >= 5_000) console.log(`[history] ${scrub(what)} waited ${scrub(Math.round(waitedMs / 1000))} s behind ${scrub(behind)}`);
     turn = what;
     return await run().finally(() => {
       turn = null;
