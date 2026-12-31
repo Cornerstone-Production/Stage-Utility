@@ -11,12 +11,15 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { idleReads, layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
+// The canvas draws nothing at a zero-size pane, and jsdom lays nothing out.
+stubSizes({ rect: { width: 1000, height: 600 } });
 (globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 const { render, screen, fireEvent, act } = await appProviders();

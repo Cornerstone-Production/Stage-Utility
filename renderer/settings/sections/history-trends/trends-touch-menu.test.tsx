@@ -7,10 +7,13 @@ import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
 import { installRenderDom } from "../../../test-dom.js";
+import { stubSizes } from "../../../test-fixtures/element-size.js";
 import { appProviders } from "../../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
+// The chart refuses to map a pointer against a zero-width box (see trends-card.test.tsx).
+stubSizes({ rect: { width: 640, height: 217 } });
 
 const { render, act, fireEvent } = await appProviders();
 const { TrendsCard } = await import("./trends-card.js");

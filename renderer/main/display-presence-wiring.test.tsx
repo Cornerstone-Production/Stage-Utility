@@ -15,10 +15,13 @@ import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, settle } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
+/** jsdom does no layout, and the tile sizes its child by MEASURING its body. */
+stubSizes({ clientHeight: 270 });
 
 
 // jsdom ships no EventSource, and a render opens the state stream. This one

@@ -146,8 +146,14 @@ function standsInForStream(file: string, text: string): boolean {
 /** Does the file give the page a ResizeObserver of its own, not the shared one, or take
  *  the page's away? Putting back one read off the global is not either. */
 function standsInForObserver(file: string, text: string): boolean {
-  return replacesGlobal("ResizeObserver", file, text, false, isSharedObserver) || scanSource(file, (node) => ts.isDeleteExpression(node) && nameOf(bare(node.expression)) === "ResizeObserver", text).length > 0;
+  const own = (node: ts.Node): boolean =>
+    (ts.isDeleteExpression(node) && nameOf(bare(node.expression)) === "ResizeObserver") ||
+    (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "setProperty" && isSetPropertyOf(node, new Set(["ResizeObserver"])));
+  return replacesGlobal("ResizeObserver", file, text, false, isSharedObserver) || scanSource(file, own, text).length > 0;
 }
+
+/** `setProperty(target, "name", …)`, the bases' own put-back (layered-property.ts), handed one of `names`. */
+const isSetPropertyOf = (call: ts.CallExpression, names: ReadonlySet<string>): boolean => ts.isStringLiteralLike(call.arguments[1] ?? call) && names.has((call.arguments[1] as ts.StringLiteral).text);
 
 const SIZE_NAMES = new Set(["getBoundingClientRect", "clientWidth", "clientHeight", "offsetWidth", "offsetHeight", "scrollWidth", "scrollHeight"]);
 const SIZE_WORD = /getBoundingClientRect|(client|offset|scroll)(Width|Height)/;
@@ -167,6 +173,7 @@ function sizesByHand(file: string, text: string): boolean {
       file,
       (node) => {
         if (ts.isBinaryExpression(node)) return node.operatorToken.kind === ts.SyntaxKind.EqualsToken && SIZE_NAMES.has(nameOf(bare(node.left)) ?? "");
+        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "setProperty") return isSetPropertyOf(node, SIZE_NAMES);
         if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false;
         return ["defineProperty", "method", "property"].includes(node.expression.name.text) && isSize(node.arguments[1], node.arguments[0]);
       },
@@ -748,6 +755,7 @@ describe("giving the page a ResizeObserver by hand", () => {
     "const g = globalThis as unknown as Record<string, unknown>; delete g.ResizeObserver;",
     'Object.defineProperty(globalThis, "ResizeObserver", { value: Spy, configurable: true });',
     't.mock.property(globalThis, "ResizeObserver", Spy);',
+    'setProperty(globalThis, "ResizeObserver", { value: Spy });',
   ]) {
     it(`is: ${text}`, () => assert.ok(stands(text)));
   }
@@ -761,6 +769,7 @@ describe("giving the page a ResizeObserver by hand", () => {
     "const ro = new ResizeObserver(cb); if (globalThis.ResizeObserver === real) {}",
     "holder.ResizeObserver = Spy;",
     "const RO = FakeResizeObserver.install(t); RO.fire({ width: 1 });",
+    "setProperty(globalThis, key, { value: Spy });",
   ]) {
     it(`is not: ${text}`, () => assert.ok(!stands(text)));
   }
@@ -779,6 +788,7 @@ describe("giving elements a size by hand", () => {
     't.mock.property(el, "scrollWidth", 5);',
     'for (const [prop, px] of [["offsetHeight", 240], ["offsetWidth", 520]] as const) { Object.defineProperty(proto, prop, { get: () => px }); }',
     "const props = { clientWidth: () => w }; for (const [n, get] of Object.entries(props)) Object.defineProperty(proto, n, { get });",
+    'setProperty(Element.prototype, "clientWidth", { get: () => 4 });',
   ]) {
     it(`is: ${text}`, () => assert.ok(sizes(text)));
   }
@@ -793,6 +803,7 @@ describe("giving elements a size by hand", () => {
     "// Element.prototype.getBoundingClientRect = function () {};",
     `const doc = 'el.clientWidth = 4; Object.defineProperty(el, "clientWidth", {})';`,
     'mock.method(client, "get", stub);',
+    'setProperty(el, name, { value: 1 }); setProperty(el, "title", { value: 1 });',
   ]) {
     it(`is not: ${text}`, () => assert.ok(!sizes(text)));
   }

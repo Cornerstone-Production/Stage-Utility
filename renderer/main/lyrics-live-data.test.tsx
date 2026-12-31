@@ -13,12 +13,15 @@ import { after, afterEach, describe, test, type TestContext } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { WORDS, lyricsStatus } from "../test-fixtures/lyrics-status.js";
 
 const teardown = installRenderDom({ clientHeight: 240 });
+// The Readout sizes itself from its own box, which jsdom leaves at 0.
+stubSizes({ offsetHeight: 240, offsetWidth: 520 });
 (globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 const { render, act, cleanup } = await appProviders();
