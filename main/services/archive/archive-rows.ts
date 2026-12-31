@@ -89,10 +89,10 @@ export class RawRows {
   }
 }
 
-/** The text of each raw file of `base` in `dir`, in roll order. */
-export async function rawTexts(dir: string, base: string): Promise<string[]> {
+/** The text of each raw file of `base` in `dir`, in roll order, but for the names `skip` says. */
+export async function rawTexts(dir: string, base: string, skip = (_name: string) => false): Promise<string[]> {
   const out: string[] = [];
-  for (const name of await rolledFiles(dir, base)) out.push(await rawText(dir, name));
+  for (const name of await rolledFiles(dir, base)) if (!skip(name)) out.push(await rawText(dir, name));
   return out;
 }
 

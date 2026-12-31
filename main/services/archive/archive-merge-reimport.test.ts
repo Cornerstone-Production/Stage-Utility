@@ -5,7 +5,7 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { test } from "node:test";
+import { beforeEach, test } from "node:test";
 import { recordConsole } from "../fixtures/console-record.js";
 import { splRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
@@ -227,4 +227,123 @@ test("a merged-away service's baptism sessions are left out with it, and counted
   const { done } = await leftOutBy(zip, "merge", said);
   assert.deepEqual([done.leftOut.find((l) => l.serviceKey === "ba")?.newBaptismSessions, done.baptismSessionsAdded], [1, 0]);
   assert.deepEqual((await baptismStore.listSessions()).map((s) => [s.id, s.serviceKey]), [["b-moved", "bt"]]);
+});
+
+// Each test starts with no service: rows are looked for in every one of the date, and
+// services that begin at one minute have some rows alike.
+beforeEach(async () => forget(...new Set((await Promise.all([attendanceStore, splHistoryStore, serviceTimelineStore].map((store) => store.list()))).flat().map((r) => r.serviceKey))));
+
+const MODES = ["skip", "merge", "replace"] as const;
+const file = (key: string, name: string) => path.join(M.dirOf(key), name);
+const notWritten = (key: string, name: string, holder: string) => `[archive] import: did not write 2026-09-20_${key}/${name}: every row of it is in ${holder} here already.`;
+
+for (const mode of MODES) {
+  test(`${mode}: a service merged on another server, and exported half-merged, where this one still has the two apart: every row once`, async (t) => {
+    const said = recordConsole(t);
+    const [a, into] = [`w-${mode}-a`, `w-${mode}-t`];
+    await M.recorded(into, 0);
+    await M.recorded(a, 20);
+    const want = await M.rowsIn(a, into);
+    // Its sound moved, the rest not: the archive has A without it, and T with it.
+    const stop = await M.onFsCall(["rename"], [a, into], async (call) => (call.text.startsWith(`rename ${a}/attendance.csv`) ? Promise.reject(M.errno("EIO")) : call.act()), () => M.merge(a, into));
+    assert.equal(stop.status, 500, "setup: the merge was to stop");
+    const half = await buildArchive();
+    assert.equal((await M.merge(a, into)).status, 200);
+    const whole = await buildArchive();
+    for (const [what, zip] of [["half", half], ["whole", whole]] as const) {
+      await forget(a, into);
+      await setMark(a, () => undefined);
+      await M.recorded(into, 0, { title: "Here" });
+      await M.recorded(a, 20, { title: "Here too" });
+      for (let run = 0; run < 2; run++) {
+        said.lines.length = 0;
+        const done = await importArchive(zip, { mode });
+        assert.deepEqual([done.rawFilesFailed, done.leftOut.filter((l) => l.serviceKey === a)], [[], []]);
+        assert.deepEqual(await M.rowsIn(a, into), want, `${what}, import ${run + 1}`);
+        // Under Keep mine neither service is written, so there is nothing to say.
+        const lines = said.matching("did not write").filter((l) => l.includes("/spl."));
+        if (run === 0 && what === "whole") assert.deepEqual(lines, mode === "skip" ? [] : [notWritten(into, "spl.101.csv", a), notWritten(into, "spl.102.csv", a)]);
+      }
+    }
+  });
+}
+
+test("a second file whose rows this machine has in its first is not brought back, whatever the choice, and is not said to be missing", async (t) => {
+  const said = recordConsole(t);
+  await M.recorded("ft", 0, { raw: { "spl.csv": `at,itemId,item,dbA\n${M.at(0)},i,x,80\n`, "spl.2.csv": `at,itemId,item,dbA,dbC\n${M.at(1)},i,x,81,60\n` } });
+  const zip = await buildArchive();
+  // As a merge by v1.31.1 and older left it: one file, its columns widened.
+  const folded = `at,itemId,item,dbA,dbC\n${M.at(0)},i,x,80,\n${M.at(1)},i,x,81,60\n`;
+  await fs.writeFile(file("ft", "spl.csv"), folded);
+  await fs.rm(file("ft", "spl.2.csv"));
+  for (const mode of MODES) {
+    said.lines.length = 0;
+    const before = (await inspectArchive(zip)).identicalMissingFiles;
+    const done = await importArchive(zip, { mode });
+    assert.deepEqual([before, done.filled.includes("ft"), await M.filesIn("ft")], [0, false, { "ft/spl.csv": folded }], mode);
+  }
+  // Replaced, its first file is the archive's, without the second's rows: both are written.
+  await serviceTimelineStore.upsert({ ...(await serviceTimelineStore.get("ft"))!, planTitle: "Edited" });
+  await importArchive(zip, { mode: "replace" });
+  assert.deepEqual(await M.rowsIn("ft"), [`spl {"at":"${M.at(0)}","dbA":"80","item":"x","itemId":"i"}`, `spl {"at":"${M.at(1)}","dbA":"81","dbC":"60","item":"x","itemId":"i"}`]);
+  assert.deepEqual(Object.keys(await M.filesIn("ft")), ["ft/spl.2.csv", "ft/spl.csv"]);
+});
+
+// The only copy of the rows here is in a file the same import replaces, later on.
+test("replace: a numbered file is written when the file here that holds its rows is replaced by the same import", async (t) => {
+  recordConsole(t);
+  await M.recorded("pt", 0);
+  await M.recorded("pz", 20);
+  assert.equal((await M.merge("pz", "pt")).status, 200);
+  // Recorded again under its key since, as other rows.
+  await M.recorded("pz", 90, { raw: { "spl.csv": `at,itemId,item,dbA\n${M.at(91)},later,x,1\n` } });
+  const [zip, want] = [await buildArchive(), await M.rowsIn("pz", "pt")];
+  await forget("pz", "pt");
+  await setMark("pz", () => undefined);
+  await M.recorded("pt", 0, { title: "Here" });
+  await M.recorded("pz", 20, { title: "Here too", raw: { "spl.csv": `at,itemId,item,dbA\n${M.at(20)},pz0,x,80\n${M.at(3)},,x,70\n${M.at(3)},,x,70\n` } });
+  await importArchive(zip, { mode: "replace" });
+  assert.deepEqual(await M.rowsIn("pz", "pt"), want);
+});
+
+test("a numbered file with anything of its own is written: a row, a second copy of one, or a header alone", async (t) => {
+  const said = recordConsole(t);
+  const [head, row, twin] = ["at,itemId,item,dbA\n", `${M.at(1)},i,x,1\n`, `${M.at(2)},i,x,2\n`];
+  await M.recorded("st", 0, { raw: { "spl.csv": `${head}${M.at(0)},i,x,0\n`, "spl.101.csv": head + row + twin, "spl.102.csv": head + row + row, "spl.103.csv": head, "spl.104.csv": head + row } });
+  const want = (await M.filesIn("st"));
+  const zip = await buildArchive();
+  for (const n of [101, 102, 103, 104]) await fs.rm(file("st", `spl.${n}.csv`));
+  await M.recorded("sa", 20, { raw: { "spl.csv": head + row } });
+  await importArchive(zip, { mode: "skip" });
+  delete want["st/spl.104.csv"];
+  assert.deepEqual(await M.filesIn("st"), want);
+  assert.deepEqual(said.matching("did not write"), [notWritten("st", "spl.104.csv", "sa")]);
+});
+
+// Only a merge makes a file by another name: a service's first files, and a new service's, are its own.
+test("a first file, and any file of a new service, is written though another service here has its rows", async (t) => {
+  const said = recordConsole(t);
+  const [head, row] = ["at,itemId,item,dbA\n", `${M.at(1)},i,x,1\n`];
+  await M.recorded("qt", 0, { raw: { "spl.csv": head + row } });
+  await M.recorded("qn", 0, { raw: { "spl.2.csv": head + row } });
+  const [zip, want] = [await buildArchive(), await M.filesIn("qt", "qn")];
+  await fs.rm(file("qt", "spl.csv"));
+  await forget("qn");
+  await M.recorded("qa", 0, { raw: { "spl.csv": head + row } });
+  await importArchive(zip, { mode: "skip" });
+  assert.deepEqual([await M.filesIn("qt", "qn"), said.matching("did not write")], [want, []]);
+});
+
+test("a numbered file that cannot be compared, as another recording's does not read, is not written and is said, and the next import settles it", async (t) => {
+  recordConsole(t);
+  const text = `at,itemId,item,dbA\n${M.at(1)},i,x,1\n`;
+  await M.recorded("yt", 0, { raw: { "spl.101.csv": text } });
+  const zip = await buildArchive();
+  await fs.rm(file("yt", "spl.101.csv"));
+  await M.recorded("ya", 20, { raw: { "spl.csv": text } });
+  const done = await M.onFsCall(["readFile"], ["ya"], async () => Promise.reject(M.errno("EIO")), () => importArchive(zip, { mode: "skip" }));
+  assert.deepEqual(done.rawFilesFailed.map((f) => [f.file, f.reason]), [["2026-09-20_yt/spl.101.csv", "spl.csv in archive folder 2026-09-20_ya could not be read (EIO)"]]);
+  assert.deepEqual(Object.keys(await M.filesIn("yt")), []);
+  const next = await importArchive(zip, { mode: "skip" });
+  assert.deepEqual([next.rawFilesFailed, Object.keys(await M.filesIn("yt", "ya"))], [[], ["ya/spl.csv"]]);
 });

@@ -280,6 +280,15 @@ server without either service. If the two could not be compared it says that is 
 known. Deleting the target releases the service merged into it, and so does
 recording it again: it is then imported like any other.
 
+A merge gives files new numbers, so an archive can hold a raw file this machine has under
+another name, or in another service: `spl.101.csv` of a service merged on another server,
+where this one still has the two apart. A numbered file missing here, of a service
+already here, is not written when one service of that date has every row of it, counting
+copies, in files the import is not replacing. An `[archive] import: did not write` line
+names the file and where its rows are. One that cannot be compared, because a raw file
+here does not read, is listed with the files that could not be written; import again once
+it reads.
+
 A server knows only the merges made since it began to remember them, in
 `history-merges.json`. For a merge made by v1.33 or older, or on another server, **do
 not import an archive from before it**: the service merged away arrives as new, while

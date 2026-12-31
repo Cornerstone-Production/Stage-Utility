@@ -6,7 +6,7 @@ import { errorMessage } from "../errors.js";
 import { scrub, scrubCause } from "../scrub.js";
 import type { ArchiveServiceMeta } from "./archive-bundle.js";
 import { serviceDirPath } from "./archive-paths.js";
-import { ARCHIVE_SOURCES, isRawFile, RawRows, rawTexts } from "./archive-rows.js";
+import { ARCHIVE_SOURCES, isRawFile, RawRows, rawTexts, rollIndex } from "./archive-rows.js";
 import type { UnpackedArchive } from "./archive-unzip.js";
 import { mergedInto } from "./merge-marks.js";
 import * as path from "node:path";
@@ -50,6 +50,24 @@ async function readingsNotIn(serviceKey: string, serviceDate: string, s: Archive
     console.warn(`[archive] import: could not compare the archive's ${scrub(s.serviceKey)} with ${scrub(serviceKey)}: ${scrubCause(errorMessage(err))}`);
     return null;
   }
+}
+
+/**
+ * The one recording of its date here that has every row of this numbered file already,
+ * for a service here: its rows are here under another name or, merged on the server the
+ * archive is from and not on this one, in another recording. Null when none has, and for
+ * any other file. `writtenOver`: a file this import puts the archive's own over, so its
+ * rows are not counted on to stay. Throws when a file here cannot be read.
+ */
+export async function rowsAlreadyIn(name: string, s: ArchiveServiceMeta, files: UnpackedArchive, here: ServicesHere, writtenOver = (_serviceKey: string, _name: string) => false): Promise<string | null> {
+  const base = ARCHIVE_SOURCES.find((b) => isRawFile(path.basename(name), b));
+  if (!base || rollIndex(path.basename(name), base) === 1 || !here.has(s.serviceKey)) return null;
+  const text = new TextDecoder().decode(await files.read(name));
+  for (const [key, { serviceDate }] of here) {
+    if (serviceDate !== s.serviceDate) continue;
+    if (await new RawRows(await rawTexts(serviceDirPath(key, serviceDate), base, (file) => writtenOver(key, file))).holds([text])) return key;
+  }
+  return null;
 }
 
 /** The text of each raw file of `base` the archive holds for `s`. */

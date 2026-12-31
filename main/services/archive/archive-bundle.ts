@@ -64,7 +64,7 @@ import {
   recordingOpen,
   type RecordingOpen,
 } from "../history-edit.js";
-import { heldInAnother, type HeldInAnother } from "./import-merges.js";
+import { heldInAnother, rowsAlreadyIn, type HeldInAnother } from "./import-merges.js";
 import { partWayMerges, partWayServices } from "./merge-marks.js";
 import { closeOpenRecords, repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
@@ -180,14 +180,15 @@ function sessionServices(sessions: BaptismSession[], services: ArchiveServiceMet
   return [...out.values()];
 }
 
-/** Whether the archive holds a raw file of `s` this machine does not have: what an identical service takes. */
-async function lacksARawFile(files: Bundle["files"], s: ArchiveServiceMeta): Promise<boolean> {
+/** Whether the archive holds a raw file of `s` this machine does not have, nor its rows (`isHere`): what an identical service takes. */
+async function lacksARawFile(files: Bundle["files"], s: ArchiveServiceMeta, isHere: (name: string, s: ArchiveServiceMeta) => Promise<string | null>): Promise<boolean> {
   if (!s.dir) return false;
   const dirName = serviceDirName(s.serviceKey, s.serviceDate);
   for (const name of files.names()) {
     if (!name.startsWith(`archive/${s.dir}/`)) continue;
     const dest = rawDestination(name, dirName, true);
-    if (dest && !(await fileExists(dest))) return true;
+    // One that cannot be compared is lacking: the import tries it, and says why it could not.
+    if (dest && !(await fileExists(dest)) && !(await isHere(name, s).catch(() => null))) return true;
   }
   return false;
 }
@@ -647,6 +648,7 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
   const openServices: ImportPlan["openServices"] = [];
   const asked = new Set<string>();
   const merging = await partWayServices();
+  const isHere = (name: string, s: ArchiveServiceMeta) => rowsAlreadyIn(name, s, bundle.files, local);
   const concerned = [...services, ...sessionServices(freshSessions, services)];
   const elsewhere = await heldInAnother(concerned, bundle.files, local, merging);
   const byServiceKey = new Map(services.map((s) => [s.serviceKey, s]));
@@ -664,7 +666,7 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
     if (!entry) continue;
     const isNew = !local.has(s.serviceKey);
     const differing = !isNew && differs(s.serviceKey);
-    const inEveryMode = entry.reason === "merging" || isNew || sessions > 0 || (!differing && (await lacksARawFile(bundle.files, s)));
+    const inEveryMode = entry.reason === "merging" || isNew || sessions > 0 || (!differing && (await lacksARawFile(bundle.files, s, isHere)));
     if (inEveryMode || differing) openServices.push({ ...entry, inEveryMode });
   }
   // An open one is in openServices already, as left out.
@@ -672,7 +674,7 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
   const missingFiles = new Set<string>();
   for (const s of present) {
     const open = openServices.some((o) => o.serviceKey === s.serviceKey);
-    if (!differs(s.serviceKey) && !open && (await lacksARawFile(bundle.files, s))) missingFiles.add(s.serviceKey);
+    if (!differs(s.serviceKey) && !open && (await lacksARawFile(bundle.files, s, isHere))) missingFiles.add(s.serviceKey);
   }
   const identicalMissingFiles = missingFiles.size;
 
@@ -1083,6 +1085,10 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // destination is recomputed by serviceDirName, so a crafted manifest cannot
   // walk out of the archive root.
   const namesOf = (s: (typeof services)[number]) => [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`));
+  const inArchive = new Set(files.names());
+  const dirIn = new Map(services.map((s) => [s.serviceKey, s.dir]));
+  const isHere = (name: string, s: ArchiveServiceMeta) =>
+    rowsAlreadyIn(name, s, files, local, (key, file) => replace.has(key) && !leftOut.has(key) && inArchive.has(`archive/${dirIn.get(key)}/${file}`));
   // Each service's folder is held while its files are written: a row the
   // recorder appended between the read of a file below and its write was
   // written over. One at a time, so a folder is held for its own files only.
@@ -1112,7 +1118,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
       const names = namesOf(s);
       const dirName = serviceDirName(s.serviceKey, s.serviceDate);
       // Held only when something is missing: a normal import of a service already here holds nothing.
-      const missing = isTouched || (await lacksARawFile(files, s));
+      const missing = isTouched || (await lacksARawFile(files, s, isHere));
       // No await between the open check and withHold, which takes the hold before its first.
       if (missing && admit(s)) {
         let filled = 0;
@@ -1128,6 +1134,28 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
                 }
                 // Asked again under the hold: nothing can write the folder now.
                 if (!(await writes(s.serviceKey, dest))) continue;
+                const notWritten = (err: unknown, keptHere: boolean) => {
+                  // Raw-file failures are returned, not thrown: the import goes on to the records.
+                  const reason = replyText(errorMessage(err));
+                  // `dest` carries a bundle-supplied name: scrubbed, and kept out of the
+                  // format string (a `%s` would consume the reason).
+                  console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubCause(scrubError(err))})`);
+                  rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason, ...(keptHere ? { keptHere: true as const } : {}) });
+                };
+                if (!(await fileExists(dest))) {
+                  try {
+                    const holder = await isHere(name, s);
+                    if (holder !== null) {
+                      attempted.add(name);
+                      console.log(`[archive] import: did not write ${scrub(path.relative(archiveRoot(), dest))}: every row of it is in ${scrub(holder)} here already.`);
+                      continue;
+                    }
+                  } catch (err) {
+                    attempted.add(name);
+                    notWritten(err, false);
+                    continue;
+                  }
+                }
                 // From the read of the file here to its rename, a row let in would be written over.
                 sampleArchive.beginWrite(dest);
                 attempted.add(name);
@@ -1137,12 +1165,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
                   await importRawFile(files, name, dest, merge.has(s.serviceKey));
                   if (!isTouched) filled++;
                 } catch (err) {
-                  // Raw-file failures are returned, not thrown: the import goes on to the records.
-                  const reason = replyText(errorMessage(err));
-                  // `dest` carries a bundle-supplied name: scrubbed, and kept out of the
-                  // format string (a `%s` would consume the reason).
-                  console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubCause(scrubError(err))})`);
-                  rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason, ...(keptHere ? { keptHere: true as const } : {}) });
+                  notWritten(err, keptHere);
                 } finally {
                   sampleArchive.endWrite();
                 }
