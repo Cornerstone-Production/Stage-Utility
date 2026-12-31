@@ -76,27 +76,28 @@ export function DeviceTile({
         )}
         {starting && <Loader2Icon aria-hidden="true" className="relative size-5 animate-spin text-fg-subtle" />}
       </button>
-      {/* A long name takes a second line: the state and the arrows stay beside it. */}
+      {/* The arrows stay beside a name of any length. A narrow tile puts the state under it. */}
       <div className="flex items-center gap-2.5">
-        <span data-wall="caption" className="mr-auto grid min-w-0">
-          <strong className="text-[14px] leading-[19px] font-semibold [overflow-wrap:anywhere]">{device.name}</strong>
-          {device.site && <span className="text-footnote text-fg-muted">{device.site}</span>}
-        </span>
-        <span data-wall="caption" className="flex shrink-0 items-center gap-2.5">
-          <span className="flex flex-col items-end gap-x-2 gap-y-0.5 @min-[260px]/tile:flex-row @min-[260px]/tile:items-center">
+        <div className="flex min-w-0 flex-1 flex-col gap-x-2.5 gap-y-1 @min-[260px]/tile:flex-row @min-[260px]/tile:items-center">
+          <span data-wall="caption" className="mr-auto grid min-w-0">
+            <strong className="text-[14px] leading-[19px] font-semibold [overflow-wrap:anywhere]">{device.name}</strong>
+            {device.site && <span className="text-footnote text-fg-muted">{device.site}</span>}
+          </span>
+          <span data-wall="caption" className="mr-auto flex shrink-0 items-center gap-2 @min-[260px]/tile:mr-0">
             <Pill tone={tone}>{label}</Pill>
             {startedAt && device.state === "live" && <span className="font-mono text-footnote tabular-nums">{clock((now - Date.parse(startedAt)) / 1000)}</span>}
           </span>
-          <button
-            type="button"
-            onClick={onLarge}
-            aria-pressed={large}
-            aria-label={large ? "Show all" : `Make ${device.name} large`}
-            className="touch-target-y rounded-[7px] px-1.5 py-1 text-fg-muted hover:bg-fill-hover focus-visible:outline-2 focus-visible:outline-focus aria-pressed:bg-fill aria-pressed:text-accent-soft-fg"
-          >
-            <Maximize2Icon aria-hidden="true" className="size-[18px]" />
-          </button>
-        </span>
+        </div>
+        <button
+          type="button"
+          data-wall="caption"
+          onClick={onLarge}
+          aria-pressed={large}
+          aria-label={large ? "Show all" : `Make ${device.name} large`}
+          className="touch-target-y shrink-0 rounded-[7px] px-1.5 py-1 text-fg-muted hover:bg-fill-hover focus-visible:outline-2 focus-visible:outline-focus aria-pressed:bg-fill aria-pressed:text-accent-soft-fg"
+        >
+          <Maximize2Icon aria-hidden="true" className="size-[18px]" />
+        </button>
       </div>
     </div>
   );

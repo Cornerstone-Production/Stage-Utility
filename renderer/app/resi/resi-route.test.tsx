@@ -31,10 +31,11 @@ const teardown = installRenderDom({ matchMedia: true });
 window.matchMedia = ((query: string) => ({ matches: query === "(any-pointer: fine)", media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 
 /** What the preview wall has set moving: jsdom lays nothing out and has no animate(). */
-let moved: { el: Element; from: Keyframe }[] = [];
+let moved: { el: Element; from: Keyframe; cancelled: boolean }[] = [];
 window.Element.prototype.animate = function (this: Element, frames: Keyframe[]) {
-  moved.push({ el: this, from: frames[0]! });
-  return { cancel() {} };
+  const move = { el: this, from: frames[0]!, cancelled: false };
+  moved.push(move);
+  return { cancel: () => void (move.cancelled = true) };
 } as never;
 
 const { appProviders } = await import("../../test-fixtures/app-providers.js");
@@ -317,11 +318,13 @@ test("the wall travels when a picture is made large or put back, and holds still
 
   await press("Make Flint Encoder large");
   assert.deepEqual([start()?.transform, start()?.zIndex], ["translate(0px, 0px) scale(0.3333333333333333)", 1]);
-  // Three devices, each a picture and the two halves of its caption, and the wall itself.
-  assert.equal(moved.length, 10);
+  // Three devices, each a picture, a name, a state and its arrows, and the wall itself.
+  assert.equal(moved.length, 13);
 
+  const first = moved as { cancelled: boolean }[];
   moved = [];
   await press("Show all");
+  assert.ok(first.every((m) => m.cancelled), "a move still running was measured as if it were where things rest");
   assert.deepEqual([start()?.transform, start()?.zIndex], ["translate(0px, 0px) scale(3)", undefined]);
 
   moved = [];

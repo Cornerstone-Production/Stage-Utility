@@ -37,10 +37,10 @@ export function useWallMotion(wall: RefObject<HTMLElement | null>, shape: unknow
     const el = wall.current;
     const from = seen.current;
     seen.current = null;
-    if (!el || !from) return;
     // The new places are measured at rest.
     for (const a of running.current) a.cancel();
     running.current = [];
+    if (!el || !from) return;
     const css = getComputedStyle(el);
     const timing = { duration: tokenMs(css.getPropertyValue("--motion-settled")), easing: css.getPropertyValue("--motion-ease").trim() };
     // Every place is read before anything moves.
