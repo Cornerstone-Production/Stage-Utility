@@ -14,6 +14,7 @@
 // A new store belongs here as well as in its own module. The registry test fails
 // if the two disagree, so this cannot quietly fall behind.
 
+import "./archive/merge-marks.js";
 import "./attendance-store.js";
 import "./automation-log.js";
 import "./automation-once-store.js";

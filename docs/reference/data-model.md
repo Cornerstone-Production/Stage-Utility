@@ -422,6 +422,7 @@ class means for backups.
 | `bar-config.json` | config | The [context bar](../features/context-bar.md)'s desktop items and order, and the phone's own set (`mobileItems`; empty means the phone follows the desktop bar) |
 | `checklist-ticks.json` | runtime | Which checklist rows are ticked, per plan |
 | `history-milestones.json` | config | The dated marks on the Trends chart |
+| `history-merges.json` | runtime | The History merges this server began and finished, one entry per merged-away recording, with `undone`, a time, once an import set the target's record to that of an archive from before the merge. While one is part-way both its recordings are [locked](../data-archive.md#a-merge-that-stopped-part-way) |
 | `home-snoozes.json` | runtime | What is snoozed on Home's [Needs attention](../features/operator-app.md#needs-attention); cleared when a service starts |
 | `host-names-seen.json` | runtime | Every host name the server has been reached by |
 | `host-names.json` | config | The host names Settings > Advanced > Host names accepts or has dismissed |

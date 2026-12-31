@@ -753,6 +753,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`), `addZonedDays` (the same clock time n civil days on) |
 | `main/services/app-version.ts` | What version is running? (`package.json` in a checkout, the `VERSION` file in a packaged install, read once at start-up, since a failed update leaves the new one on disk under the old code; a bundle's `appVersion` stamp is this) | `pkgVersion` |
 | `main/services/archive/archive-zip.ts` | Packing files into a zip off the main thread, one an import and an ordinary unzip both read | `packZip` |
+| `main/services/archive/merge-marks.ts` | Is this recording part-way through a History merge, so that nothing else may change its raw files or take a record of it away? Which recording was one merged away into? | `partWayServices` (the services), `partWayMerges` (the merges), `mergedInto` (through every merge since), `finishedMerges` (each one merged away, with those it led to), `markRecordsSet` (an import sets a target's records: do they still hold what was merged into it?); all throw while the marks file cannot be read |
 | `main/services/archive/merge-records.ts` | Which run of one recording is the same run in another; two recordings' runs merged with both sides' item time corrections (History's merge and an import's); would the edit route take this correction: does it leave its run a span, inside the record's window, and which of a record's corrections pass both (the last step before a merge writes them)? | `pairRuns`, `mergeRunsKeepingCorrections`, `correctionFits`, `correctionInWindow`, `correctionsTheRecordTakes` |
 | `main/services/automation-param-validation.ts` | Is a rule, condition or action filled in well enough to run? And comma-separated text as a list (a multi-enum param, the ids of `?screens=a,b`) | `ruleIssues`, `validateParams`, `choiceList` |
 | `main/services/broadcaster.ts` | Is anyone watching this SSE channel? | `channelHasSubscribers` |
@@ -807,7 +808,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/slug.ts` | Text to a slug | `slugText` |
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
 | `main/services/timecode.ts` | A device's `HH:MM:SS.mmm` as milliseconds | `timecodeToMs` |
-| `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry; whether a promise settles within a time | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs`, `settles` |
+| `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry; whether a promise settles within a time; letting other work run between pieces of a long job | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs`, `settles`, `ioTurn` |
 | `main/services/uid.ts` | A new id in the browser (the renderer imports it as `@main/services/uid`) | `uid` |
 | `main/services/video/bundle-feeds.ts` | What an import does with each video feed in a file of views: used, added under which id and name, or left to the feed here (the review and the import both ask it) | `planBundleFeeds`, `toBundleFeed` |
 | `main/services/video/feed-secrets.ts` | What happens to a video feed's stored password when the feed is added, edited or imported (keep, clear, mint or set), and the shape of a push password | `secretChange`, `generatePushPassword`, `PUSH_PASSWORD_FORMAT` |
@@ -863,6 +864,7 @@ for one here and in the table above before writing setup.
 | The network, on the server or in the browser | `fakeNetwork` (`main/services/fixtures/fake-network.ts`) |
 | Planning Center, under its client | `stubPcoRequest` (`main/services/fixtures/pco-request.ts`) |
 | A recorded service, as the History stores keep it (timeline, people counts, sound levels, a baptism session) | `timelineRecord`, `attendanceRecord`, `splRecord`, `baptismSession` (`main/services/fixtures/history-records.ts`) |
+| Recorded services with raw files, a History merge of them, and a stop at any file call it makes | `recorded`, `rowsIn`, `merge`, `onFsCall` (`main/services/fixtures/merge-pair.ts`) |
 | A temporary folder | `scratchDir` (`main/services/fixtures/scratch-dir.ts`) |
 | A data directory | `tempDataDir` (`main/services/fixtures/temp-data-dir.ts`) |
 | A program a script under test runs | `writeShim` (`main/services/fixtures/write-shim.ts`) |

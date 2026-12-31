@@ -131,6 +131,16 @@ describe("process exit paths", () => {
     );
     assert.equal(atLoad.length, 1, "server.ts must call sampleArchive.recoverExitRows() once, as it loads");
   });
+
+  it("server.ts waits for that before anything can record a row or keep one", () => {
+    // It rewrites the file it reads, so a row kept in it meanwhile (keepUnwritten,
+    // on a stop) would be lost. Nothing has started, and no stop is handled, until it is done.
+    const awaited = scanSource("server.ts", (n) => ts.isAwaitExpression(n) && n.expression.getText().startsWith("sampleArchive.recoverExitRows()"));
+    assert.equal(awaited.length, 1, "server.ts must await sampleArchive.recoverExitRows()");
+    const begins = scanSource("server.ts", (n) => ts.isCallExpression(n) && /^(exitOnSignals|\w+\.(init|start|on\w+))$/.test(n.expression.getText()) && !hasFunctionAncestor(n));
+    assert.ok(begins.length > 5, "the scan found nothing that starts");
+    assert.deepEqual(begins.filter((b) => b.node.pos < awaited[0]!.node.pos).map((b) => b.at), [], "started before the kept rows were written");
+  });
 });
 
 // Every reference to a member or function that restarts this server, or starts an

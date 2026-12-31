@@ -150,6 +150,8 @@ const EXPECTED_RUNTIME = [
   "automation-once-per-service.json",
   "baptism.json",
   "checklist-ticks.json",
+  // Which History merges THIS machine began and finished.
+  "history-merges.json",
   // Which one-time repairs of THIS machine's history have run.
   "history-repairs.json",
   // Which Needs attention problems were snoozed this week.

@@ -2,574 +2,367 @@
 // docs/data-archive.md tells the operator to): is each recorded row in the
 // target once, more than once, or gone?
 //
-// Driven from mergeServiceRecords, the function the POST /api/history/merge
-// route calls, through the real stores and the real files in a temp data dir.
-// fs is patched only to make one step fail (the pattern archive-merge.test.ts
-// and archive-hold-merge.test.ts use); no production seam is added.
-//
-// Timers: the hold's deadlines (holdLimits: queue wait, merge start, per
-// imported service, the slow-hold warning) are shortened to SHORT_MS below, and
-// each case waits SETTLE_MS (past the longest of them) after its last merge
-// before it counts, then flushes the archive. Recorders stay idle: no row is
-// recorded during any merge, so nothing is parked and nothing writes later.
-//
-// A restart between the failed attempt and the retry is not driven here (the
-// stores and the archive are module singletons). Each case checks instead that
-// the failed attempt left no exit spill file, so start-up recovery
-// (recoverExitRows) has nothing to replay and a restarted retry reads the same
-// files this one does.
+// Driven from the POST /api/history/merge route, through the real stores and the real
+// files in a temp data dir. fs is patched only to make one call fail, before it acts or
+// after. A stop that ends the process is archive-merge-exit.test.ts, and what changes
+// between a stop and the retry archive-merge-between.test.ts.
 
 import assert from "node:assert/strict";
-import { test, mock, after } from "node:test";
-import { syncBuiltinESMExports } from "node:module";
+import { mock, test } from "node:test";
 import fsp from "node:fs/promises";
 import * as path from "node:path";
 
-import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord } from "../fixtures/history-records.js";
-import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { recordConsole } from "../fixtures/console-record.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("archive-merge-retry-", { home: true });
 
-const { sampleArchive, holdLimits, ARCHIVE_SOURCES } = await import("./sample-archive.js");
-const { serviceDirPath, archiveRoot, exitRowsFile } = await import("./archive-paths.js");
-const { readArchiveRows } = await import("./archive-rows.js");
-const { canonicalJson } = await import("../canonical-json.js");
+const { WRITES, ctx, dirOf, errno, filesIn, marksOnDisk, merge, onFsCall, recorded, recordsOf, rowsIn } = await import("../fixtures/merge-pair.js");
+const { sampleArchive } = await import("./sample-archive.js");
+const { archiveRoot, exitRowsFile } = await import("./archive-paths.js");
 const { attendanceStore } = await import("../attendance-store.js");
 const { serviceTimelineStore } = await import("../service-timeline-store.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
-const { historyRoutes } = await import("../routes/history-routes.js");
-const { callRoute } = await import("../routes/route-harness.js");
-const { replyStatus, replyMessage } = await import("../reply-error.js");
 
-const SHORT_MS = 400;
-const SETTLE_MS = SHORT_MS + 200;
-const savedLimits = { ...holdLimits };
-Object.assign(holdLimits, { queueWaitMs: SHORT_MS, mergeStartMs: SHORT_MS, importServiceMs: SHORT_MS, warnAfterMs: SHORT_MS });
-after(() => Object.assign(holdLimits, savedLimits));
+const RECORDS = ["attendance", "sound", "timeline"];
+const names = async (key: string) => Object.keys(await filesIn(key)).map((f) => f.slice(key.length + 1));
+const T_AFTER = [
+  "attendance.101.csv", "attendance.csv", "baptism.101.csv", "baptism.csv", "events.101.csv", "events.csv",
+  "manifest.json", "spl.101.csv", "spl.102.csv", "spl.2.csv", "spl.csv",
+];
 
-const DATE = "2026-09-20";
-const T0 = Date.parse(`${DATE}T14:00:00.000Z`);
-const iso = (min: number) => new Date(T0 + min * 60_000).toISOString();
-const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+test("a merge with no failure: each file of A is in T under a new number, byte for byte, and every row once", async (t) => {
+  const said = recordConsole(t);
+  await recorded("t", 0);
+  await recorded("a", 20);
+  const want = await rowsIn("a", "t");
+  const [a, before] = [await filesIn("a"), await filesIn("t")];
+  assert.equal((await merge("a", "t")).status, 200);
+  const after = await filesIn("t");
+  assert.deepEqual(Object.keys(after), T_AFTER.map((n) => `t/${n}`));
+  for (const [name, text] of Object.entries(before)) assert.equal(after[name], text, `${name} was rewritten`);
+  assert.deepEqual(
+    ["spl.101.csv", "spl.102.csv", "attendance.101.csv", "events.101.csv", "baptism.101.csv"].map((n) => after[`t/${n}`]),
+    ["spl.csv", "spl.2.csv", "attendance.csv", "events.csv", "baptism.csv"].map((n) => a[`a/${n}`]),
+  );
+  assert.deepEqual(JSON.parse(after["t/manifest.json"]!).files, T_AFTER.filter((n) => n !== "manifest.json"));
+  assert.deepEqual(await rowsIn("t"), want);
+  assert.deepEqual(await fsp.readdir(archiveRoot()), [path.basename(dirOf("t"))]);
+  assert.deepEqual([await recordsOf("a"), await marksOnDisk()], [[], ["a into t: finished"]]);
+  assert.deepEqual(said.matching("[archive] merge a -> t: moved"), [
+    "[archive] merge a -> t: moved spl.csv to spl.101.csv, spl.2.csv to spl.102.csv, attendance.csv to attendance.101.csv, events.csv to events.101.csv, baptism.csv to baptism.101.csv",
+  ]);
+  // The timeline goes last: it is what the page offers a merge by.
+  assert.deepEqual((await serviceTimelineStore.get("t"))?.items.map((i) => i.itemId), ["t0", "a0"]);
+  assert.deepEqual((await splHistoryStore.get("t"))?.items.map((i) => i.itemId), ["t0", "a0"]);
+  assert.equal((await attendanceStore.get("t"))?.samples.length, 2);
 
-const span = (key: string, startMin: number) => ({ serviceKey: key, serviceDate: DATE, startedAt: iso(startMin), endedAt: iso(startMin + 20) });
+  assert.deepEqual(await merge("a", "t"), { status: 404, message: '"a" has already been merged into "Sunday".' });
+  assert.deepEqual(await rowsIn("t"), want, "a second press changed the rows");
+});
 
-const timeline = (key: string, startMin: number, ids: string[]) =>
-  timelineRecord({
-    ...span(key, startMin),
-    items: ids.map((itemId, i) => timelineItem({ itemId, sequence: i, startedAt: iso(startMin + 5 * i), endedAt: iso(startMin + 5 * i + 5) })),
-  });
-
-const attendance = (key: string, startMin: number) =>
-  attendanceRecord({
-    ...span(key, startMin),
-    serviceStartedAt: iso(startMin),
-    samples: [0, 1, 2].map((i) => ({ t: iso(startMin + i), attendance: 10 * i, occupancy: 10 * i })),
-    attendanceBaseline: 0,
-    totalAttendance: 20,
-  });
-
-const spl = (key: string, startMin: number, ids: string[]) =>
-  splRecord({
-    ...span(key, startMin),
-    items: ids.map((itemId, i) => splItem({ itemId, sequence: i, startedAt: iso(startMin + 5 * i), endedAt: iso(startMin + 5 * i + 5) })),
-  });
-
-/** Raw files per side: every base the merge moves (ARCHIVE_SOURCES), each side's spl rolled. */
-const RAW: Record<"a" | "t", Record<string, string>> = {
-  a: {
-    "spl.csv": ["at,itemId,item,dbA", `${iso(20)},a1,Welcome,91`, `${iso(21)},a1,Welcome,92`, `${iso(30)},a2,Song,93`].join("\n") + "\n",
-    "spl.2.csv": ["at,itemId,item,dbA,dbC", `${iso(33)},a2,Song,94,60`].join("\n") + "\n",
-    "attendance.csv": ["at,attendance,occupancy,rawAttendance", `${iso(20)},0,0,0`, `${iso(21)},10,10,10`, `${iso(25)},5,5,5`].join("\n") + "\n",
-    "events.csv": ["at,event,itemId,item", `${iso(20)},item,a1,Welcome`, `${iso(30)},item,a2,Song`].join("\n") + "\n",
-    "baptism.csv": ["at,event,mode,phase,personNumber", `${iso(22)},start,grouped,testimony,1`, `${iso(23)},finish,grouped,testimony,1`].join("\n") + "\n",
-  },
-  t: {
-    // 14:30 is in both sides' spl with different readings: a union keeps both, once each.
-    "spl.csv": ["at,itemId,item,dbA", `${iso(0)},t1,Prelude,80`, `${iso(30)},t1,Prelude,81`].join("\n") + "\n",
-    "spl.2.csv": ["at,itemId,item,dbA,dbC", `${iso(31)},t2,Sermon,82,70`, `${iso(32)},t2,Sermon,83,71`].join("\n") + "\n",
-    // 14:25 5,5,5 is the same row on both sides: kept twice, once from each.
-    "attendance.csv": ["at,attendance,occupancy,rawAttendance", `${iso(0)},0,0,0`, `${iso(1)},10,10,10`, `${iso(25)},5,5,5`].join("\n") + "\n",
-    "events.csv": ["at,event,itemId,item", `${iso(0)},item,t1,Prelude`, `${iso(31)},item,t2,Sermon`].join("\n") + "\n",
-    "baptism.csv": ["at,event,mode,phase,personNumber", `${iso(2)},start,grouped,testimony,1`, `${iso(3)},finish,grouped,testimony,1`].join("\n") + "\n",
-  },
-};
-
-/** A row as a multiset key: its non-empty cells, so a column the union header added does not change it. */
-const rowKey = (r: Record<string, string>) => canonicalJson(Object.fromEntries(Object.entries(r).filter(([, v]) => v !== "")));
-
-async function multiset(dir: string, base: string): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
-  for (const r of (await readArchiveRows(dir, base)) ?? []) out.set(rowKey(r), (out.get(rowKey(r)) ?? 0) + 1);
-  return out;
-}
-
-async function pair(prefix: string, aExtra: Record<string, string> = {}) {
-  const A = `${prefix}-a`, T = `${prefix}-t`;
-  await serviceTimelineStore.upsert(timeline(T, 0, ["t1", "t2"]));
-  await serviceTimelineStore.upsert(timeline(A, 20, ["a1", "a2"]));
-  await attendanceStore.upsert(attendance(T, 0));
-  await attendanceStore.upsert(attendance(A, 20));
-  await splHistoryStore.upsert(spl(T, 0, ["t1", "t2"]));
-  await splHistoryStore.upsert(spl(A, 20, ["a1", "a2"]));
-  const aDir = serviceDirPath(A, DATE), tDir = serviceDirPath(T, DATE);
-  for (const [dir, files] of [[aDir, { ...RAW.a, ...aExtra }], [tDir, RAW.t]] as const) {
-    await fsp.mkdir(dir, { recursive: true });
-    for (const [name, text] of Object.entries(files)) await fsp.writeFile(path.join(dir, name), text);
-  }
-  // |A| + |T| per row, from the raw files before anything runs.
-  const expected = new Map<string, Map<string, number>>();
-  for (const base of ARCHIVE_SOURCES) {
-    const both = new Map<string, number>();
-    for (const dir of [aDir, tDir]) for (const [k, n] of await multiset(dir, base)) both.set(k, (both.get(k) ?? 0) + n);
-    expected.set(base, both);
-  }
-  return { A, T, aDir, tDir, expected, others: await othersIn(aDir, tDir) };
-}
-
-/** Every entry of the archive root but the two folders: a merge must write nowhere else. */
-async function othersIn(aDir: string, tDir: string): Promise<string[]> {
-  const names = await fsp.readdir(archiveRoot()).catch(() => [] as string[]);
-  return names.filter((n) => n !== path.basename(aDir) && n !== path.basename(tDir)).sort();
-}
-
-/** Per base: rows the target holds more or fewer times than A + T, as `<row> x<n> (want <m>)`. */
-async function rowDiff(tDir: string, expected: Map<string, Map<string, number>>) {
-  const out: Record<string, { want: number; got: number; extra: string[]; missing: string[] }> = {};
-  for (const base of ARCHIVE_SOURCES) {
-    const want = expected.get(base)!;
-    const got = await multiset(tDir, base);
-    const extra: string[] = [], missing: string[] = [];
-    for (const k of new Set([...want.keys(), ...got.keys()])) {
-      const w = want.get(k) ?? 0, g = got.get(k) ?? 0;
-      if (g > w) extra.push(`${k} x${g} (want ${w})`);
-      if (g < w) missing.push(`${k} x${g} (want ${w})`);
-    }
-    out[base] = { want: [...want.values()].reduce((a, b) => a + b, 0), got: [...got.values()].reduce((a, b) => a + b, 0), extra, missing };
-  }
-  return out;
-}
-
-async function records(A: string, T: string) {
-  return {
-    sourceLeft: [
-      (await splHistoryStore.get(A)) ? "spl" : "",
-      (await attendanceStore.get(A)) ? "attendance" : "",
-      (await serviceTimelineStore.get(A)) ? "timeline" : "",
-    ].filter(Boolean),
-    timelineItems: (await serviceTimelineStore.get(T))?.items.map((i) => i.itemId),
-    attendanceSamples: (await attendanceStore.get(T))?.samples.length,
-    splItems: (await splHistoryStore.get(T))?.items.map((i) => i.itemId),
-  };
-}
-
-const exists = (p: string) => fsp.access(p).then(() => true, () => false);
-const listing = async (dir: string) => ((await exists(dir)) ? (await fsp.readdir(dir)).sort() : null);
-
-/** A merge's reply, whatever the merge does. */
-interface Reply {
-  status: number | null;
-  body?: { merged: string[]; archivesMoved: boolean };
-  name?: string;
-  message?: string;
-  code?: string;
-  moved?: string[];
-  inBoth?: string[];
-  notMoved?: string[];
-}
-
-/**
- * What POST /api/history/merge answers: its own reply (200, or a 500 for a merge
- * stopped part-way), or for a throw the dispatcher answers (remote-server.ts),
- * the status and message it replies with.
- */
-async function reply(A: string, T: string): Promise<Reply> {
-  try {
-    const out = await callRoute(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: A, targetKey: T } });
-    const { error: message, ...rest } = out.json as { error?: string } & Record<string, unknown>;
-    return out.status === 200 ? { status: 200, body: rest as Reply["body"] } : { status: out.status, message, ...rest };
-  } catch (err) {
-    return { status: replyStatus(err), name: (err as Error).name, message: replyMessage(err) };
-  }
-}
-
-const errno = (code: string) => Object.assign(new Error(`${code}: injected`), { code });
-
-/** Patch one fs/promises function for the length of `fn` (as archive-merge.test.ts does). */
-async function withFs<K extends "rename" | "rm" | "readFile">(name: K, fake: (real: (...a: unknown[]) => Promise<void>, ...a: unknown[]) => Promise<void>, fn: () => Promise<unknown>) {
-  const real = (fsp[name] as unknown as (...a: unknown[]) => Promise<void>).bind(fsp);
-  const m = mock.method(fsp, name, ((...a: unknown[]) => fake(real, ...a)) as never);
-  syncBuiltinESMExports();
-  try {
-    return await fn();
-  } finally {
-    m.mock.restore();
-    syncBuiltinESMExports();
-  }
-}
-
-
-type Pair = Awaited<ReturnType<typeof pair>>;
-
-/** In the order the merge writes them: the timeline last, which is what the page offers Merge by. */
-const ALL_RECORDS = ["spl", "attendance", "timeline"];
-const MERGED = { timelineItems: ["t1", "t2", "a1", "a2"], attendanceSamples: 6, splItems: ["t1", "t2", "a1", "a2"] };
-const A_FILES = Object.keys(RAW.a).sort();
-/** A's raw files of these bases, as they sort in its folder. */
-const filesOf = (...bases: string[]) => A_FILES.filter((n) => bases.includes(n.split(".")[0]!));
-
-const DISK_FULL = "The server's disk is full. The log page has the cause.";
-const DATA_FOLDER = "The server could not read or write its data folder. The log page has the cause.";
-const NAMES: Record<string, string> = { spl: "the sound levels", attendance: "the attendance counts", events: "the item timings", baptism: "the baptism timings" };
-const names = (bases: readonly string[]) => {
-  const n = bases.map((b) => NAMES[b]!);
-  return n.length <= 1 ? n.join("") : `${n.slice(0, -1).join(", ")} and ${n.at(-1)}`;
-};
-/** A stop after something moved: the kinds where they are, and its sentence (history-edit.ts MergeStoppedPartWay). */
-interface PartWay {
-  moved: string[];
-  inBoth: string[];
-  notMoved: string[];
-  message: (p: Pair) => string;
-}
-const stoppedPartWay = (moved: readonly string[], inBoth: string | null, cause: string): PartWay => {
-  const both = inBoth ? [inBoth] : [];
-  const notMoved = ARCHIVE_SOURCES.filter((b) => !moved.includes(b) && b !== inBoth);
-  const message = (p: Pair) => {
-    if (both.length === 0 && notMoved.length === 0) {
-      return `The merge of "${p.A}" into "${p.T}" stopped before it finished: everything recorded had moved to "${p.T}". Press Merge again to finish it. ${cause}`;
-    }
-    return [
-      `The merge of "${p.A}" into "${p.T}" stopped part-way.`,
-      moved.length > 0 && `Moved to "${p.T}": ${names(moved)}.`,
-      both.length > 0 && `In both: ${names(both)}.`,
-      notMoved.length > 0 && `Not moved yet: ${names(notMoved)}.`,
-      both.length > 0 ? `Pressing Merge again finishes it but counts some or all of ${names(both)} twice.` : "Press Merge again to finish it.",
-      cause,
-    ].filter(Boolean).join(" ");
-  };
-  return { moved: [...moved], inBoth: both, notMoved, message };
-};
-
-/** The first merge, with one fs/promises call made to fail when `matches` says so. */
-const failing = (name: "rename" | "rm", matches: (p: Pair, target: string) => boolean, code: string, opts: { land?: boolean } = {}) => (p: Pair) =>
-  withFs(name, async (real, target, ...rest) => {
-    if (!matches(p, String(name === "rename" ? rest[0] : target))) return real(target, ...rest);
-    if (opts.land) {
-      await real(target, ...rest);
-      throw errno(code);
-    }
-    throw errno(code);
-  }, () => reply(p.A, p.T)) as Promise<Reply>;
-const targetFile = (base: string) => (p: Pair, to: string) => to === path.join(p.tDir, `${base}.csv`);
-const sourceFile = (name: string) => (p: Pair, target: string) => target === path.join(p.aDir, name);
-const sourceFolder = (p: Pair, target: string) => target === p.aDir;
-
-/** A record leg made to fail: the target's save, or the source's delete after it. */
-const recordFails = (method: "upsert" | "delete") => async (p: Pair) => {
-  const real = (attendanceStore[method] as (a: unknown) => Promise<unknown>).bind(attendanceStore);
-  const m = mock.method(attendanceStore, method, async (arg: unknown) => {
-    const key = method === "upsert" ? (arg as { serviceKey: string }).serviceKey : arg;
-    if (key === (method === "upsert" ? p.T : p.A)) throw errno(method === "upsert" ? "ENOSPC" : "EBUSY");
-    return real(arg);
-  });
-  try {
-    return await reply(p.A, p.T);
-  } finally {
-    m.mock.restore();
-  }
-};
-
-interface Case {
+interface Stop {
   name: string;
-  first: (p: Pair) => Promise<Reply>;
-  /** A file the source holds that no source of the merge names. */
-  aExtra?: Record<string, string>;
-  /** What the route answers the first attempt. */
-  status: number;
-  /** A plain failure's sentence, or a stop after something moved (its code, kinds and sentence). */
-  message: string | PartWay;
-  /** A's folder after the first attempt; null when it is gone. */
-  aLeft: string[] | null;
-  /** A's records still there after the first attempt. */
-  sourceLeft: string[];
-  /** What the retry answers as merged. */
-  retryMerged: string[];
-  /**
-   * Bases whose rows are in the target AND still in A after the first attempt,
-   * so the retry adds them again. Each is a skipped pin below; every other base
-   * holds each row once in T and A together, and once in T after the retry.
-   */
-  open: readonly string[];
+  /** The first press, with what makes it stop. */
+  first: (a: string, t: string) => ReturnType<typeof merge>;
+  /** What it answers; `A` and `T` stand for the two keys. */
+  says: string;
+  /** The kinds it says moved and not, for a stop among the raw files; undefined for one at the records. */
+  kinds?: { moved: string[]; notMoved: string[] };
+  aLeft: string[];
+  recordsLeft: string[];
 }
 
-const CASES: Case[] = [
-  // One per base, in the order the merge writes them (ARCHIVE_SOURCES): the bases before it have moved.
-  ...ARCHIVE_SOURCES.map((base, i): Case => ({
-    name: `the write of the target's ${base}.csv fails`,
-    first: failing("rename", targetFile(base), "ENOSPC"),
-    status: 500, message: i === 0 ? DISK_FULL : stoppedPartWay(ARCHIVE_SOURCES.slice(0, i), null, DISK_FULL),
-    aLeft: filesOf(...ARCHIVE_SOURCES.slice(i)), sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [],
-  })),
+/** The first press with the call that reads `text` failing. */
+const failing = (text: string, code: string, land = false) => async (a: string, t: string) => {
+  let fired = 0;
+  const answer = await onFsCall(WRITES, [a, t], async (call) => {
+    if (call.text !== text.replaceAll("A/", `${a}/`).replaceAll("T/", `${t}/`).replace(/A$/, a).replace(/T$/, t)) return call.act();
+    fired++;
+    if (land) await call.act();
+    throw errno(code);
+  }, () => merge(a, t));
+  assert.equal(fired, 1, "the hook never fired");
+  return answer;
+};
+/** The first press with one call to the attendance store failing. */
+const recordFails = (method: "upsert" | "delete", code: string) => async (a: string, t: string) => {
+  const real = (attendanceStore[method] as (arg: unknown) => Promise<unknown>).bind(attendanceStore);
+  let fired = 0;
+  const m = mock.method(attendanceStore, method, async (arg: unknown) => {
+    if ((method === "upsert" ? (arg as { serviceKey: string }).serviceKey : arg) !== (method === "upsert" ? t : a)) return real(arg);
+    fired++;
+    throw errno(code);
+  });
+  try {
+    return await merge(a, t);
+  } finally {
+    m.mock.restore();
+    assert.equal(fired, 1, "the hook never fired");
+  }
+};
+
+const ALL = ["spl", "attendance", "events", "baptism"];
+const FOLDER = "in archive folder 2026-09-20_A could not be moved";
+const DISK = "The server could not read or write its data folder. The log page has the cause.";
+const STOPS: Stop[] = [
   {
-    // The rename went through and the directory sync after it failed: the
-    // target's file is there but not known to be on disk, so A's copy stays.
-    name: "the last write lands and then fails",
-    first: failing("rename", targetFile("baptism"), "EIO", { land: true }),
-    status: 500, message: stoppedPartWay(["spl", "attendance", "events"], "baptism", DATA_FOLDER),
-    aLeft: filesOf("baptism"), sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: ["baptism"],
+    name: "A's second sound file cannot be moved",
+    first: failing("rename A/spl.2.csv -> T/spl.102.csv", "EIO"),
+    says: `The merge of "A" into "T" stopped part-way. Not all moved yet: the sound levels, the attendance counts, the item timings and the baptism timings. Press Merge again to finish it. spl.2.csv ${FOLDER} (EIO).`,
+    kinds: { moved: [], notMoved: ALL },
+    aLeft: ["attendance.csv", "baptism.csv", "events.csv", "spl.2.csv"], recordsLeft: RECORDS,
   },
-  // Removing a moved base's files from A fails: the first, a middle and the last base.
-  ...(["spl", "events", "baptism"] as const).map((base): Case => ({
-    name: `A's ${base}.csv cannot be removed after it moved`,
-    first: failing("rm", sourceFile(`${base}.csv`), "EBUSY"),
-    status: 500, message: stoppedPartWay(ARCHIVE_SOURCES.slice(0, ARCHIVE_SOURCES.indexOf(base)), base, DATA_FOLDER),
-    aLeft: filesOf(...ARCHIVE_SOURCES.slice(ARCHIVE_SOURCES.indexOf(base))), sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [base],
-  })),
   {
-    // A's spl.csv went, its spl.2.csv did not.
-    name: "A's spl files are removed part-way after they moved",
-    first: failing("rm", sourceFile("spl.2.csv"), "EBUSY"),
-    status: 500, message: stoppedPartWay([], "spl", DATA_FOLDER),
-    aLeft: [...filesOf("attendance", "baptism", "events"), "spl.2.csv"], sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: ["spl"],
+    name: "A's item timings cannot be moved",
+    first: failing("rename A/events.csv -> T/events.101.csv", "EBUSY"),
+    says: `The merge of "A" into "T" stopped part-way. Moved to "T": the sound levels and the attendance counts. Not all moved yet: the item timings and the baptism timings. Press Merge again to finish it. events.csv ${FOLDER} (EBUSY).`,
+    kinds: { moved: ["spl", "attendance"], notMoved: ["events", "baptism"] },
+    aLeft: ["baptism.csv", "events.csv"], recordsLeft: RECORDS,
   },
   {
-    // Every base moved and its files went; the emptied folder will not go (a file held open on Windows).
+    // The disk is asked what is left, so a file that moved is not said to be there still.
+    name: "the last move lands and answers with an error",
+    first: failing("rename A/baptism.csv -> T/baptism.101.csv", "EIO", true),
+    says: `The merge of "A" into "T" stopped before it finished: everything recorded had moved to "T". Press Merge again to finish it. baptism.csv ${FOLDER} (EIO).`,
+    kinds: { moved: ALL, notMoved: [] },
+    aLeft: [], recordsLeft: RECORDS,
+  },
+  {
     name: "A's emptied folder cannot be removed",
-    first: failing("rm", sourceFolder, "EBUSY"),
-    status: 500, message: stoppedPartWay(ARCHIVE_SOURCES, null, DATA_FOLDER),
-    aLeft: [], sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [],
+    first: failing("rmdir A", "EBUSY"),
+    says: `The merge of "A" into "T" stopped before it finished: everything recorded had moved to "T". Press Merge again to finish it. ${DISK}`,
+    kinds: { moved: ALL, notMoved: [] },
+    aLeft: [], recordsLeft: RECORDS,
   },
   {
-    // A file no source names stays with the folder until the folder goes, as it did before.
-    name: "A's folder, holding only a file the merge does not know, cannot be removed",
-    aExtra: { "notes.txt": "kept by hand\n" },
-    first: failing("rm", sourceFolder, "EBUSY"),
-    status: 500, message: stoppedPartWay(ARCHIVE_SOURCES, null, DATA_FOLDER),
-    aLeft: ["notes.txt"], sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [],
+    name: "T's attendance record cannot be saved",
+    first: recordFails("upsert", "ENOSPC"),
+    says: "The merge stopped at the attendance record, which may be part-written: spl had already merged, and the raw samples had moved to the target. The server's disk is full. The log page has the cause.",
+    aLeft: [], recordsLeft: ["attendance", "timeline"],
   },
   {
-    // The rename fails and the target's file then cannot be read back to tell
-    // whether it landed: said to be in both, the cautious answer, never "not moved".
-    name: "the write of the target's attendance.csv fails and the file cannot be read back",
-    first: (p) => {
-      const file = path.join(p.tDir, "attendance.csv");
-      let renamed = false;
-      return withFs("rename", async (real, from, to) => {
-        if (String(to) !== file) return real(from, to);
-        renamed = true;
-        throw errno("EIO");
-      }, () =>
-        withFs("readFile", async (real, target, ...rest) => {
-          if (renamed && String(target) === file) throw errno("EIO");
-          return real(target, ...rest);
-        }, () => reply(p.A, p.T)),
-      ) as Promise<Reply>;
-    },
-    status: 500, message: stoppedPartWay(["spl"], "attendance", DATA_FOLDER),
-    aLeft: filesOf("attendance", "baptism", "events"), sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [],
-  },
-  {
-    name: "the target's attendance record cannot be saved",
-    first: recordFails("upsert"),
-    status: 500,
-    message: `The merge stopped at the attendance record, which may be part-written: spl had already merged, and the raw samples had moved to the target. ${DISK_FULL}`,
-    aLeft: null, sourceLeft: ["attendance", "timeline"], retryMerged: ["attendance", "timeline"], open: [],
-  },
-  {
-    // The target's merged attendance saved; the source's could not be deleted.
-    // The retry merges A's attendance into the already-merged target again.
-    name: "the source's attendance record cannot be deleted after the target's saved",
-    first: recordFails("delete"),
-    status: 500,
-    message: `The merge stopped at the attendance record, which may be part-written: spl had already merged, and the raw samples had moved to the target. ${DATA_FOLDER}`,
-    aLeft: null, sourceLeft: ["attendance", "timeline"], retryMerged: ["attendance", "timeline"], open: [],
+    name: "A's attendance record cannot be deleted after T's saved",
+    first: recordFails("delete", "EBUSY"),
+    says: `The merge stopped at the attendance record, which may be part-written: spl had already merged, and the raw samples had moved to the target. ${DISK}`,
+    aLeft: [], recordsLeft: ["attendance", "timeline"],
   },
 ];
 
-/** Per base, rows in T and A together against A + T as they were before the merge. */
-async function heldNow(p: Pair) {
-  const out: Record<string, { extra: string[]; missing: string[] }> = {};
-  for (const base of ARCHIVE_SOURCES) {
-    const now = await multiset(p.tDir, base);
-    for (const [k, n] of await multiset(p.aDir, base)) now.set(k, (now.get(k) ?? 0) + n);
-    const want = p.expected.get(base)!;
-    const extra: string[] = [], missing: string[] = [];
-    for (const k of new Set([...want.keys(), ...now.keys()])) {
-      const w = want.get(k) ?? 0, g = now.get(k) ?? 0;
-      if (g > w) extra.push(`${k} x${g} (want ${w})`);
-      if (g < w) missing.push(`${k} x${g} (want ${w})`);
-    }
-    out[base] = { extra, missing };
-  }
-  return out;
-}
+for (const [i, stop] of STOPS.entries()) {
+  test(`${stop.name}: what the stop answers and leaves, and the retry finishes it`, async (t) => {
+    const said = recordConsole(t);
+    const [a, into] = [`s${i}a`, `s${i}t`];
+    await recorded(into, 0, { title: "T" });
+    await recorded(a, 20, { title: "A" });
+    const want = await rowsIn(a, into);
+    const first = await stop.first(a, into);
+    // The sentence names the two by their keys here; the page puts their titles in (history-merge-stopped-notice.test.tsx).
+    const says = stop.kinds ? stop.says.replaceAll('"A"', `"${a}"`).replaceAll('"T"', `"${into}"`).replace("_A ", `_${a} `) : stop.says;
+    assert.deepEqual([first.status, first.message], [500, says]);
+    // `inBoth` stays in the reply, always empty, for a page loaded before the update.
+    assert.deepEqual([first.moved, first.inBoth, first.notMoved], stop.kinds ? [stop.kinds.moved, [], stop.kinds.notMoved] : [undefined, undefined, undefined]);
+    const { moved = [], notMoved = [] } = stop.kinds ?? {};
+    const logged = `[history] merge of ${a} into ${into} stopped part-way through the raw samples: moved [${moved.join(", ") || "none"}], not all moved [${notMoved.join(", ") || "none"}]: `;
+    assert.equal(said.matching(logged).length, stop.kinds ? 1 : 0, said.text().join("\n"));
+    assert.deepEqual([await names(a), await recordsOf(a), await marksOnDisk().then((m) => m.at(-1))], [stop.aLeft, stop.recordsLeft, `${a} into ${into}: started`]);
+    assert.deepEqual(await rowsIn(a, into), want, "after the stop");
+    await assert.rejects(fsp.access(exitRowsFile()), "a failed merge left rows for the next start");
 
-/** The target holds each row of A and T once, for these bases. */
-async function assertRows(p: Pair, when: string, bases: readonly string[] = ARCHIVE_SOURCES) {
-  const diff = await rowDiff(p.tDir, p.expected);
-  for (const base of bases) {
-    const d = diff[base]!;
-    assert.deepEqual([d.extra, d.missing], [[], []], `${when}: ${base} holds ${d.got} rows, want ${d.want} (A + T): ${JSON.stringify(d)}`);
-  }
-}
-
-/** The merge run once with `c`'s failure, then again with none. */
-async function failThenRetry(c: Case, prefix: string) {
-  const p = await pair(prefix, c.aExtra);
-  const first = await c.first(p);
-  const afterFirst = { aFiles: await listing(p.aDir), records: await records(p.A, p.T), held: await heldNow(p) };
-  // A failed attempt leaves no exit spill file: a restart before the retry has
-  // nothing to replay (recoverExitRows), and reads the same files the retry does.
-  const spill = await exists(exitRowsFile());
-  const retry = await reply(p.A, p.T);
-  await wait(SETTLE_MS);
-  await sampleArchive.flush();
-  return { p, first, afterFirst, spill, retry };
-}
-
-test("control: a merge with no failure holds every row of A and T once, and a second press is refused", async (t) => {
-  recordConsole(t);
-  const p = await pair("ctl");
-  const first = await reply(p.A, p.T);
-  assert.equal(first.status, 200, JSON.stringify(first));
-  assert.deepEqual(first.body!.merged, ALL_RECORDS);
-  await wait(SETTLE_MS);
-  await sampleArchive.flush();
-  await assertRows(p, "after the merge");
-  assert.equal(await exists(p.aDir), false);
-  assert.deepEqual(await records(p.A, p.T), { sourceLeft: [], ...MERGED });
-  const again = await reply(p.A, p.T);
-  assert.deepEqual(again, { status: 404, name: "MergeRefusedError", message: `Nothing to merge: no record found for "${p.A}".` });
-  await wait(SETTLE_MS);
-  await assertRows(p, "after the second press");
-});
-
-for (const [i, c] of CASES.entries()) {
-  test(`${c.name}: what the first attempt answers and leaves, and what the retry answers`, async (t) => {
-    const heard = recordConsole(t);
-    const lines = () => heard.text("log", "warn", "error");
-    const { p, first, afterFirst, spill, retry } = await failThenRetry(c, `c${i}`);
-    if (typeof c.message === "string") {
-      assert.deepEqual({ status: first.status, message: first.message, code: first.code }, { status: c.status, message: c.message, code: undefined });
-    } else {
-      const { moved, inBoth, notMoved } = c.message;
-      assert.deepEqual(
-        { status: first.status, message: first.message, code: first.code, moved: first.moved, inBoth: first.inBoth, notMoved: first.notMoved },
-        { status: c.status, message: c.message.message(p), code: "merge-stopped-part-way", moved, inBoth, notMoved },
-      );
-    }
-    // A stop after something moved says on one [history] line what had and had not.
-    const said = lines().filter((l) => l.startsWith(`[history] merge of ${p.A} into ${p.T} stopped part-way through the raw samples: moved [`));
-    assert.equal(said.length, typeof c.message === "string" ? 0 : 1, lines().join("\n"));
-    assert.deepEqual(afterFirst.aFiles, c.aLeft, "A's folder after the failed attempt");
-    assert.deepEqual(afterFirst.records.sourceLeft, c.sourceLeft, "A's records after the failed attempt");
-    assert.equal(spill, false, "a failed merge left an exit spill file");
-    // Nothing is lost at any point; nothing is in both folders but the open bases.
-    for (const base of ARCHIVE_SOURCES) {
-      const { extra, missing } = afterFirst.held[base]!;
-      assert.deepEqual(missing, [], `after the failed attempt, ${base} rows are in neither folder`);
-      if (!c.open.includes(base)) assert.deepEqual(extra, [], `after the failed attempt, ${base} rows are in both folders`);
-      else assert.notDeepEqual(extra, [], `setup: ${base} is listed open but holds no row twice`);
-    }
-
-    assert.equal(retry.status, 200, JSON.stringify(retry));
-    const body = retry.body!;
-    assert.deepEqual(body.merged, c.retryMerged);
-    // Moved by this run: false when the first attempt had already moved every row.
-    const movedNow = (c.aLeft ?? []).some((n) => A_FILES.includes(n));
-    assert.equal(body.archivesMoved, movedNow, "archivesMoved");
-    const archiveSaid = lines().filter((l) => l.startsWith(`[history-edit] merge ${p.A} -> ${p.T}: merged [`)).map((l) => /archive ([a-z ]+)\.$/.exec(l)?.[1]);
-    assert.deepEqual(archiveSaid, [movedNow ? "moved" : "nothing left to move"], lines().join("\n"));
-    assert.equal(await exists(p.aDir), false, "A's folder outlived the retry");
-    assert.deepEqual(await records(p.A, p.T), { sourceLeft: [], ...MERGED }, "the records are not one merged service");
-    assert.deepEqual((await fsp.readdir(p.tDir)).filter((n) => n.endsWith(".tmp")), [], "a scratch file was left in the target");
-    assert.deepEqual(await othersIn(p.aDir, p.tDir), p.others, "the merge wrote outside the two folders");
-    await assertRows(p, "after the retry", ARCHIVE_SOURCES.filter((b) => !c.open.includes(b)));
-
-    const rowsBefore = JSON.stringify(await rowDiff(p.tDir, p.expected));
-    const third = await reply(p.A, p.T);
-    assert.deepEqual(third, { status: 404, name: "MergeRefusedError", message: `Nothing to merge: no record found for "${p.A}".` });
-    await wait(SETTLE_MS);
-    assert.equal(JSON.stringify(await rowDiff(p.tDir, p.expected)), rowsBefore, "a third press changed the rows");
+    const retry = await merge(a, into);
+    assert.equal(retry.status, 200, retry.message);
+    assert.equal(retry.archivesMoved, stop.aLeft.length > 0, "whether this run moved anything");
+    assert.deepEqual(await rowsIn(into), want, "after the retry");
+    await assert.rejects(fsp.access(dirOf(a)), { code: "ENOENT" });
+    assert.deepEqual([await recordsOf(a), (await marksOnDisk()).at(-1)], [[], `${a} into ${into}: finished`]);
+    assert.deepEqual([(await serviceTimelineStore.get(into))?.items.length, (await splHistoryStore.get(into))?.items.length, (await attendanceStore.get(into))?.samples.length], [2, 2, 2]);
   });
 }
 
-// KNOWN LIMITATION, pinned red and skipped. mergeInto (sample-archive.ts)
-// removes a source's files from the merged-away folder once the target's file
-// holding their rows is in place and synced. Two failures leave a base's rows
-// in both folders, and pressing Merge again adds them to the target a second
-// time: the target's write landing and the sync after it failing (the file is
-// not known to be on disk, so the source's copy is kept), and the source's
-// copy failing to be removed. Closed by a per-base journal with content
-// hashes, carded as the proper fix after 1.32.
-// Observed on this fixture (A: spl 4 over spl.csv + spl.2.csv, attendance 3,
-// events 2, baptism 2; T: spl 4 over spl.csv + spl.2.csv, attendance 3, events 2,
-// baptism 2), after the retry:
-//   the last write lands and then fails            -> baptism 6/4
-//   A's spl.csv cannot be removed after it moved     -> spl 12/8
-//   A's events.csv cannot be removed after it moved  -> events 6/4
-//   A's baptism.csv cannot be removed after it moved -> baptism 6/4
-//   A's spl files are removed part-way               -> spl 9/8 (spl.2.csv's row)
-// None is lost; every other base holds each row once.
-for (const [i, c] of CASES.entries()) {
-  if (c.open.length === 0) continue;
-  test(
-    `${c.name}, then merged again: the target holds each row of A and T once`,
-    { skip: "known limitation: a base whose rows are in both folders is added again by a retry; closed by a per-base journal with content hashes, carded after 1.32" },
-    async (t) => {
-      recordConsole(t);
-      const { p } = await failThenRetry(c, `pin${i}`);
-      await assertRows(p, "after the retry");
-    },
-  );
+// What a power cut can take is the names not yet synced, so the order is the guard: T's
+// own name before a file is in T, and every file's new name before its old one is gone.
+for (const [how, stopAt, moves] of [
+  ["a merge into a service with no folder yet", null, ["spl.csv -> spl.101.csv", "spl.2.csv -> spl.102.csv", "attendance.csv -> attendance.101.csv", "events.csv -> events.101.csv", "baptism.csv -> baptism.101.csv"]],
+  ["a press after a stop among the files", "rename A/events.csv -> T/events.101.csv", ["events.csv -> events.101.csv", "baptism.csv -> baptism.101.csv"]],
+  ["a press after a stop before T's folder was synced", "open archive", ["spl.csv -> spl.101.csv", "spl.2.csv -> spl.102.csv", "attendance.csv -> attendance.101.csv", "events.csv -> events.101.csv", "baptism.csv -> baptism.101.csv"]],
+  ["a press after a stop with every file moved", "open T", []],
+] as const) {
+  test(`${how}: the archive's folder is synced before a file moves, then T's, then A's`, async (t) => {
+    recordConsole(t);
+    const id = `o${moves.length}${stopAt?.[0] ?? ""}`;
+    const [a, into] = [`${id}a`, `${id}t`];
+    await recorded(into, 0, { raw: {} });
+    await recorded(a, 20);
+    await fsp.rmdir(dirOf(into));
+    const want = await rowsIn(a);
+    if (stopAt) assert.equal((await failing(stopAt, "EIO")(a, into)).status, 500);
+    const calls: string[] = [];
+    const answer = await onFsCall(WRITES, [a, into], (call) => {
+      calls.push(call.text.replaceAll(`${a}/`, "A/").replaceAll(`${into}/`, "T/").replace(new RegExp(`${a}$`), "A").replace(new RegExp(`${into}$`), "T"));
+      return call.act();
+    }, () => merge(a, into));
+    assert.equal(answer.status, 200, answer.message);
+    assert.deepEqual(
+      calls.filter((c) => !/history-merges|manifest/.test(c)),
+      [...(moves.length > 0 ? ["mkdir T", "open archive"] : []), ...moves.map((m) => `rename A/${m.replace("-> ", "-> T/")}`), "open T", "open A", "rmdir A", "open T"], // T's again for its manifest
+    );
+    assert.deepEqual(await rowsIn(into), want);
+  });
 }
 
-// A row recorded for A while the merge holds it, after A's sound levels had
-// already moved and their file had gone, and the merge then stops: the hold
-// writes the row into A's own folder (a fresh spl.csv), not the target, since
-// the merge never got to removing A. Pressing Merge again moves it once.
-test("a row recorded for A mid-merge, after A's spl moved, survives the stop and is moved once by the retry", async (t) => {
-  recordConsole(t);
-  const p = await pair("mid");
-  const first = await withFs("rename", async (real, from, to) => {
-    if (String(to) === path.join(p.tDir, "attendance.csv")) {
-      assert.equal(await exists(path.join(p.aDir, "spl.csv")), false, "setup: A's spl.csv had not gone yet");
-      sampleArchive.recordSpl({ serviceKey: p.A, serviceDate: DATE }, "a2", "Song", { dbA: 99 });
-      await wait(50);
-      throw errno("ENOSPC");
-    }
-    return real(from, to);
-  }, () => reply(p.A, p.T));
-  assert.equal((first as Reply).status, 500);
-  await sampleArchive.flush();
-  const is99 = (rows: Record<string, string>[] | null) => (rows ?? []).filter((r) => r.dbA === "99").length;
-  assert.equal(is99(await readArchiveRows(p.aDir, "spl")), 1, "the held row is not in A's folder after the stop");
-  assert.equal(is99(await readArchiveRows(p.tDir, "spl")), 0, "the held row reached the target before the merge moved it");
-  assert.equal((await reply(p.A, p.T)).status, 200);
-  await wait(SETTLE_MS);
-  await sampleArchive.flush();
-  assert.equal(is99(await readArchiveRows(p.tDir, "spl")), 1, "the held row is not in the target once");
-  assert.equal(await exists(p.aDir), false);
-  const diff = await rowDiff(p.tDir, p.expected);
-  assert.deepEqual([diff.spl!.missing, diff.spl!.got], [[], diff.spl!.want + 1], JSON.stringify(diff.spl));
+// Two sound files, one in each folder after the first stop: a press after it plans only
+// what is left, and what it says of the sound has to be true of both files.
+test("a kind with one file moved and one not is said as not all moved by every press, and as moved once its last file has", async (t) => {
+  const said = recordConsole(t);
+  await recorded("ka", 20);
+  await recorded("kt", 0);
+  const want = await rowsIn("ka", "kt");
+  const told = async (file: string, to: string) => {
+    const { message, moved, notMoved } = await failing(`rename A/${file} -> T/${to}`, "EBUSY")("ka", "kt");
+    return [message!.replace(/ Press Merge again.*/, ""), moved, notMoved];
+  };
+  const split = ['The merge of "ka" into "kt" stopped part-way. Not all moved yet: the sound levels, the attendance counts, the item timings and the baptism timings.', [], ALL];
+  assert.deepEqual(await told("spl.2.csv", "spl.102.csv"), split, "the first press");
+  assert.deepEqual([(await names("ka")).filter((n) => n.startsWith("spl")), (await names("kt")).includes("spl.101.csv")], [["spl.2.csv"], true], "setup: one sound file in each folder");
+  assert.deepEqual(await told("spl.2.csv", "spl.102.csv"), split, "a press that moved nothing");
+  assert.deepEqual(await told("attendance.csv", "attendance.101.csv"), [
+    'The merge of "ka" into "kt" stopped part-way. Moved to "kt": the sound levels. Not all moved yet: the attendance counts, the item timings and the baptism timings.',
+    ["spl"],
+    ["attendance", "events", "baptism"],
+  ], "a press that moved the last sound file");
+  assert.equal(said.matching("moved [none], not all moved [spl, attendance, events, baptism]").length, 2);
+  assert.equal((await merge("ka", "kt")).status, 200);
+  assert.deepEqual(await rowsIn("kt"), want);
 });
 
-// The three sentences as an operator reads them, word for word: rows moved and
-// the rest not; every row moved and the folder left; a kind in both folders.
-test("a merge stopped part-way answers in these words", async (t) => {
-  recordConsole(t);
-  const cases: [string, (p: Pair) => Promise<Reply>, string][] = [
-    ["lit-a", failing("rename", targetFile("events"), "ENOSPC"),
-      'The merge of "lit-a-a" into "lit-a-t" stopped part-way. Moved to "lit-a-t": the sound levels and the attendance counts. Not moved yet: the item timings and the baptism timings. Press Merge again to finish it. The server\'s disk is full. The log page has the cause.'],
-    ["lit-b", failing("rm", sourceFolder, "EBUSY"),
-      'The merge of "lit-b-a" into "lit-b-t" stopped before it finished: everything recorded had moved to "lit-b-t". Press Merge again to finish it. The server could not read or write its data folder. The log page has the cause.'],
-    ["lit-c", failing("rm", sourceFile("events.csv"), "EBUSY"),
-      'The merge of "lit-c-a" into "lit-c-t" stopped part-way. Moved to "lit-c-t": the sound levels and the attendance counts. In both: the item timings. Not moved yet: the baptism timings. Pressing Merge again finishes it but counts some or all of the item timings twice. The server could not read or write its data folder. The log page has the cause.'],
-  ];
-  for (const [prefix, first, said] of cases) {
-    const p = await pair(prefix);
-    assert.equal((await first(p)).message, said);
+// Every call the merge makes to the two folders and to its marks file, failing once each,
+// before it acts and after. The calls are listed, so one added to the merge is a line here
+// and is stopped at too.
+const CALLS = [
+  "mkdir T",
+  "open .history-merges.json.tmp",
+  "open A",
+  "open T",
+  "open T/.manifest.json.tmp",
+  "open archive",
+  "rename .history-merges.json.tmp -> history-merges.json",
+  "rename A/attendance.csv -> T/attendance.101.csv",
+  "rename A/baptism.csv -> T/baptism.101.csv",
+  "rename A/events.csv -> T/events.101.csv",
+  "rename A/spl.2.csv -> T/spl.102.csv",
+  "rename A/spl.csv -> T/spl.101.csv",
+  "rename T/.manifest.json.tmp -> T/manifest.json",
+  "rm A/manifest.json",
+  "rmdir A",
+];
+
+/** Rows into both recordings, with the columns their files have and with new ones. */
+const recordMore = (a: string, t: string) => {
+  sampleArchive.recordSpl(ctx(a), "late", "x", { dbA: 90 });
+  sampleArchive.recordSpl(ctx(a), "late", "x", { dbZ: 90 });
+  sampleArchive.recordAttendance(ctx(a), { attendance: 8 });
+  sampleArchive.recordSpl(ctx(t), "late", "x", { dbA: 90 });
+  sampleArchive.recordSpl(ctx(t), "late", "x", { dbA: 90, dbC: 1 });
+  sampleArchive.recordAttendance(ctx(t), { attendance: 7 });
+};
+
+for (const when of ["before", "after"] as const) {
+  // Twice over: the retry straight away, and with rows recorded into both and a second stop ahead of it.
+  for (const between of ["nothing", "rows recorded, and a second stop"] as const) {
+    test(`a stop at every call, failing ${when} it acts, with ${between} before the retry: every row once`, { timeout: 60_000 }, async (t) => {
+      recordConsole(t);
+      const hit = new Set<string>();
+      for (let n = 0; ; n++) {
+        const id = `${when[0]}${between[0]}${n}`;
+        const [a, into] = [`${id}a`, `${id}t`];
+        await recorded(into, 0);
+        await recorded(a, 20);
+        await fsp.writeFile(path.join(dirOf(a), "manifest.json"), "{}");
+        const seeded = await rowsIn(a, into);
+        const stopAt = async (nth: number) => {
+          let i = 0, call = "";
+          const answer = await onFsCall(WRITES, [a, into], async (c) => {
+            if (i++ !== nth) return c.act();
+            call = c.text.replaceAll(a, "A").replaceAll(into, "T");
+            if (when === "after") await c.act().then((r) => (r as { close?: () => Promise<void> } | undefined)?.close?.());
+            throw errno("EIO");
+          }, () => merge(a, into));
+          return { answer, call };
+        };
+        const first = await stopAt(n);
+        if (!first.call) {
+          assert.equal(first.answer.status, 200, first.answer.message);
+          break;
+        }
+        hit.add(first.call);
+        const where = `stopped at ${first.call} (call ${n})`;
+        assert.deepEqual(await rowsIn(a, into), seeded, where);
+        let want = seeded;
+        if (between !== "nothing" && first.answer.status !== 200) {
+          recordMore(a, into);
+          await sampleArchive.flush();
+          want = await rowsIn(a, into);
+          assert.equal(want.length, seeded.length + 6, `setup: ${where}, the rows recorded after it`);
+          const second = await stopAt(1);
+          assert.notEqual(second.call, "", "setup: the second stop never fired");
+          assert.deepEqual(await rowsIn(a, into), want, `${where}, then at ${second.call}`);
+        }
+        const last = await merge(a, into);
+        // A failure the merge does not stop for (its finished mark, a sync the disk refuses) leaves nothing to do.
+        assert.ok(last.status === 200 || (last.status === 404 && (await recordsOf(a)).length === 0), `${where}: ${last.message}`);
+        assert.deepEqual(await rowsIn(into), want, `${where}, after the retry`);
+        assert.deepEqual([await filesIn(a), await recordsOf(a)], [{}, []], where);
+        assert.deepEqual((await marksOnDisk()).filter((m) => m.startsWith(a)), [`${a} into ${into}: finished`], where);
+      }
+      assert.deepEqual([...hit].sort(), CALLS);
+    });
   }
+}
+
+// A row recorded for A while the merge holds it, after A's sound had moved, and the merge
+// then stops: the hold writes it into A's own folder (a new spl.csv), since A was never
+// removed. The retry gives that file a number of its own.
+test("a row recorded for A mid-merge, after its sound moved, survives the stop and is moved once", async (t) => {
+  recordConsole(t);
+  await recorded("mt", 0);
+  await recorded("ma", 20);
+  const want = await rowsIn("ma", "mt");
+  const first = await onFsCall(["rename"], ["ma", "mt"], async (call) => {
+    if (call.text !== "rename ma/attendance.csv -> mt/attendance.101.csv") return call.act();
+    sampleArchive.recordSpl(ctx("ma"), "ma0", "x", { dbA: 99 });
+    throw errno("ENOSPC");
+  }, () => merge("ma", "mt"));
+  assert.equal(first.status, 500);
+  await sampleArchive.flush();
+  assert.deepEqual(await names("ma"), ["attendance.csv", "baptism.csv", "events.csv", "spl.csv"]);
+  assert.equal((await merge("ma", "mt")).status, 200);
+  await sampleArchive.flush();
+  const got = await rowsIn("mt");
+  assert.equal(got.filter((r) => r.includes('"dbA":"99"')).length, 1, "the held row is not in the target once");
+  assert.deepEqual(got.filter((r) => !r.includes('"dbA":"99"')), want);
+  assert.ok((await names("mt")).includes("spl.103.csv"));
+});
+
+// The records stop first at sound, with nothing merged; and then again, with sound merged
+// by the press before: "nothing had merged yet" is not true then.
+test("a second press that stops at the records does not say nothing had merged", async (t) => {
+  recordConsole(t);
+  await recorded("nt", 0);
+  await recorded("na", 20);
+  const saved = attendanceStore.upsert.bind(attendanceStore);
+  const splSaved = splHistoryStore.upsert.bind(splHistoryStore);
+  const sound = t.mock.method(splHistoryStore, "upsert", async (r: { serviceKey: string }) => (r.serviceKey === "nt" ? Promise.reject(errno("ENOSPC")) : splSaved(r as never)));
+  assert.equal(
+    (await merge("na", "nt")).message,
+    "The merge stopped at the spl record, which may be part-written: nothing had merged yet, and the raw samples had moved to the target. The server's disk is full. The log page has the cause.",
+  );
+  sound.mock.restore();
+  const counts = t.mock.method(attendanceStore, "upsert", async (r: { serviceKey: string }) => (r.serviceKey === "nt" ? Promise.reject(errno("ENOSPC")) : saved(r as never)));
+  assert.match(String((await merge("na", "nt")).message), /: spl had already merged, and the raw samples had moved to the target\. /);
+  assert.equal(
+    (await merge("na", "nt")).message,
+    "The merge stopped at the attendance record, which may be part-written: nothing more had merged this time, and the raw samples had moved to the target. The server's disk is full. The log page has the cause.",
+  );
+  counts.mock.restore();
+  assert.equal((await merge("na", "nt")).status, 200);
 });

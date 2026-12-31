@@ -10,6 +10,7 @@
 
 import type { ServiceSplHistory, SplItemHistory, SplMetricsDTO } from "../types/stage.js";
 import { serviceDirName } from "./archive/archive-paths.js";
+import { partWayServices } from "./archive/merge-marks.js";
 import { rebuildSplRecord } from "./archive/rebuild.js";
 import { sampleArchive } from "./archive/sample-archive.js";
 import { addLeqSample, foldReading } from "./spl-leq.js";
@@ -98,8 +99,11 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
   protected override async resumeRecord(existing: ServiceSplHistory): Promise<ServiceSplHistory> {
     // A merge or an import rewriting the folder (a recording a stuck merge let
     // start): a read now can see files half removed, and rebuild less.
-    if (sampleArchive.isHeld(existing)) {
-      console.log(`[spl-recorder] ${scrub(existing.serviceKey)}: its raw folder is being rewritten, so the stored record is resumed without a rebuild`);
+    // A merge that stopped part-way has some of its rows in the other service's folder,
+    // and marks that cannot be read may hold one.
+    const partWay = () => partWayServices().then((keys) => keys.has(existing.serviceKey), () => true);
+    if ((await partWay()) || sampleArchive.isHeld(existing)) {
+      console.log(`[spl-recorder] ${scrub(existing.serviceKey)}: its raw folder is being rewritten, or a merge of it is part-way, so the stored record is resumed without a rebuild`);
       return existing;
     }
     const rebuilt = await rebuildSplRecord(existing).catch((err: unknown) => {

@@ -16,6 +16,7 @@ tempDataDir("sample-archive-hold-");
 
 const { sampleArchive, holdLimits, exitLimits } = await import("./sample-archive.js");
 const { serviceDirName, serviceDirPath } = await import("./archive-paths.js");
+const { rolledFiles } = await import("./archive-rows.js");
 const { encodeRow, parseRows } = await import("../csv.js");
 
 const DATE = "2026-09-13";
@@ -27,11 +28,11 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 const pending = Symbol("pending");
 const stillPending = async (p: Promise<unknown>) => (await Promise.race([p.then(() => "settled"), wait(30).then(() => pending)])) === pending;
 
-/** The attendance values in one folder, in file order. */
+/** The attendance values in one folder, in file order (by number, as every reader walks them). */
 async function values(key: string): Promise<string[]> {
   const dir = serviceDirPath(key, DATE);
   const out: string[] = [];
-  for (const name of (await fsp.readdir(dir).catch(() => [] as string[])).filter((n) => n.startsWith("attendance")).sort()) {
+  for (const name of await rolledFiles(dir, "attendance")) {
     out.push(...parseRows(await fsp.readFile(path.join(dir, name), "utf8")).slice(1).map((r) => r[1]!));
   }
   return out;
@@ -93,8 +94,8 @@ test("rows recorded through a long merge all land in the target, in the order th
   }
   await sampleArchive.flush(folderOf(T));
   const got = await values(T);
-  assert.deepEqual(got.slice(-6), ["10", "11", "12", "13", "14", "15"], "parked rows missing or out of order");
-  assert.equal(got.length, 8);
+  // T's own file, the parked rows after what it held, then A's file under its new number.
+  assert.deepEqual(got, ["2", "10", "11", "12", "13", "14", "15", "1"], "parked rows missing or out of order");
   assert.deepEqual(await values(A), [], "the merged-away source folder was recreated");
 });
 
@@ -123,7 +124,7 @@ test("rows held for a merged-away service are said as written under the service 
   }
   assert.deepEqual(said.sort(), ["said-src attendance", "said-tgt attendance"]);
   await sampleArchive.flush();
-  assert.deepEqual((await values(T)).slice(-1), ["71"]);
+  assert.deepEqual(await values(T), ["2", "71", "1"]);
 });
 
 test("a merge reads each of the target's files once", async (t) => {
@@ -202,7 +203,7 @@ test("a hold with nothing recorded in it writes nothing and says nothing", async
 });
 
 /** Hold `run` at the first call of fs[fn] on `target` until the gate opens. */
-function pauseAt(fn: "readFile" | "mkdir" | "rename" | "rm", target: string, g: { opened: Promise<void> }) {
+function pauseAt(fn: "readFile" | "mkdir" | "rename" | "rmdir", target: string, g: { opened: Promise<void> }) {
   const real = (fsp as any)[fn];
   let reached!: () => void;
   const arrived = new Promise<void>((resolve) => (reached = resolve));
@@ -232,8 +233,8 @@ const attendanceFiles = async (key: string) =>
 for (const [where, fn, file] of [
   ["still reading", "readFile", "src"],
   ["between its reads and its first write", "mkdir", "tgtDir"],
-  ["replacing the target's file", "rename", "tgt"],
-  ["removing the merged-away folder", "rm", "srcDir"],
+  ["moving a file into the target", "rename", "tgt"],
+  ["removing the merged-away folder", "rmdir", "srcDir"],
 ] as const) {
   // Only the wait for the merge to let go is shortened. The writes are slow
   // (80 ms each) and the event loop stalls once while they run, as on a loaded
@@ -250,7 +251,7 @@ for (const [where, fn, file] of [
     slowWrites(t, 80, 300);
     const target =
       file === "src" ? path.join(serviceDirPath(A, DATE), "attendance.csv")
-      : file === "tgt" ? path.join(serviceDirPath(T, DATE), "attendance.csv")
+      : file === "tgt" ? path.join(serviceDirPath(T, DATE), "attendance.101.csv")
       : file === "tgtDir" ? serviceDirPath(T, DATE)
       : serviceDirPath(A, DATE);
     const g = gate();
@@ -276,7 +277,7 @@ for (const [where, fn, file] of [
       await sampleArchive.flush();
       g.open();
       await merging;
-      await work.catch(() => undefined); // a replaced file's merge goes on to remove the source's
+      await work.catch(() => undefined); // a merge moving a file goes on to remove the source's folder
     } finally {
       g.open();
       paused.undo();
@@ -292,10 +293,41 @@ for (const [where, fn, file] of [
   });
 }
 
+// The rows of a file on its way in are written under the first free number, and with every
+// number below it taken that is the file's own: it would land over them.
+test("on the way out, a held row is not written under the name a stuck move is about to take", async (t) => {
+  recordConsole(t);
+  const savedExit = { ...exitLimits };
+  exitLimits.holdWaitMs = 50;
+  t.after(() => Object.assign(exitLimits, savedExit));
+  const A = "taken-src", T = "taken-tgt";
+  await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
+  await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
+  for (let n = 2; n <= 100; n++) await fsp.writeFile(path.join(serviceDirPath(T, DATE), `attendance.${n}.csv`), `${HDR}\n`);
+  const g = gate();
+  const paused = pauseAt("rename", path.join(serviceDirPath(T, DATE), "attendance.101.csv"), g);
+  let work: Promise<unknown> = Promise.resolve();
+  const merging = sampleArchive
+    .withHold([folderOf(A), folderOf(T)], () => (work = sampleArchive.mergeInto(ctxOf(A), ctxOf(T))))
+    .then(() => "merged", (err: unknown) => err);
+  try {
+    await paused.arrived;
+    att(T, 62);
+    await sampleArchive.settleForExit();
+    await sampleArchive.flush();
+  } finally {
+    g.open();
+    paused.undo();
+  }
+  await merging;
+  await work.catch(() => undefined);
+  assert.deepEqual((await values(T)).sort(), ["1", "2", "62"]);
+});
+
 // A hold stuck for a day parks about 100,000 rows of one source. Grouped by
 // copying the group per row, writing them beside took minutes, far past the
 // way out's few seconds; the bound here is generous so load cannot flake it.
-test("on the way out, 200,000 rows held behind a file being replaced are written beside it in seconds", { timeout: 120_000 }, async (t) => {
+test("on the way out, 200,000 rows held behind a file being moved in are written beside it in seconds", { timeout: 120_000 }, async (t) => {
   recordConsole(t);
   const savedExit = { ...exitLimits };
   exitLimits.holdWaitMs = 50;
@@ -304,7 +336,7 @@ test("on the way out, 200,000 rows held behind a file being replaced are written
   await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
   await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
   const g = gate();
-  const paused = pauseAt("rename", path.join(serviceDirPath(T, DATE), "attendance.csv"), g);
+  const paused = pauseAt("rename", path.join(serviceDirPath(T, DATE), "attendance.101.csv"), g);
   const merging = sampleArchive
     .withHold([folderOf(A), folderOf(T)], () => sampleArchive.mergeInto(ctxOf(A), ctxOf(T)))
     .then(() => "merged", (err: unknown) => err);
@@ -642,6 +674,49 @@ test("a kept row for a folder that is gone is not written, and is kept aside wit
   await fsp.rm(aside);
 });
 
+// A disk slow enough to stick the removal of a merged-away folder does not take the rows
+// held behind it either, so they are kept, and the removal lands as the process exits.
+// Kept for that folder, the next start would set them aside as rows of a folder that is
+// gone: they are the target's from the moment the removal begins (beginRemove).
+test("rows held while a merged-away folder is being removed, and refused by the disk on the way out, are written to the target on the next start", async (t) => {
+  const heard = recordConsole(t);
+  const savedExit = { ...exitLimits };
+  exitLimits.holdWaitMs = 50;
+  t.after(() => Object.assign(exitLimits, savedExit));
+  const A = "kept-removing-src", T = "kept-removing-tgt";
+  await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
+  await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
+  const g = gate();
+  const paused = pauseAt("rmdir", serviceDirPath(A, DATE), g);
+  const realWrite = fsp.writeFile;
+  let work: Promise<unknown> = Promise.resolve();
+  const merging = sampleArchive
+    .withHold([folderOf(A), folderOf(T)], () => (work = sampleArchive.mergeInto(ctxOf(A), ctxOf(T))))
+    .then(() => "merged", (err: unknown) => err);
+  try {
+    await paused.arrived;
+    (fsp as any).writeFile = async () => {
+      throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
+    };
+    await keptThroughRefusingDisk(() => {
+      att(A, 61);
+      att(T, 62);
+    });
+  } finally {
+    (fsp as any).writeFile = realWrite;
+    syncBuiltinESMExports();
+    g.open();
+    paused.undo();
+  }
+  await merging;
+  await work.catch(() => undefined);
+  assert.equal(await fsp.stat(serviceDirPath(A, DATE)).catch(() => null), null, "setup: the removal never landed");
+  const r = await sampleArchive.recoverExitRows();
+  await sampleArchive.flush();
+  assert.deepEqual([r.recovered, r.folderGone, r.failed, r.keptAs], [2, 0, 0, null], heard.text("log", "warn", "error").join("\n"));
+  assert.deepEqual((await values(T)).sort(), ["1", "2", "61", "62"]);
+});
+
 // A file with rows for a folder that is there and one that is gone: the first
 // are written, and only the second set aside, so nothing in the aside file is
 // on disk already.
@@ -681,10 +756,10 @@ test("a cell with a comma, a quote and a line break is written once from a kept 
   assert.deepEqual(rows.map((row) => row[3]), [detail]);
 });
 
-// A row that cannot be written now and one for a gone folder in one file: the
-// whole file stays for the next start, which tries the first again; the gone
-// folder's row is said, and set aside once nothing else is left to try.
-test("a kept file with a row that cannot be written and one for a gone folder is kept whole", async (t) => {
+// A row that cannot be written now and one for a gone folder in one file, with
+// nothing written: the file is not rewritten, and the next start tries the first
+// again; the gone folder's row is said, and set aside once nothing else is left to try.
+test("a kept file none of whose rows could be written, one of them for a gone folder, is left as it was", async (t) => {
   const heard = recordConsole(t);
   const lines = () => heard.text("log", "warn", "error");
   const FAIL = "kept-both-fail";
@@ -714,6 +789,149 @@ test("a kept file with a row that cannot be written and one for a gone folder is
   assert.equal(await fsp.readFile(path.join(process.env.STAGE_UTILITY_DATA!, next.keptAs!), "utf8"), line(GONE, 2));
   await fsp.rm(path.join(process.env.STAGE_UTILITY_DATA!, next.keptAs!));
 });
+
+/** `fn` with fs[name] answered by `hook`, which makes the real call with `act`. */
+async function whileFs<T>(name: "rename" | "open" | "rm" | "appendFile", hook: (args: unknown[], act: () => Promise<unknown>) => Promise<unknown>, fn: () => Promise<T>): Promise<T> {
+  const real = (fsp as any)[name];
+  (fsp as any)[name] = (...args: unknown[]) => hook(args, () => real(...args));
+  syncBuiltinESMExports();
+  try {
+    return await fn();
+  } finally {
+    (fsp as any)[name] = real;
+    syncBuiltinESMExports();
+  }
+}
+const eio = () => Object.assign(new Error("i/o error"), { code: "EIO" });
+/** A service whose raw files cannot be read: a file is where its folder would be. */
+async function seedUnreadable(key: string) {
+  await fsp.mkdir(path.dirname(serviceDirPath(key, DATE)), { recursive: true });
+  await fsp.writeFile(serviceDirPath(key, DATE), "");
+}
+
+// The rows a start wrote leave the file though others stay: kept, they would be written
+// again by a start after a merge had moved them. What stays is what it was, to the byte,
+// but for the newline a cut last line lacks, without which the next row kept runs on from it.
+test("a start that writes some of the kept rows leaves the others in the file as they were, and every start after it does the same", async (t) => {
+  const heard = recordConsole(t);
+  const [OK, BAD, LATER] = ["part-ok", "part-bad", "part-later"];
+  await seed(OK, [`${DATE}T15:00:03.000Z,3,3,3`]);
+  await seedUnreadable(BAD);
+  const torn = keptLine(BAD, 9).slice(0, 30);
+  await fsp.writeFile(keptFile(), keptLine(OK, 1) + "{not a row \u00e9}\n" + keptLine(BAD, 5) + keptLine(OK, 3) + keptLine(OK, 2) + keptLine(BAD, 6) + torn);
+  const rest = "{not a row \u00e9}\n" + keptLine(BAD, 5) + keptLine(BAD, 6) + torn + "\n";
+  const first = await sampleArchive.recoverExitRows();
+  assert.deepEqual([first.recovered, first.alreadyOnDisk, first.failed, first.unreadable, first.keptAs], [2, 1, 2, 2, null], heard.text().join("\n"));
+  assert.equal(await fsp.readFile(keptFile(), "utf8"), rest);
+  const second = await sampleArchive.recoverExitRows();
+  assert.deepEqual([second.recovered, second.alreadyOnDisk, second.failed], [0, 0, 2]);
+  assert.equal(await fsp.readFile(keptFile(), "utf8"), rest);
+  assert.deepEqual(await values(OK), ["3", "1", "2"]);
+
+  // The next stop keeps a row of its own in the file, after them.
+  await seed(LATER, []);
+  await whileFs("appendFile", () => Promise.reject(eio()), async () => {
+    att(LATER, 7);
+    await sampleArchive.settleForExit();
+    assert.deepEqual(sampleArchive.keepUnwritten(), { rows: 1, kept: true });
+  });
+  await fsp.rm(serviceDirPath(BAD, DATE));
+  const third = await sampleArchive.recoverExitRows();
+  assert.deepEqual([third.recovered, third.failed, third.unreadable], [3, 0, 2], heard.text().join("\n"));
+  assert.deepEqual([await values(BAD), await values(LATER), await values(OK)], [["5", "6"], ["7"], ["3", "1", "2"]]);
+  assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
+  const aside = path.join(process.env.STAGE_UTILITY_DATA!, third.keptAs!);
+  assert.equal(await fsp.readFile(aside, "utf8"), "{not a row \u00e9}\n" + torn + "\n");
+  await fsp.rm(aside);
+});
+
+// The file is the only copy a power cut leaves of a row not yet synced, so the row's raw
+// file, its folder and the folders above are synced before the row leaves it: by a rewrite,
+// or with the file itself.
+for (const partly of [true, false]) {
+  test(`a kept row's raw file and folders are synced before the file is ${partly ? "rewritten without it" : "removed"}`, async (t) => {
+    recordConsole(t);
+    const K = `synced-${partly}`;
+    if (partly) await seedUnreadable(`${K}-bad`);
+    await fsp.writeFile(keptFile(), keptLine(K, 1) + (partly ? keptLine(`${K}-bad`, 2) : ""));
+    const calls: string[] = [];
+    const said = (p: unknown) => path.relative(process.env.STAGE_UTILITY_DATA!, String(p)).replace(folderOf(K), "K").replace(/\.\d+\.\d+\.tmp$/, ".tmp") || "data";
+    const noted = (name: string) => (args: unknown[], act: () => Promise<unknown>) => (calls.push(`${name} ${said(args.at(name === "rename" ? 1 : 0))}`), act());
+    await whileFs("rename", noted("rename"), () => whileFs("rm", noted("rm"), () => whileFs("appendFile", noted("append"), () => whileFs("open", async ([file], act) => {
+      const fh = (await act()) as fsp.FileHandle;
+      const sync = fh.sync.bind(fh);
+      fh.sync = () => (calls.push(`sync ${said(file)}`), sync());
+      return fh;
+    }, () => sampleArchive.recoverExitRows()))));
+    assert.deepEqual(calls, [
+      "append archive/K/attendance.csv", "append archive/K/attendance.csv", // the header, then the row
+      "sync archive/K/attendance.csv", "sync archive/K", "sync archive", "sync data",
+      ...(partly ? ["sync .archive-exit-rows.jsonl.tmp", "rename archive-exit-rows.jsonl", "sync data"] : ["rm archive-exit-rows.jsonl"]),
+    ]);
+    assert.deepEqual(await values(K), ["1"]);
+    await fsp.rm(keptFile(), { force: true });
+  });
+}
+
+test("a raw file that cannot be synced keeps its rows in the file, and the next start writes none of them twice", async (t) => {
+  const heard = recordConsole(t);
+  const K = "unsynced";
+  const text = keptLine(K, 1) + keptLine(K, 2);
+  await fsp.writeFile(keptFile(), text);
+  const r = await whileFs("open", async ([file], act) => {
+    const fh = (await act()) as fsp.FileHandle;
+    if (String(file).endsWith("attendance.csv")) fh.sync = () => Promise.reject(eio());
+    return fh;
+  }, () => sampleArchive.recoverExitRows());
+  assert.deepEqual([r.recovered, r.failed], [0, 2]);
+  assert.equal(await fsp.readFile(keptFile(), "utf8"), text);
+  assert.equal(heard.matching("[archive] 2026-09-13_unsynced: its attendance files could not be synced to disk, so its rows stay in archive-exit-rows.jsonl").length, 1, heard.text().join("\n"));
+  const next = await sampleArchive.recoverExitRows();
+  assert.deepEqual([next.recovered, next.alreadyOnDisk, next.failed], [0, 2, 0]);
+  assert.deepEqual(await values(K), ["1", "2"]);
+  assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
+});
+
+// A call never answered is what a kill leaves on disk: made, or not.
+for (const [i, c] of ([
+  { at: "open", how: "fail", whole: true },
+  { at: "rename", how: "fail", whole: true },
+  { at: "open", how: "hang", whole: true },
+  { at: "rename", how: "hang", whole: true },
+  { at: "rename", how: "acted", whole: false },
+] as const).entries()) {
+  test(`the rewrite's ${c.at} ${c.how === "fail" ? "failing" : `${c.how === "acted" ? "made" : "not made"} as the server is killed`}: no row is lost, and the next start writes none twice`, async (t) => {
+    const heard = recordConsole(t);
+    const [OK, BAD] = [`rewrite-ok-${i}`, `rewrite-bad-${i}`];
+    await seedUnreadable(BAD);
+    const text = keptLine(OK, 1) + keptLine(BAD, 2) + keptLine(OK, 3);
+    await fsp.writeFile(keptFile(), text);
+    let reached!: () => void;
+    const at = new Promise<void>((resolve) => (reached = resolve));
+    const r = await whileFs(c.at, async (args, act) => {
+      if (!String(args[0]).includes("archive-exit-rows.jsonl.")) return act();
+      if (c.how === "acted") await act();
+      reached();
+      if (c.how === "fail") throw eio();
+      return new Promise(() => {});
+    }, async () => {
+      const start = sampleArchive.recoverExitRows();
+      await at;
+      return c.how === "fail" ? start : null;
+    });
+    if (c.how === "fail") {
+      assert.deepEqual([r!.recovered, r!.failed], [2, 1], "the start did not go on");
+      assert.equal(heard.matching("archive-exit-rows.jsonl could not be rewritten, set aside or removed").length, 1, heard.text().join("\n"));
+    }
+    assert.equal(await fsp.readFile(keptFile(), "utf8"), c.whole ? text : keptLine(BAD, 2));
+    assert.deepEqual(await values(OK), ["1", "3"]);
+    await fsp.rm(serviceDirPath(BAD, DATE));
+    const next = await sampleArchive.recoverExitRows();
+    assert.deepEqual([next.recovered, next.alreadyOnDisk, next.failed], [1, c.whole ? 2 : 0, 0]);
+    assert.deepEqual([await values(OK), await values(BAD)], [["1", "3"], ["2"]]);
+    assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
+  });
+}
 
 // One service's rows from two exits: kept once while its folder was there, and
 // once before it was ever made. With the folder gone now, the first is set
@@ -755,7 +973,7 @@ test("a set-aside file that cannot be written leaves the kept file as it was", a
   await sampleArchive.flush();
   assert.equal(await fsp.readFile(keptFile(), "utf8").catch(() => "(gone)"), text, lines().join("\n"));
   assert.deepEqual([r.recovered, r.unreadable, r.keptAs], [1, 1, null]);
-  assert.match(lines().join("\n"), /archive-exit-rows\.jsonl could not be set aside or removed after its rows were written/);
+  assert.match(lines().join("\n"), /archive-exit-rows\.jsonl could not be rewritten, set aside or removed after its rows were written/);
   await fsp.rm(keptFile());
 });
 

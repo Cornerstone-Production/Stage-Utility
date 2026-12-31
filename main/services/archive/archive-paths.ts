@@ -54,6 +54,11 @@ export function exitRowsFile(): string {
   return path.join(getUserDataPath(), "archive-exit-rows.jsonl");
 }
 
+/** Where an import puts raw files of a service it takes out of the archive (import-merges.ts). Beside the archive: no reader, export or merge looks there. */
+export function setAsideDir(serviceKey: string, serviceDate: string): string {
+  return path.join(getUserDataPath(), "archive-set-aside", serviceDirName(serviceKey, serviceDate));
+}
+
 export function serviceDirPath(serviceKey: string, serviceDate: string): string {
   return path.join(archiveRoot(), serviceDirName(serviceKey, serviceDate));
 }

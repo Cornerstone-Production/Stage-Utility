@@ -1,0 +1,46 @@
+# A History merge on a real Windows machine while another program has one of the raw
+# files open.
+#
+# A merge moves each raw file with one rename, and Windows refuses to rename a file a
+# program has open without sharing that right. Nothing on macOS or Linux does, so the
+# suite can only inject the error. The one test here has PowerShell hold the file; the
+# cases and why each matters are in archive-merge-windows.test.ts, and this only runs it.
+#
+# Runs when the merge or the check itself changes, and by hand.
+
+name: History merge on Windows
+
+on:
+  pull_request:
+    paths:
+      - "main/services/archive/archive-merge-windows.test.ts"
+      - "main/services/archive/merge-marks.ts"
+      - "main/services/archive/sample-archive.ts"
+      - "main/services/fixtures/merge-pair.ts"
+      - "main/services/history-edit.ts"
+      - ".github/workflows/archive-merge-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  held-open:
+    name: A raw file held open
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Merge while PowerShell holds a file
+        run: node scripts/run-tests.ts main/services/archive/archive-merge-windows.test.ts

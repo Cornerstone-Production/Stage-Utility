@@ -200,6 +200,21 @@ describe("a merge of a service with a damaged item keeps it in the file", () => 
     assert.deepEqual([ids(pushed), pushed.unreadableItems?.length], [["song", "message"], 2]);
   });
 
+  // The target is saved with both sides' values, and the merge then stops at the source.
+  for (const [name, store] of [["sound", splHistoryStore], ["timeline", serviceTimelineStore]] as const) {
+    it(`History's merge pressed again after it stopped with the ${name} record saved: each is there once`, async (t) => {
+      const other = `${key}b`;
+      await importArchive(archiveOf(key, [null, "song"]));
+      await importArchive(archiveOf(other, ["message", "x"]));
+      const failing = t.mock.method(store, "delete", () => Promise.reject(new Error("the disk refused")));
+      const first = await callRoute(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: other, targetKey: key } }).catch((err: Error) => err);
+      assert.match(String(first), /The merge stopped at the .* record/);
+      failing.mock.restore();
+      await ok(historyRoutes, "/api/history/merge", { sourceKey: other, targetKey: key });
+      for (const { kind, dir } of STORES) assert.deepEqual(await onDisk(dir, key), [null, "x", "song", "message"], kind);
+    });
+  }
+
   it("History's merge into a service with no such record", async () => {
     const other = `${key}b`;
     await importArchive(archiveOf(key, ["song"]));

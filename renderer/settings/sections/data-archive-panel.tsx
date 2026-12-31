@@ -11,6 +11,7 @@
 // something, Replace mine, is the exception: it asks, and says what goes.
 
 import { errorMessage } from "@main/services/errors";
+import type { LeftoverSetAside, MergedFileLeft, MergedFileSetAside } from "@main/services/archive/import-merges";
 import { plural } from "@main/services/plural";
 import { DownloadIcon, UploadIcon } from "lucide-react";
 import { useRef, useState, type ChangeEvent } from "react";
@@ -42,21 +43,23 @@ interface ServiceMeta {
  *  Keeping what this machine has is always the default. */
 type Choice = "skip" | "merge" | "replace";
 
-/** A service an import leaves out whole because its recording is open
- *  (LeftOutService in archive-bundle.ts): its baptism sessions with it, and
- *  for a taper, when it ended and when the count stops (ISO). */
+/** A service an import leaves out whole because its recording is open, a
+ *  History merge of it has not finished, or one took it away here
+ *  (LeftOutService in archive-bundle.ts): its baptism sessions with it, and for a
+ *  taper, when it ended and when the count stops (ISO). */
 type LeftOut = ServiceMeta & { newBaptismSessions?: number } & (
-    | { reason: "recording" | "baptism" }
+    | { reason: "recording" | "baptism" | "merging" }
     | { reason: "taper"; endedAt: string; countingUntil: string }
+    /** `notHere`: its readings in the file that `into` lacks; null when not known. */
+    | { reason: "merged"; into: Pick<ServiceMeta, "serviceKey" | "label">; notHere: number | null }
   );
 
 interface ImportPlan {
   newServices: ServiceMeta[];
   identicalServices: ServiceMeta[];
   differingServices: ServiceMeta[];
-  /** Services recording now that the import would write something of:
-   *  `inEveryMode` ones are left out whatever the choice, the rest (which
-   *  only differ) under Merge or Replace mine. */
+  /** Services the import would leave out: `inEveryMode` ones whatever the
+   *  choice, the rest as wouldLeaveOut says. */
   openServices?: (LeftOut & { inEveryMode?: boolean })[];
   /** Identical services missing a raw file here, which an import brings in. */
   identicalMissingFiles?: number;
@@ -72,11 +75,16 @@ interface ImportOutcome {
   /** Identical services whose missing raw files it brought in. */
   filled?: string[];
   baptismSessionsAdded?: number;
-  /** Left out whole because their recording is open. */
+  /** Left out whole, each with why. */
   leftOut?: LeftOut[];
   /** `stopped`: left out because the import stopped, not a failed write. */
   /** `keptHere`: the write failed over a file this machine had, which keeps its own copy. */
   rawFilesFailed?: { file: string; reason: string; stopped?: true; keptHere?: true }[];
+  /** Files a merge had moved into a service: those it took out again, as their service is back, and those it left. */
+  mergedFilesSetAside?: MergedFileSetAside[];
+  mergedFilesLeft?: MergedFileLeft[];
+  /** Files of a service that was not in History, moved out as the archive lacks some of their readings. */
+  leftoversSetAside?: LeftoverSetAside[];
   /** Readers not told of rows written when the import let a folder go: the import is done, a page may be stale. */
   readersNotTold?: string[];
   /** The archive's item time corrections the import did not keep, and this machine's own it removed. */
@@ -84,7 +92,7 @@ interface ImportOutcome {
   ownItemTimeEditsDropped?: { runs: string[] }[];
   /** Why the check of corrections after the import closed a record could not finish, else null. */
   itemTimeEditsCheckFailed?: string | null;
-  /** Services the stop left unwritten, records included: the retry redoes
+  /** Services it left unfinished, records unwritten: the retry redoes
    *  them whole, in the same mode. */
   stoppedServices?: string[];
   /** Records written as they came although their fields are not what the
@@ -140,20 +148,36 @@ function leftOutWhy(group: LeftOut[]): string {
       return one
         ? "a baptism session for it is in progress; import again after the session is finished."
         : "a baptism session for each is in progress; import again after the sessions are finished.";
+    case "merging":
+      return `${one ? "it is" : "they are"} in a merge that has not finished; finish it in History, then import again.`;
     case "taper": {
       const until = group.reduce((m, s) => (s.reason === "taper" && s.countingUntil > m ? s.countingUntil : m), "");
       return one
         ? `the service ended at ${formatClock(first.endedAt)} and is still counting attendance until ${formatClock(first.countingUntil)}; import again after that.`
         : `the services have ended and are still counting attendance until ${formatClock(until)}; import again after that.`;
     }
+    case "merged": {
+      const merged = group.filter((s) => s.reason === "merged");
+      const known = merged.reduce((n, s) => n + (s.notHere ?? 0), 0);
+      const them = one ? "it" : "them";
+      let text = `${one ? "it was" : "they were"} merged into ${serviceNames(merged.map((s) => s.into))} on this machine.`;
+      if (known > 0) text += ` The archive holds ${plural(known, "reading")} of ${them} that ${known === 1 ? "is" : "are"} not here.`;
+      if (merged.every((s) => s.notHere !== null)) return text;
+      return text + (known > 0 ? " Whether it holds more is not known." : ` Whether the archive holds readings of ${them} that are not here is not known.`);
+    }
   }
+}
+
+/** Whether this choice leaves the service out. One merged away here comes back only with a Replace, one that only differs is left alone by Keep mine. */
+function wouldLeaveOut(o: LeftOut & { inEveryMode?: boolean }, choice: Choice): boolean {
+  return o.inEveryMode || (o.reason === "merged" ? choice !== "replace" : choice !== "skip");
 }
 
 /** One sentence per reason, in a fixed order: "Left out 1 service: it is
  *  recording right now; import again after it ends." or, before the import,
  *  "1 service would be left out: …". */
 function leftOutText(services: LeftOut[], when: "done" | "would"): string {
-  return (["recording", "taper", "baptism"] as const)
+  return (["recording", "taper", "baptism", "merging", "merged"] as const)
     .map((reason) => {
       const group = services.filter((s) => s.reason === reason);
       if (group.length === 0) return "";
@@ -163,6 +187,25 @@ function leftOutText(services: LeftOut[], when: "done" | "would"): string {
     .filter(Boolean)
     .join(" ");
 }
+
+/** The only copy of these readings may be in these files, so it says where they are. */
+function leftoversText(files: LeftoverSetAside[]): string {
+  const lacking = files.reduce((n, f) => n + f.lacking, 0);
+  const [them, they] = files.length === 1 ? ["it", "It is"] : ["them", "They are"];
+  const were = new Set(files.map((f) => f.serviceKey)).size === 1 ? "was" : "were";
+  return (
+    ` Set aside ${plural(files.length, "file")} of readings left here by ${serviceNames(files)}, which ${were} not in History: ` +
+    `${plural(lacking, "reading")} in ${them} ${lacking === 1 ? "is" : "are"} not in the archive's copy. ${they} in archive-set-aside in the data folder.`
+  );
+}
+
+/** `"Morning" and "Evening"`, each once. */
+function serviceNames(services: Pick<ServiceMeta, "serviceKey" | "label">[]): string {
+  return [...new Set(services.map((s) => `"${s.label ?? s.serviceKey}"`))].join(" and ");
+}
+
+/** What an import left undone, or put where someone has to look: too long for a toast that runs out, so it stays until dismissed. */
+const keepOnScreen = (message: string) => toast.error(message, { sticky: true });
 
 export function DataArchivePanel() {
   const fileRef = useRef<HTMLInputElement>(null);
@@ -215,12 +258,14 @@ export function DataArchivePanel() {
         headers: { "X-Archive-Mode": choice },
         failure: "Import failed.",
       });
+      const setAside = body.mergedFilesSetAside ?? [];
       const parts = [
         body.added.length > 0 && `added ${plural(body.added.length, "service")}`,
         body.merged.length > 0 && `merged ${body.merged.length}`,
         body.replaced.length > 0 && `replaced ${body.replaced.length}`,
         (body.filled?.length ?? 0) > 0 && `brought in the missing raw files of ${plural(body.filled!.length, "service")}`,
         (body.baptismSessionsAdded ?? 0) > 0 && `added ${plural(body.baptismSessionsAdded!, "baptism session")}`,
+        setAside.length > 0 && `set aside ${plural(setAside.length, "file")} of readings ${serviceNames(setAside)} had from ${serviceNames(setAside.map((f) => f.heldBy))}, now back`,
       ].filter(Boolean);
       // A raw-file failure does not abort the import — the summary records are
       // already applied — but it must not read as a clean success either. On a
@@ -244,7 +289,9 @@ export function DataArchivePanel() {
             (stoppedServices > 0 ? `, nor the records of ${plural(stoppedServices, "service")}` : "") +
             `: the disk was too slow to answer, so the import stopped. Nothing recorded was lost; import the archive again${sameChoice} to bring ` +
             `${stopped === 1 && stoppedServices === 0 ? "it" : "them"} in.`
-          : "";
+          : stoppedServices > 0
+            ? ` ${plural(stoppedServices, "service is", "services are")} not finished; import the archive again${sameChoice}. The server log says why.`
+            : "";
       // Said on every outcome: the readings are kept, but History lists a service
       // by its timeline or its attendance, so these would otherwise look lost.
       const splOnly = body.splOnlyServices?.length ?? 0;
@@ -276,9 +323,15 @@ export function DataArchivePanel() {
         ? " Its time corrections could not all be checked once the import finished, so they are kept as they came; the server log says which."
         : "";
       const leftOut = body.leftOut ?? [];
-      const leftOutNote = leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "";
+      const mergedLeft = body.mergedFilesLeft ?? [];
+      const twice = mergedLeft.reduce((n, f) => n + f.twice, 0);
+      const leftovers = body.leftoversSetAside ?? [];
+      const leftOutNote =
+        (leftovers.length > 0 ? leftoversText(leftovers) : "") +
+        (leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "") +
+        (mergedLeft.length > 0 ? ` Left ${plural(mergedLeft.length, "file")} of readings from an earlier merge in ${serviceNames(mergedLeft)}${twice > 0 ? `; ${plural(twice, "reading")} may show twice` : ""}.` : "");
       if (failed.length > 0) {
-        toast.error(
+        keepOnScreen(
           `Import finished, but ${plural(failed.length, "raw sample file")} could not be written ` +
             `(${failed[0].reason}). The services are here; their samples are not. Check disk space, ` +
             `then import again — keep the file.` +
@@ -300,8 +353,8 @@ export function DataArchivePanel() {
             correctionsNote +
             checkNote,
         );
-      } else if (stopped > 0) {
-        toast.error(
+      } else if (stopNote) {
+        keepOnScreen(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but` +
             stopNote +
             (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : "") +
@@ -313,19 +366,19 @@ export function DataArchivePanel() {
         );
       } else if (body.gapRepairFailed) {
         // The records landed; filling a length a crash left out in them did not.
-        toast.error(
+        keepOnScreen(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but a length a crash left out in them ` +
             `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote,
         );
       } else if (body.recordsFlagged?.length) {
-        toast.error(
+        keepOnScreen(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}. ${plural(body.recordsFlagged.length, "record")} ` +
             `in the file ${body.recordsFlagged.length === 1 ? "holds" : "hold"} a value this app does not expect and ` +
             `${body.recordsFlagged.length === 1 ? "was" : "were"} stored as ${body.recordsFlagged.length === 1 ? "it" : "they"} came ` +
             `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote,
         );
-      } else if (leftOut.length > 0 || notToldNote || checkNote) {
-        toast.error(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote);
+      } else if (leftOutNote || notToldNote || checkNote) {
+        keepOnScreen(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote);
       } else if (correctionsNote) {
         toast.info(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + splNote + correctionsNote);
       } else {
@@ -346,18 +399,16 @@ export function DataArchivePanel() {
   }
 
   const text = settingText("data-archive");
-  // A service recording now is left out: one the server marks inEveryMode
-  // whatever the choice, a differing one when the choice would write it. Not
-  // counted as added or changed.
+  // One that would be left out is not counted as added or changed.
   const open = pending?.plan.openServices ?? [];
   const isOpen = (s: ServiceMeta) => open.some((o) => o.serviceKey === s.serviceKey);
-  const fresh = pending?.plan.newServices.filter((s) => !isOpen(s)).length ?? 0;
+  const leftOutNow = open.filter((o) => wouldLeaveOut(o, choice));
+  const fresh = pending?.plan.newServices.filter((s) => !leftOutNow.some((o) => o.serviceKey === s.serviceKey)).length ?? 0;
   const identical = pending?.plan.identicalServices.length ?? 0;
   const differing = pending?.plan.differingServices ?? [];
   const replacing = differing.filter((s) => !isOpen(s));
   const affected = choice === "skip" ? 0 : replacing.length;
   const newKeys = new Set(pending?.plan.newServices.map((s) => s.serviceKey));
-  const leftOutNow = open.filter((o) => o.inEveryMode || choice !== "skip");
   const missingFiles = pending?.plan.identicalMissingFiles ?? 0;
   // A left-out service's sessions are left out with it.
   const sessionsAdded = (pending?.plan.newBaptismSessions ?? 0) - leftOutNow.reduce((n, o) => n + (o.newBaptismSessions ?? 0), 0);

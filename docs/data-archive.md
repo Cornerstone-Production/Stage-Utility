@@ -60,7 +60,7 @@ quiet. A manifest that cannot be written is said on an `[spl-recorder]` line. Th
 rows are on disk regardless and nothing reads them through it; the folder keeps
 its older manifest, or none, until the service closes again or is merged.
 
-A History merge that rewrites a service's folder holds it until it finishes; an
+A History merge holds both services' folders until it finishes; an
 archive import holds each service's folder only while it writes that service's
 files. Rows recorded for that service meanwhile wait in memory and are
 written, in the order they were recorded, the moment it lets go, whether it
@@ -80,8 +80,10 @@ begun writing, whether or not anything was recorded meanwhile. Past it, the disk
 is taken as not answering:
 
 - **A merge**: 8 seconds from when it reaches the front of the History edits'
-  queue. A merge of two 12-hour services takes well under a second on an SSD
-  and a few seconds on a Raspberry Pi's SD card.
+  queue. A merge reads every raw file of both services first: well under a second
+  for two 12-hour services on an SSD, and about a second on a Raspberry Pi's SD
+  card. It takes several times that when their rows have to be compared (see
+  [Rows already in both](#rows-already-in-both)).
 - **An import**: 60 seconds for each service's files, from when it takes that
   service's folder, about ten times the slowest healthy service on an SD card.
   Checked between files, so the files of that service already written stay.
@@ -112,8 +114,9 @@ What happens then depends on where the merge or import has got:
   keeps this machine's copy. Choosing the file again after a stop lists
   each service it left unwritten as the first time did, new or recorded
   differently.
-- **Replacing a file, or removing the folder it merged away**: it cannot stop
-  without leaving the file half-merged, so no row is dropped. They keep waiting,
+- **Moving or replacing a file, or removing the folder it merged away**: a row
+  written now could be lost under the file on its way in, so none is written and
+  none is dropped. They keep waiting,
   an `[archive]` line says how many every 30 seconds, and they are written when
   it finishes. A service that comes live on either service a merge has held past
   its deadline records from then on (an `[archive]` line says so); the merge
@@ -126,7 +129,7 @@ crash), the server writes every row still queued or waiting. It waits up to 3
 seconds for a merge or import to let go of its folders. One that has not is
 stopped and let go, and its rows written where they were recorded; one removing
 the folder it merged away sends that folder's rows into the service it was
-merged into; one in the middle of replacing a file writes them into a new rolled
+merged into; one in the middle of moving or replacing a file writes them into a new rolled
 file beside it (`attendance.3.csv`), which every reader reads with the rest.
 Rows recorded after that, until the process exits, go the same way, so nothing
 the stopped work still has in flight can land over them.
@@ -152,10 +155,15 @@ holds each cell as the archive file would, so the check compares like with like.
 It counts copies, so it cannot tell a row that landed after all from a second,
 identical row recorded in the same millisecond: of two such rows, one on disk
 and one kept, the kept one is not written. A row that
-cannot be written yet leaves the file for the start after. A line that does not
-read (a write the exit cut off) is not written, and neither is a row for a
+cannot be written yet stays in the file for the start after, and the rows that were
+written leave it once their raw files are synced to disk. If the file cannot be
+rewritten it stays whole, and an `[archive]` line says so. A line that does not
+read (a write the exit cut off) is not written. A row for a service merged away
+since is written into the service it was merged into, or the one that went into, and
+its copies are counted against the rows there. If the server cannot tell, because a
+history file does not read, the row stays in the file. Any other row for a
 service whose folder was there when the row was kept and is gone by the next
-start (merged away or deleted since), so the folder is not made again; a
+start is not written, so the folder is not made again; a
 service whose folder was never made, because its first rows were the ones kept,
 has it made. Lines not written for either reason are set aside, and only those,
 in `archive-exit-rows.unreadable-<time>.jsonl` (when any line did not read) or
@@ -256,31 +264,62 @@ memory behind that write are not in it.
 - **A second import while one runs**, from its upload to its end: "An archive
   import is running. Try again when it finishes."
 
-**Do not import an archive exported before a History merge.** The import does not
-know about merges, so the service that was merged away arrives as new and comes
-back as its own recording, while its rows also live in the service it was merged
-into; with **Merge**, that service's raw rows are added again. Deleting the
-returned service in History removes it from History and trends, but its raw
-samples stay in the archive and nothing in the app removes them. Export a fresh
-archive after merging.
+**An archive exported before a History merge still holds the service merged away.**
+An import leaves it out, with its baptism sessions, when no record of it is here and
+the finished merges this server remembers lead from it to a service that is here and
+whose record holds it:
 
-A History merge moves the raw samples one kind at a time (sound levels,
-attendance counts, item timings, baptism timings), and removes each kind's
-files from the merged-away service's folder as soon as the merged file holding
-them is written and synced; the records merge after all four, the timeline last,
-so the merged-away service stays listed until the rest of it has moved. A merge that
-stops part-way says, in its reply and on a `[history]` line, which kinds had
-moved and which had not; the History page keeps that notice up until it is
-dismissed. Pressing **Merge** again moves the rest and merges the records.
+| | The service merged away | The one it went into |
+|---|---|---|
+| **Keep mine** | left out | untouched |
+| **Merge** | left out | gains only what it lacks |
+| **Replace mine**, the target replaced too | comes back as its own service | set back to the archive's |
+| **Replace mine**, the target not replaced (not in the archive, or already the same, as when the merge added nothing to its record) | left out | untouched |
 
-Two stops leave a kind in both folders: its merged file was written but could
-not be confirmed on disk (or could not be read back to tell), or its files could
-not be removed from the merged-away service's folder. The notice names that kind under "In both", and
-pressing **Merge** again counts some or all of its rows twice. This is a known
-limit, and a fix is planned.
+The screen says so before the import and after it, and an `[archive]` line names each:
+`Left out 1 service: it was merged into "Morning" on this machine.` When the archive's
+copy holds readings the target does not, it adds how many: `The archive holds 12
+readings of it that are not here.` They stay in the archive; to see them, import it on a
+server without either service. If the two could not be compared it says that is not
+known.
 
-Finish a stopped merge (press **Merge** again) before importing an archive. Importing an older archive in
-between can bring the merged-away service's raw samples back, and the merge then counts them twice.
+It is imported like any other, in every mode, once no record here holds it:
+
+- the target was deleted. Once the target is recorded again under its own key, the merge
+  counts again and the service is left out,
+- an import set the target's record to that of an archive taken before the merge (after
+  **Replace mine**, or once the target was deleted). An archive taken after the merge has
+  the merged record, so the merge stands.
+
+A service recorded again under its own key is an ordinary service too.
+
+When the merged-away service comes back, the raw files the merge had moved into the target
+are a second copy of its readings. The import moves them out of the archive; see
+[Files set aside](#files-set-aside).
+
+A merge gives files new numbers, so an archive can hold a raw file this machine has under
+another name, or in another service: `spl.101.csv` of a service merged on another server,
+where this one still has the two apart. A numbered file of a service already here, when
+it is missing here or under **Merge**, is not written when one service of that date has
+every row of it, counting copies, in files the import is not replacing. A file a merge
+moved out of that very service does not count: its rows are the service's own. One with a row
+of its own is written or merged like any other. An `[archive] import: did not write` line
+names the file and where its rows are. One that cannot be compared, because a raw file
+here does not read, is listed with the files that could not be written; import again once
+it reads.
+
+A server knows only the merges made since it began to remember them, in
+`history-merges.json`. For a merge made by v1.33 or older, or on another server, **do
+not import an archive from before it**: the service merged away arrives as new, while
+its rows also live in the one it was merged into. Deleting the returned service in
+History removes it from History and trends, but its raw samples stay in the archive and
+nothing in the app removes them. Export a fresh archive after merging.
+
+Finish a merge that [stopped part-way](#a-merge-that-stopped-part-way) before
+importing an archive: until it has finished, an import leaves both its services
+out, in every mode, and says so. An export is never refused. One taken part-way
+through a merge holds each row once, under one of the two services, and an
+`[archive] export:` line says so.
 
 Merge is for one service recorded on two machines, neither with the whole thing. It
 unions plan items, attendance samples and raw rows, keeping the local entry on any
@@ -354,6 +393,9 @@ arrives with sound-level readings and neither is kept but does not appear there.
 import says how many, in its result, and on an `[archive]` line; it says nothing when
 there are none.
 
+When an import left something undone, left a service out or set aside
+[readings a deleted recording left](#readings-a-deleted-recording-left), what it says stays on screen until it is dismissed.
+
 Importing the same archive twice changes nothing. Every file is read and validated
 before anything is written, so a corrupt archive cannot leave a half-imported year.
 
@@ -399,8 +441,8 @@ not an object out of the service and says on its page how many it left out; ever
 edit, merge, rebuild and backup keeps it. A machine's own backup
 always restores: a power cut can leave a raw row that the next row is glued
 onto, and a Rebuild then copies that into an item's start. A raw CSV column named
-`__proto__` or `constructor` is kept in the file, and a History merge carries it
-into the file it rewrites, but Rebuild makes no metric of it; one named
+`__proto__` or `constructor` is kept in the file, through a History merge too, but
+Rebuild makes no metric of it; one named
 `prototype` is an ordinary column.
 
 Download checks what an import of the file would do: its file count, the bytes
@@ -419,6 +461,100 @@ normal cap. A live Finish afterward pares the store back toward that cap one
 session at a time rather than dropping the whole excess at once, and logs how
 many it evicted.
 
+### Files set aside
+
+An import moves a raw file out of the archive, unchanged, to
+`archive-set-aside/<service folder>/` in the data folder, beside `archive/`, rather than
+show readings twice or write over them. A file whose name there is taken gets a free one
+(`spl.101-2.csv`). Nothing reads it there: no chart, **Rebuild from raw**, merge, export or
+backup. The app never removes one. There are two kinds, told apart by name:
+
+| Name | What it is | Safe to delete |
+|---|---|---|
+| `spl.101.csv` | [a second copy](#a-second-copy): its readings are in another recording | once History looks right |
+| `only-copy.spl.csv` | [readings left by a deleted recording](#readings-a-deleted-recording-left): some may be nowhere else | only if you do not want them |
+
+#### A second copy
+
+A raw file is set aside as one when all three are true:
+
+- a History merge on this server moved it into a service (`spl.101.csv` and up),
+- no record holds its readings there any more: an import sets that service to the archive's,
+  now or before, or it was deleted; and the archive has no file of that name for it,
+- the service it came from is here again, with every row of it in its own files, counting
+  copies.
+
+Its readings are therefore in the other recording, and the file would show them twice. The
+screen says `set aside 2 files of readings "Morning" had from "Fragment", now back`, and the
+log names each:
+
+```text
+[archive] import: setting 2026-09-20_100-200-1002/spl.101.csv aside as archive-set-aside/2026-09-20_100-200-1002/spl.101.csv, which a merge had moved in: all 3120 rows of it are in 100:200:1001, which is back.
+```
+
+A merged-in file with even one row that is not there stays where it is. The screen says
+`Left 1 file of readings from an earlier merge in "Morning"; 12 readings may show twice.`,
+and an `[archive] import: left` line names the file.
+
+If a file cannot be read or moved, or a file of the service that comes back could not be
+written, the target is left unfinished with its History entry as it was, or, when the
+target is not being replaced, the service that comes back is not in History yet. The screen
+says `1 service is not finished`. Import the same archive again with the same choice. Files
+cannot be moved when `archive/` is on another disk than the rest of the data folder
+(`EXDEV` in the log).
+
+Two cases can leave readings twice, or once where the archive has them twice:
+
+- An import left a file in the target while the service it came from is here, and the next
+  archive holds only one of the two. The file stays, so its readings are in both services.
+- An archive holds two numbered files with the same rows for one service, and this machine
+  has those rows once. Each file is compared alone, so neither is written.
+
+Once History looks right it is safe to delete. To put one back:
+
+1. Stop the server.
+2. Move the file into the service's folder under `archive/`, under a number not taken there,
+   such as `spl.101.csv`.
+3. Start the server and press **Rebuild from raw** on the service.
+
+#### Readings a deleted recording left
+
+Deleting a recording in History keeps its raw files. When an archive then brings that
+service back, under **Keep mine** or **Replace mine**, the archive's raw files take the
+place of those here. One that holds a row the archive's file of that name lacks, counting
+copies, such as readings recorded after the archive was taken, is set aside first. The
+screen says `Set aside 1 file of readings left here by "Morning", which was not in History:
+2 readings in it are not in the archive's copy. It is in archive-set-aside in the data
+folder.`, and the log names each:
+
+```text
+[archive] import: setting 2026-09-20_100-200-1001/spl.csv aside as archive-set-aside/2026-09-20_100-200-1001/only-copy.spl.csv, left here by a service with no record: 2 of its 3122 rows are not in the archive's file, and no other recording is known to have them.
+```
+
+- A file with nothing the archive's lacks is written over, and nothing is said.
+- A file the archive has none of by name stays in the service's folder. **Rebuild from raw**
+  brings its rows into the recording.
+- **Merge** sets nothing aside: it adds the archive's rows to the file here.
+- A file that cannot be read or moved is not written over. It is listed with the files that
+  could not be written, and the service comes back with it. Move it out of the service's
+  folder yourself, then import the archive again to bring the archive's file in.
+- If the import stops after the move, the file is missing here until the same archive is
+  imported again with the same choice.
+
+To put one back, in place of the archive's file. Do not add it beside that file under
+another number: the rows both hold would then count twice.
+
+1. Stop the server.
+2. Move `only-copy.spl.csv` to `spl.csv` in the service's folder under `archive/`, over the
+   file there.
+3. Start the server and press **Rebuild from raw** on the service.
+
+If the archive's file also has rows that one lacks, they are gone from the service then. To
+have both, before the rebuild in step 3 delete the recording in History and import the
+archive again with **Merge**, which adds only the rows missing. Compare the first line of
+the two files before you delete it: with other columns, that import is refused. What was edited in History
+since the first import goes with that delete.
+
 ## Editing a recording in History
 
 Correcting a recording — trimming its window, recalculating attendance, merging
@@ -426,15 +562,20 @@ two same-day recordings, deleting one — is a different operation from importin
 an archive, and it treats the raw layer differently in each direction:
 
 - **An archive exported before a merge still holds the source.** Importing it
-  brings the source back; see [Export and import](#export-and-import).
-- **Merging two recordings moves the raw rows.** The source's rows are written
-  into the target's `spl.csv` (and the others by source) beside the target's own,
-  chronologically and widened to the union of both column sets, and the source
-  directory is removed. The target's rolled files (`spl.2.csv`, …) are left as
-  they are: readers walk rows in time order whatever file they are in. Not optional: SPL rebuilds
-  its record from these rows after a restart, so a merge that left them behind
-  reverted itself the next time the box came up. Every file on both sides is
-  read first, so one that cannot be read refuses the merge with nothing moved.
+  leaves the source out, or brings it back and [sets aside](#files-set-aside) the files
+  that were merged; see [Export and import](#export-and-import).
+- **Merging two recordings moves the raw files.** Each of the source's files is
+  renamed into the target's folder under a new number, `spl.csv` to `spl.101.csv`,
+  and nothing in it is rewritten. Numbers start at 101, or one past the highest
+  there, so `spl.101.csv` came from another recording: a recorder numbers its own
+  files from 1. Every reader takes each file's own columns and walks the rows in
+  time order whatever file they are in. A recording holds 1000 files of a kind at
+  most, and a merge that would pass that is refused. The source's emptied folder is
+  removed; a file in it that is not one of these stays, folder and all, and an
+  `[archive]` line names it. Not optional: SPL rebuilds its record from these rows
+  after a restart, so a merge that left them behind reverted itself the next time
+  the box came up. Every file on both sides is read first, so one that cannot be
+  read refuses the merge with nothing moved.
 - **Merging two recordings re-keys the source's baptism sessions onto the
   target.** `baptism.json` holds every service's sessions in one flat list, not
   a record per occurrence like the stores above, so there is nothing to
@@ -444,7 +585,9 @@ an archive, and it treats the raw layer differently in each direction:
 - **Deleting a recording keeps the raw rows.** Their loss cannot be undone, and
   nothing reads them for a service with no record. Removing an operator's raw
   samples is a bigger decision than "delete this recording" asks for; the
-  directory is named `YYYY-MM-DD_serviceKey` if you want to remove it by hand.
+  directory is named `YYYY-MM-DD_serviceKey` if you want to remove it by hand. An
+  archive import that brings the recording back keeps the rows the archive lacks; see
+  [Readings a deleted recording left](#readings-a-deleted-recording-left).
 - **No correction is stored that Edit times would refuse.** The edit itself
   refuses one that ends before it starts or falls outside the recording's
   window; a merge, an import in any mode and Rebuild from raw leave such a
@@ -513,6 +656,95 @@ an archive, and it treats the raw layer differently in each direction:
   current copy and retries the save; History and an import over that service
   refuse until it lands. See
   [When a recorded service cannot be saved](ops/reliability.md#when-a-recorded-service-cannot-be-saved).
+
+### A merge that stopped part-way
+
+The raw files move first (sound levels, attendance counts, item timings, baptism
+timings), then the records, the timeline last, so the merged-away service stays
+listed until all of it has moved. A merge can stop anywhere on the way: a file that
+will not move, a full disk, a restart, a power cut. Each row is then in one folder or
+the other, and **pressing Merge again, on the same recording into the same one,
+finishes it**, with every row once, however often it stopped (one exception is
+[below](#rows-doubled-after-a-stopped-merge)). The reply and a
+`[history]` line say which kinds have all moved and which have a file still to move;
+the History page keeps that notice up until it is dismissed. If not even the first
+file could be moved, nothing has changed and nothing is left to finish.
+
+`history-merges.json` in the data directory remembers which merges began and which
+finished. While one is part-way, both its recordings are locked to everything that
+would change their raw files or take a record away:
+
+| | |
+|---|---|
+| The same merge again | Finishes it |
+| Another merge, a delete, **Rebuild from raw**, a baptism rebuild | Refused, nothing changed: `"A" is part-way through being merged into "T". Press Merge again on "A", choosing "T", to finish that first.` It adds why the last try stopped, naming the file: free that file, then press Merge again |
+| An import | Leaves both out and takes the rest |
+| An export or a scheduled backup | Goes ahead |
+| Editing times, trimming, recalculating | Allowed: they change the record alone |
+| Recording resumes on one of them | It carries on from the stored sound record, not rebuilt from raw |
+
+On start, an `[archive]` line names each merge still part-way. If one of the two
+recordings no longer has a record, nobody can finish the merge: the lock comes off, an
+`[archive]` line says so, and no raw file is touched.
+
+`history-merges.json` never decides which files move, so a merge still finishes with it
+damaged or gone. If the server cannot **read** it, it does not know what is locked, and
+refuses every merge, delete, rebuild and import until the file can be read and the
+server has been restarted.
+
+Two rare cases need a hand before the lock comes off:
+
+- **Merge again says the target `has no file number left`.** Stop the server, and in the
+  target's folder rename the highest-numbered files of that kind to low numbers no file
+  there uses (`spl.999.csv` to `spl.3.csv`). Start it and press **Merge** again.
+- **The target's record is gone, and another record cannot be read.** The server cannot
+  tell which of the two it is, so the merge `stays part-way`. That `[archive]` line names
+  the file it could not read: make it readable and restart, and the lock comes off.
+
+#### Rows doubled after a stopped merge
+
+While a merge is part-way, rows in `archive-exit-rows.jsonl`
+([What it keeps](#what-it-keeps)) are matched against their own service's folder, not
+the one the merge moved some of its files to. A row leaves the
+file once it is on disk, so this matters only when it could not leave: the log says the
+file `could not be rewritten, set aside or removed`, or that the service's files could
+not be read or synced. If a merge then moves that service's files and stops part-way,
+the next start can write such a row again, and it is in the target twice once the merge
+is finished. While the log says so, restart with the disk working before you merge.
+
+### Rows already in both
+
+A merge stopped by v1.33 or older could leave a kind of row in both recordings, and so
+does an archive that brought a merged-away recording back. Before it moves anything, a
+merge checks whether every row of one of the source's files is in the target already,
+and if so changes nothing and says:
+
+`Every sound reading in "A" is already in "T". An earlier merge may have stopped part-way, or "A" came back from an archive. Nothing was changed; see the log.`
+
+To finish it by hand:
+
+1. Find the `[archive] merge … was refused` line on `/log`. It names the files and
+   both folders.
+2. Stop the server and copy both folders somewhere safe.
+3. Look for a few of the named file's rows in the target folder's files of the same
+   kind. If they are there, move the named file out of the source's folder.
+4. Start the server and press **Merge** again.
+
+The comparison has to fit in the merge's 8 seconds. On a disk too slow for that, Merge
+says instead, every time:
+
+`The merge was stopped: the disk was too slow to answer, and the merge could not start in time. Nothing was changed and nothing recorded was lost; try again.`
+
+Try once more when nothing else is using the disk. If it says so again, no log line names
+the files: follow steps 2 to 4 for every kind of raw file that is in both folders.
+
+The same steps are the way out in the one case where the rows are not a copy: two
+servers that recorded at the same time can each have a file of a row or two that match
+to the millisecond. A source file that gained rows since the old merge is not caught,
+and its older rows are then in the target twice.
+
+On a FAT or exFAT disk a power cut during a merge may leave one file under two names.
+Check the disk before you delete either.
 
 ### Rebuild from raw
 

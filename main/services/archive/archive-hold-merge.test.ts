@@ -1,7 +1,6 @@
-// A History merge rewrites two service folders while the recorders may still be
-// writing to them. A row that reached either folder after the merge read it was
-// lost: in the source, deleted with the folder; in the target, written over by
-// the rewrite. The archive now holds both folders for the whole merge, parks the
+// A History merge moves files between two service folders while the recorders may
+// still be writing to them. A row that reached the source after the merge listed it
+// would be left behind, or bring its folder back. The archive holds both folders for the whole merge, parks the
 // rows recorded meanwhile in memory, and writes them when the merge lets go:
 // the source's into the target, since the source folder is gone.
 //
@@ -106,12 +105,12 @@ test("a row recorded for the SOURCE after the merge read it lands in the target,
 test("a row recorded for the TARGET after the merge read it is not written over", async (t) => {
   recordConsole(t);
   const { A, T, tDir } = await pair("g2");
-  // The last moment before the rewritten file replaces the target's: after
-  // every read of it, whichever the merge makes.
+  // The last moment before the source's file takes its name in the target: after
+  // every read of the target, whichever the merge makes.
   const realRename = fsp.rename;
   let fired = false;
   (fsp as any).rename = async (from: unknown, to: unknown) => {
-    if (!fired && String(to) === path.join(tDir, "attendance.csv")) {
+    if (!fired && String(to) === path.join(tDir, "attendance.101.csv")) {
       fired = true;
       sampleArchive.recordAttendance({ serviceKey: T, serviceDate: DATE }, { attendance: 77, occupancy: 77, rawAttendance: 77 });
       await settle();
@@ -132,14 +131,14 @@ test("a row recorded for the TARGET after the merge read it is not written over"
   assert.ok(rows.some((r) => r.attendance === "77"));
 });
 
-test("a source row landing as the merge writes the TARGET's file still reaches the target", async (t) => {
+test("a source row landing as the merge moves its file into the TARGET still reaches the target", async (t) => {
   recordConsole(t);
   const { A, T, aDir, tDir } = await pair("g1l");
   const realRename = fsp.rename;
   let fired = false;
   (fsp as any).rename = async (from: unknown, to: unknown) => {
     await (realRename as any)(from, to);
-    if (!fired && String(to) === path.join(tDir, "attendance.csv")) {
+    if (!fired && String(to) === path.join(tDir, "attendance.101.csv")) {
       fired = true;
       sampleArchive.recordAttendance({ serviceKey: A, serviceDate: DATE }, { attendance: 98, occupancy: 98, rawAttendance: 98 });
       await settle();
@@ -185,7 +184,7 @@ test("an archive import started during a merge waits for it, and both finish", a
   await attendanceStore.upsert(rec(A, 10));
   const aDir = await seed(A, "attendance.csv", [HDR, `${DATE}T14:10:00.000Z,0,0,0`, `${DATE}T14:11:00.000Z,10,10,10`, `${DATE}T14:12:00.000Z,55,55,55`]);
   const zip = await buildArchive(); // A with 3 rows, 55 among them
-  // This box later lost row 55 (say, restored from an older backup); the operator re-imports to get it back.
+  // This box later lost row 55 (say, restored from an older backup).
   await seed(A, "attendance.csv", [HDR, `${DATE}T14:10:00.000Z,0,0,0`, `${DATE}T14:11:00.000Z,10,10,10`]);
   await attendanceStore.upsert({ ...rec(A, 10), planTitle: "Sunday (edited)" });
   const tDir = await seed(T, "attendance.csv", [HDR, `${DATE}T14:00:00.000Z,0,0,0`, `${DATE}T14:01:00.000Z,10,10,10`]);
@@ -205,10 +204,11 @@ test("an archive import started during a merge waits for it, and both finish", a
   const timedOut = Symbol("timed out");
   assert.notEqual(await Promise.race([importing, wait(5_000).then(() => timedOut)]), timedOut, "the import never finished");
   await sampleArchive.flush();
-  // The import ran after the merge, so it brought A back from the archive: 55
-  // is there once, in whichever folder now holds it.
-  const both = [...((await readArchiveRows(tDir, "attendance")) ?? []), ...((await readArchiveRows(aDir, "attendance")) ?? [])];
-  assert.equal(both.filter((x) => x.attendance === "55").length, 1, "row 55 the import wrote was lost or doubled");
+  // The import ran after the merge, so A was merged away by then: it is left out, and row
+  // 55, which only the archive has, is counted. Each row here is in T once.
+  assert.deepEqual((await (importing as ReturnType<typeof importArchive>)).leftOut.map((l) => [l.serviceKey, l.reason, "notHere" in l && l.notHere]), [[A, "merged", 1]]);
+  assert.deepEqual((await readArchiveRows(tDir, "attendance"))?.map((x) => x.at), [0, 1, 10, 11].map((min) => `${DATE}T14:${String(min).padStart(2, "0")}:00.000Z`));
+  assert.equal(await exists(aDir), false, "the import wrote the merged-away service");
 });
 
 test("a merge naming a live service takes no hold, closes no writer and marks no key", async (t) => {
@@ -385,16 +385,12 @@ for (const [label, date] of [["an empty", ""], ["a null", null]] as const) {
   });
 }
 
-// KNOWN LIMITATION, pinned red and skipped. A merge stopped after it moved the
-// source's raw files into the target leaves the source's record with no raw
-// folder. An import of an older archive that holds the source writes back any raw
-// file this install lacks, so the source's rows return, and pressing Merge again
-// moves them into the target a second time (mergeInto does not de-duplicate).
+// A merge stopped after it moved the source's raw files leaves the source's record with
+// no raw folder. An import of an older archive that holds the source writes back any raw
+// file this install lacks, so it is left out until the merge has finished: its rows would
+// return, and Merge again would move them into the target a second time.
 test(
   "a merge stopped after its raw step, then an older archive imported, then merged again, holds each source row in the target once",
-  {
-    skip: "accepted limitation of the hold PR; closed by the archive rewrite's step 3 (an import leaves out the source of an unfinished merge); remove the skip in that step",
-  },
   async (t) => {
     recordConsole(t);
     const { A, T, aDir, tDir } = await pair("stopimp");

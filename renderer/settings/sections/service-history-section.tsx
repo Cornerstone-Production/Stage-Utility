@@ -73,11 +73,11 @@ const isKindList = (v: unknown): v is string[] => Array.isArray(v) && v.every((k
 export function mergeStoppedNotice(err: ApiError, list: readonly ServiceTimeline[] | null, from: string, into: string): string {
   const body = err.body ?? {};
   const [a, t] = [from, into].map((key) => list?.find((s) => s.serviceKey === key));
-  const { moved, inBoth, notMoved, cause } = body;
-  if (!a || !t || !isKindList(moved) || !isKindList(inBoth) || !isKindList(notMoved) || typeof cause !== "string") return errorMessage(err);
+  const { moved, notMoved, cause } = body;
+  if (!a || !t || !isKindList(moved) || !isKindList(notMoved) || typeof cause !== "string") return errorMessage(err);
   let [aName, tName] = [recordingName(a), recordingName(t)];
   if (aName === tName && startsAt(a) && startsAt(t)) [aName, tName] = [`${aName} · ${startsAt(a)}`, `${tName} · ${startsAt(t)}`];
-  const said = mergeStoppedSentence(aName, tName, { moved, inBoth, notMoved });
+  const said = mergeStoppedSentence(aName, tName, { moved, notMoved });
   return said ? `${said} ${cause}` : errorMessage(err);
 }
 
@@ -755,9 +755,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // useHistoryLists. A service open here on that key goes back to the list, as
   // this page's own delete does; left selected, the next push for the key (the
   // service really starting) would open it again unasked. Either channel closes
-  // it: a delete or merge announces both, and the one record removed alone (an
-  // emptied arrival-ramp record) is a service no item has run in, so it has no
-  // timeline to keep open. Its own effect, not the pushes' above: that one
+  // it: a delete or merge announces both, and a record removed alone is either an
+  // emptied arrival-ramp record, a service no item has run in, or the source of a
+  // merge that stopped before its timeline: still in the list, to press Merge on
+  // again. Its own effect, not the pushes' above: that one
   // subscribes once with no deps, and this needs setSelectedKey.
   useEffect(() => {
     const gone = (p: unknown, clear: () => void) => {

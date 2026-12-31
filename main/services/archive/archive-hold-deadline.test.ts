@@ -2,7 +2,7 @@
 // services record waits in memory until it lets go. Work that has not begun
 // writing by its deadline (holdLimits) is taken as stuck on a disk that is not
 // answering: it stops with nothing of it written, and the rows are written.
-// Once it is replacing a file it cannot stop, and nothing is dropped.
+// Once it is moving a file it cannot stop, and nothing is dropped.
 //
 // Run on a mocked clock (Date and setTimeout, with performance.now moved along by the
 // same ticks), so a deadline passes when the
@@ -26,8 +26,9 @@ tempDataDir("archive-hold-deadline-", { home: true });
 
 const { sampleArchive, holdLimits, HoldStoppedError, MERGE_STOPPED } = await import("./sample-archive.js");
 const { archiveRoot, serviceDirName, serviceDirPath } = await import("./archive-paths.js");
-const { readArchiveRows } = await import("./archive-rows.js");
+const { readArchiveRows, rolledFiles } = await import("./archive-rows.js");
 const { parseRows } = await import("../csv.js");
+const { partWayServices } = await import("./merge-marks.js");
 const { attendanceStore } = await import("../attendance-store.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
 const { HISTORY_BUSY, mergeServiceRecords } = await import("../history-edit.js");
@@ -65,11 +66,11 @@ function clock(t: TestContext) {
   t.after(() => mock.timers.reset());
 }
 
-/** The attendance values in one folder, in file order. */
+/** The attendance values in one folder, in file order (by number, as every reader walks them). */
 async function values(key: string): Promise<string[]> {
   const dir = serviceDirPath(key, DATE);
   const out: string[] = [];
-  for (const name of (await fsp.readdir(dir).catch(() => [] as string[])).filter((n) => n.startsWith("attendance")).sort()) {
+  for (const name of await rolledFiles(dir, "attendance")) {
     out.push(...parseRows(await fsp.readFile(path.join(dir, name), "utf8")).slice(1).map((r) => r[1]!));
   }
   return out;
@@ -186,30 +187,48 @@ test("a merge stuck letting a writer finish is stopped at its deadline with noth
   assert.deepEqual(await values(T), ["2"]);
 });
 
-test("a merge replacing a file at its deadline is not stopped and drops nothing; the wait is said every warnAfterMs", async (t) => {
+test("a merge moving a file at its deadline is not stopped and drops nothing; the wait is said every warnAfterMs", async (t) => {
   const heard = recordConsole(t);
   clock(t);
   const A = "slow-src", T = "slow-tgt";
   await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
   await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
-  const paused = pauseAt(t, "rename", path.join(serviceDirPath(T, DATE), "attendance.csv"));
+  const paused = pauseAt(t, "rename", path.join(serviceDirPath(T, DATE), "attendance.101.csv"));
   const merging = sampleArchive.withHold([folderOf(A), folderOf(T)], () => sampleArchive.mergeInto(ctxOf(A), ctxOf(T)), {
     startBy: Date.now() + 8_000,
   });
   await paused.arrived;
   for (let n = 50; n < 53; n++) att(T, n);
   mock.timers.tick(8_000);
-  assert.ok(await stillPending(merging), "a merge replacing a file was stopped at its deadline");
+  assert.ok(await stillPending(merging), "a merge moving a file was stopped at its deadline");
   mock.timers.tick(holdLimits.warnAfterMs - 8_000);
   att(A, 53);
   mock.timers.tick(holdLimits.warnAfterMs);
-  assert.ok(await stillPending(merging), "a merge replacing a file was stopped");
+  assert.ok(await stillPending(merging), "a merge moving a file was stopped");
   paused.open();
   assert.equal(late === (await within(merging)), false, "the merge never finished");
   await sampleArchive.flush();
-  assert.deepEqual(await values(T), ["2", "1", "50", "51", "52", "53"], "a row was dropped or reordered");
+  assert.deepEqual(await values(T), ["2", "50", "51", "52", "53", "1"], "a row was dropped or reordered");
   const said = heard.text("log", "warn", "error").filter((l) => /slow-tgt has been held by a merge or import for \d+ s; \d+ row\(s\) .* None is dropped/.test(l));
   assert.deepEqual(said.map((l) => l.match(/for (\d+) s; (\d+) row/)!.slice(1).join("/")), ["30/3", "60/3"], "the wait was not said once per warnAfterMs");
+});
+
+// The mark is the merge's first write. Stopped while it was being saved, the merge would
+// have answered that nothing was written, and another could have begun before it came off.
+test("a merge saving its mark at its deadline is not stopped", async (t) => {
+  recordConsole(t);
+  clock(t);
+  const { A, T, tDir } = await pair("mark");
+  await partWayServices(); // settles what the tests above left by calling mergeInto alone, so the save paused is this merge's
+  const paused = pauseAt(t, "rename", path.join(process.env.STAGE_UTILITY_DATA!, "history-merges.json"));
+  const merging = mergeServiceRecords(A, T);
+  await paused.arrived;
+  mock.timers.tick(holdLimits.mergeStartMs);
+  assert.ok(await stillPending(merging), "a merge saving its mark was stopped at its deadline");
+  paused.open();
+  const outcome = await within(merging);
+  assert.deepEqual((outcome as { merged?: string[] }).merged, ["attendance"], String(outcome));
+  assert.equal(((await readArchiveRows(tDir, "attendance")) ?? []).length, 2);
 });
 
 test("a merge whose first write does not begin within mergeStartMs answers 503 and changed nothing", async (t) => {
@@ -256,7 +275,7 @@ test("a merge whose first write begins a moment before its deadline completes", 
 });
 
 /**
- * A merge `queued` ms behind another that is replacing a file (which no deadline
+ * A merge `queued` ms behind another that is moving a file (which no deadline
  * stops), then let through. With `front`, the merge behind is held at its first
  * read once it reaches the front of the queue.
  */
@@ -266,7 +285,7 @@ async function behindAnother(t: TestContext, prefix: string, queued: number, fro
   const holds: string[][] = [];
   const realHold = sampleArchive.withHold.bind(sampleArchive);
   t.mock.method(sampleArchive, "withHold", (folders: string[], ...rest: unknown[]) => (holds.push(folders), (realHold as any)(folders, ...rest)));
-  const paused = pauseAt(t, "rename", path.join(first.tDir, "attendance.csv"));
+  const paused = pauseAt(t, "rename", path.join(first.tDir, "attendance.101.csv"));
   const ahead = mergeServiceRecords(first.A, first.T);
   await paused.arrived;
   const atFront = front ? pauseAt(t, "readFile", path.join(second.aDir, "attendance.csv")) : null;

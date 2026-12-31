@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { ARCHIVE_SOURCES } from "./sample-archive.js";
+import { ARCHIVE_SOURCES } from "./archive-rows.js";
 
 const EXPECTED = [
   "attendance",

@@ -202,6 +202,7 @@ machine's history rather than how you set it up:
 | `spl-history/`, `attendance-history/`, `service-timeline/` | recorded services, one file each |
 | `archive/` | the raw samples behind them — see [data archive](../data-archive.md) |
 | `archive-exit-rows.jsonl` | raw samples a stop, restart or crash could not confirm written, there until the next start writes them into `archive/`; rows it could not write go to `archive-exit-rows.unreadable-<time>.jsonl` or `archive-exit-rows.no-folder-<time>.jsonl`, which the app never deletes and no backup or archive export carries ([What it keeps](../data-archive.md#what-it-keeps)) |
+| `archive-set-aside/` | raw files an archive import took out of a service: a second copy of readings that are back in the service they were merged from, or, named `only-copy.…`, readings a deleted recording left that the archive lacks; the app never reads or deletes them, and no backup or archive export carries them ([Files set aside](../data-archive.md#files-set-aside)) |
 | `resi-history/` | the last 30 days of [Resi device readings](../integrations/resi.md#history), a file a day |
 | `baptism.json` | baptism sessions |
 | `host-names-seen.json` | the host names requests have used, waiting to be accepted or dismissed |

@@ -72,12 +72,13 @@ for (const { name, source, target } of [
     order.push("export");
     assert.ok(merging, "the hook never fired");
     await merging;
-    const mine = [keys.source, keys.target].map((k) => `archive/${serviceDirName(k, DATE)}/attendance.csv`);
-    const packed = Object.entries(unzipSync(zip)).filter(([n]) => mine.includes(n)).map(([n, bytes]) => [n, strFromU8(bytes)]);
+    const mine = [keys.source, keys.target].map((k) => `archive/${serviceDirName(k, DATE)}/`);
+    const packed = Object.entries(unzipSync(zip)).filter(([n]) => n.endsWith(".csv") && mine.some((folder) => n.startsWith(folder))).map(([n, bytes]) => [n, strFromU8(bytes)]);
     assert.deepEqual(counts(Object.fromEntries(packed)), ["11", "12", "21", "21", "22"]);
     assert.deepEqual(order, ["export", "merge"]);
     // And the merge went on to do its own work.
     assert.deepEqual((await fsp.readdir(archiveRoot())).filter((n) => mine[0]!.includes(n)), []);
-    assert.deepEqual(counts({ t: await fsp.readFile(path.join(tgtDir, "attendance.csv"), "utf8") }), ["11", "12", "21", "21", "22"]);
+    const merged = ["attendance.csv", "attendance.101.csv"].map(async (n) => [n, await fsp.readFile(path.join(tgtDir, n), "utf8")]);
+    assert.deepEqual(counts(Object.fromEntries(await Promise.all(merged))), ["11", "12", "21", "21", "22"]);
   });
 }

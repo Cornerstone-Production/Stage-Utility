@@ -14,6 +14,7 @@ const teardown = installRenderDom();
 
 const { render, screen, fireEvent, within } = await appProviders();
 const { DataArchivePanel } = await import("./data-archive-panel.js");
+const { toast } = await import("../../components/ui/toast.js");
 
 after(teardown);
 
@@ -257,11 +258,53 @@ test("several services left out for different reasons get one sentence per reaso
     TAPER,
     { serviceKey: "r2", serviceDate: "2026-01-11", label: null, reason: "recording" },
     { serviceKey: "b2", serviceDate: "2026-01-11", label: null, reason: "baptism" },
+    { serviceKey: "m1", serviceDate: "2026-01-11", label: null, reason: "merging" },
+    { serviceKey: "m2", serviceDate: "2026-01-11", label: null, reason: "merging" },
   ]);
   assert.match(
     text,
-    /Import done\. Left out 2 services: they are recording right now; import again after they end\. Left out 1 service: the service ended at 17:02 and is still counting attendance until 18:02; import again after that\. Left out 2 services: a baptism session for each is in progress; import again after the sessions are finished\./,
+    /Import done\. Left out 2 services: they are recording right now; import again after they end\. Left out 1 service: the service ended at 17:02 and is still counting attendance until 18:02; import again after that\. Left out 2 services: a baptism session for each is in progress; import again after the sessions are finished\. Left out 2 services: they are in a merge that has not finished; finish it in History, then import again\./,
   );
+});
+
+test("before the import, a service in a merge that has not finished is counted as left out, whatever the choice", async () => {
+  stubWith(
+    { ...PLAN, openServices: [{ serviceKey: "a", serviceDate: "2026-01-04", label: "Morning", reason: "merging", newBaptismSessions: 0, inEveryMode: true }] },
+    { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut: [] },
+  );
+  await pickFile();
+  const said = /1 service would be left out: it is in a merge that has not finished; finish it in History, then import again\./;
+  assert.match(pageText(), said);
+  fireEvent.click(within(page).getByRole("button", { name: "Replace mine" }));
+  assert.match(pageText(), said);
+});
+
+const mergedAway = (key: string, into: string, notHere: number | null) => ({ serviceKey: key, serviceDate: "2026-01-04", label: "Fragment", reason: "merged", into: { serviceKey: into, label: into === "t" ? "Morning" : null }, notHere });
+
+for (const [what, services, said] of [
+  ["one, with nothing the machine lacks", [mergedAway("a", "t", 0)], 'Left out 1 service: it was merged into "Morning" on this machine.'],
+  ["one, and its readings that are not here", [mergedAway("a", "t", 12)], 'Left out 1 service: it was merged into "Morning" on this machine. The archive holds 12 readings of it that are not here.'],
+  ["one that could not be compared", [mergedAway("a", "u", null)], 'Left out 1 service: it was merged into "u" on this machine. Whether the archive holds readings of it that are not here is not known.'],
+  ["several into several", [mergedAway("a", "t", 1), mergedAway("b", "u", null)], 'Left out 2 services: they were merged into "Morning" and "u" on this machine. The archive holds 1 reading of them that is not here. Whether it holds more is not known.'],
+] as const) {
+  test(`services merged away here are said as left out: ${what}`, async () => {
+    const text = await leftOutAfterImport([...services]);
+    assert.ok(text.includes(`Import done. ${said}`), text);
+  });
+}
+
+test("before the import, a merged-away service that Replace would bring back is left out under the other two choices, and counted as added under it", async () => {
+  stubWith(
+    { ...PLAN, newServices: [{ serviceKey: "z", serviceDate: "2026-01-04", label: "Fragment" }], openServices: [{ ...mergedAway("z", "t", 0), newBaptismSessions: 0, inEveryMode: false }] },
+    { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut: [] },
+  );
+  await pickFile();
+  const said = '1 service would be left out: it was merged into "Morning" on this machine.';
+  assert.deepEqual([pageText().includes(said), pageText().includes("1 service would be added.")], [true, false], pageText());
+  fireEvent.click(within(page).getByRole("button", { name: "Merge" }));
+  assert.deepEqual([pageText().includes(said), pageText().includes("1 service would be added.")], [true, false], pageText());
+  fireEvent.click(within(page).getByRole("button", { name: "Replace mine" }));
+  assert.deepEqual([pageText().includes(said), pageText().includes("1 service would be added.")], [false, true], pageText());
 });
 
 // A left-out service's baptism sessions are left out with it, and a service
@@ -510,4 +553,66 @@ test("after a reader not told, as the last sentence", async () => {
 test("a check of corrections that could not finish says so, and that they are kept as they came", async () => {
   const text = await mergeLeavingOut({ itemTimeEditsCheckFailed: "disk full" });
   assert.match(text, /Import done: merged 2\. Its time corrections could not all be checked once the import finished, so they are kept as they came; the server log says which\./);
+});
+
+const DONE = { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut: [] };
+const wasIn = (label: string | null) => ({ file: "x/spl.101.csv", serviceKey: label === null ? "k" : label, label });
+const leftover = (label: string, lacking: number) => ({ ...wasIn(label), to: "archive-set-aside/x/only-copy.spl.csv", rows: 4, lacking });
+const setAside = (label: string, from = "Fragment") => ({ ...wasIn(label), to: "archive-set-aside/x/spl.101.csv", rows: 3, heldBy: { serviceKey: from, label: from } });
+
+for (const [what, outcome, said] of [
+  ["set aside", { added: ["a"], mergedFilesSetAside: [setAside("Morning"), setAside("Morning")] }, 'Import done: added 1 service, set aside 2 files of readings "Morning" had from "Fragment", now back.'],
+  ["set aside from two services", { mergedFilesSetAside: [setAside("Morning"), setAside("Evening", "Late")] }, 'Import done: set aside 2 files of readings "Morning" and "Evening" had from "Fragment" and "Late", now back.'],
+  [
+    "of a deleted service, which hold readings the archive lacks",
+    { added: ["a"], leftoversSetAside: [leftover("Morning", 2)] },
+    'Import done: added 1 service. Set aside 1 file of readings left here by "Morning", which was not in History: 2 readings in it are not in the archive\'s copy. It is in archive-set-aside in the data folder.',
+  ],
+  [
+    "two of one deleted service",
+    { leftoversSetAside: [leftover("Morning", 1), leftover("Morning", 0)] },
+    ' Set aside 2 files of readings left here by "Morning", which was not in History: 1 reading in them is not in the archive\'s copy. They are in archive-set-aside in the data folder.',
+  ],
+  [
+    "of two deleted services, beside a file that could not be written",
+    { leftoversSetAside: [leftover("Morning", 2), leftover("Evening", 3)], rawFilesFailed: [{ file: "a/spl.csv", reason: "ENOSPC" }] },
+    ' Set aside 2 files of readings left here by "Morning" and "Evening", which were not in History: 5 readings in them are not in the archive\'s copy. They are in',
+  ],
+  ["left, with readings that are in another service too", { mergedFilesLeft: [{ ...wasIn("Morning"), twice: 12 }] }, 'Import done. Left 1 file of readings from an earlier merge in "Morning"; 12 readings may show twice.'],
+  ["left, with none that are", { mergedFilesLeft: [{ ...wasIn(null), twice: 0 }, { ...wasIn(null), twice: 0 }] }, 'Import done. Left 2 files of readings from an earlier merge in "k".'],
+  ["not moved, so its service is not finished", { added: ["a"], stoppedServices: ["t"] }, "Import done: added 1 service, but 1 service is not finished; import the archive again and choose Merge again. The server log says why."],
+  [
+    "not moved, as a file of the service that is back could not be written",
+    { stoppedServices: ["t"], rawFilesFailed: [{ file: "a/spl.csv", reason: "ENOSPC" }] },
+    "import again — keep the file. 1 service is not finished; import the archive again and choose Merge again. The server log says why.",
+  ],
+] as const) {
+  test(`files a merge had moved in, after an import: ${what}`, async () => {
+    stubWith(PLAN, { ...DONE, ...outcome });
+    await mergeAll();
+    assert.ok(bodyText().includes(said), bodyText());
+  });
+}
+
+// Up to a dozen lines, and some of it said nowhere else on the page: a toast that runs out in
+// four seconds was gone before it was read.
+test("an import that left something to do or to look for says so until it is dismissed", async (t) => {
+  const said: (boolean | undefined)[] = [];
+  const show = toast.error;
+  t.mock.method(toast, "error", (message: string, opts?: { sticky?: boolean }) => {
+    said.push(opts?.sticky);
+    show(message, opts);
+  });
+  const outcomes = [
+    { rawFilesFailed: [{ file: "a/spl.csv", reason: "ENOSPC" }] },
+    { stoppedServices: ["t"] },
+    { gapRepairFailed: "ENOSPC" },
+    { recordsFlagged: [{ key: "a", reason: "odd" }] },
+    { leftoversSetAside: [leftover("Morning", 2)] },
+  ];
+  for (const outcome of outcomes) {
+    stubWith(PLAN, { ...DONE, ...outcome });
+    await mergeAll();
+  }
+  assert.deepEqual(said, outcomes.map(() => true));
 });

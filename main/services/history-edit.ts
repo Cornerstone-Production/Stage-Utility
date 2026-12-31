@@ -13,7 +13,8 @@ import { readArchiveRows } from "./archive/archive-rows.js";
 import { carryPrimaryReading, carryUnreadableItems, correctionFits, correctionInWindow, correctionsTheRecordTakes, mergeRunsInTimeOrder, mergeRunsKeepingCorrections, notACorrection, pairRuns } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimeline } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
-import { HoldStoppedError, holdLimits, MERGE_STOPPED, MergeStoppedPartWayError, sampleArchive } from "./archive/sample-archive.js";
+import { markOf, mergeMarks, partWayMerges, setMark } from "./archive/merge-marks.js";
+import { HoldStoppedError, holdLimits, MERGE_STOPPED, MergeRun, sampleArchive } from "./archive/sample-archive.js";
 import { errorMessage } from "./errors.js";
 import { canonicalInstant } from "./field-rules.js";
 import { Refused } from "./refused.js";
@@ -422,11 +423,46 @@ export async function asArchiveImport<R>(fn: () => Promise<R>): Promise<R> {
   }
 }
 
+/** Two recordings as a refusal names them, which is as History lists them: by title, with the time when both have one title. */
+async function shownNames(a: string, t: string): Promise<[string, string]> {
+  const [from, into] = await Promise.all([serviceTimelineStore.get(a), serviceTimelineStore.get(t)]);
+  const names: [string, string] = [from?.planTitle ?? a, into?.planTitle ?? t];
+  if (names[0] !== names[1]) return names;
+  const withTime = (name: string, r: ServiceTimeline | null) => {
+    const startsAt = Date.parse(r?.serviceTimeStartsAt ?? r?.startedAt ?? "");
+    return Number.isFinite(startsAt) ? `${name} · ${clockOf(startsAt).slice(0, 5)}` : name;
+  };
+  return [withTime(names[0], from), withTime(names[1], into)];
+}
+
+/**
+ * Refuse a change to a recording a stopped merge is part-way through moving: a
+ * rebuild would take a record down to the rows still in its folder, and another
+ * merge or a delete would leave the rest nowhere to go. That same merge may go on:
+ * `into` is where a merge of `serviceKey` goes. Returns whether it is that one.
+ */
+async function refuseWhilePartWay(serviceKey: string, into?: string): Promise<boolean> {
+  const asked = into === undefined ? [serviceKey] : [serviceKey, into];
+  const merge = (await partWayMerges()).find((m) => asked.includes(m.source.serviceKey) || asked.includes(m.target.serviceKey));
+  if (!merge) return false;
+  const [a, t] = [merge.source.serviceKey, merge.target.serviceKey];
+  if (serviceKey === a && into === t) return true;
+  const [aName, tName] = await shownNames(a, t);
+  const refused = new Refused(
+    `"${aName}" is part-way through being merged into "${tName}". Press Merge again on "${aName}", choosing "${tName}", to finish that first. Nothing was changed.` +
+      (merge.stopped ? ` The last try stopped: ${merge.stopped}` : ""),
+    409,
+  );
+  console.warn(`[history] ${scrub(turn)} of ${scrub(asked.join(" into "))} was refused: ${scrub(refused.message, 600)}`);
+  throw refused;
+}
+
 /** Deletes all three records and keeps the raw archive as the source of truth because deleting it is irreversible. */
 export const deleteServiceRecords = oneEditAtATime("a delete", async function deleteServiceRecords(
   serviceKey: string,
 ): Promise<{ deleted: boolean; records: string[] }> {
   await assertEditable("deleted", serviceKey);
+  await refuseWhilePartWay(serviceKey);
   logTaperEnded("delete", forgetAll("deleted", serviceKey));
   // Each one gone is announced, so an open History page on another screen drops
   // the row (this one's page already has). SPL has no live list to drop it from.
@@ -896,6 +932,7 @@ export class RebuildFailedError extends Error {
 /** Rebuilds timeline from events.csv, SPL from spl.csv, and attendance from stored samples, and merges baptisms. Counted overrides survive, hand time edits are lost, and it throws when nothing lands. */
 export const rebuildServiceRecords = oneEditAtATime("a rebuild", async function rebuildServiceRecords(serviceKey: string): Promise<RebuildOutcome> {
   await assertEditable("rebuilt", serviceKey);
+  await refuseWhilePartWay(serviceKey);
   forgetForEdit("rebuilt", serviceKey); // see editServiceWindow
 
   const outcome: RebuildOutcome = {
@@ -1450,6 +1487,7 @@ export interface BaptismRebuildOutcome {
 /** Baptism-only Rebuild from raw shares planning and applying with rebuildServiceRecords. The merge can re-add a deleted session, as the confirmation says. */
 export const rebuildServiceBaptisms = oneEditAtATime("a baptism rebuild", async function rebuildServiceBaptisms(serviceKey: string): Promise<BaptismRebuildOutcome> {
   await assertEditable("rebuilt", serviceKey);
+  await refuseWhilePartWay(serviceKey);
 
   const serviceDate = await serviceDateOf(serviceKey);
   if (!serviceDate) {
@@ -1564,35 +1602,19 @@ export class MergePartlyFailedError extends Error {
     readonly failed: string,
     readonly outcome: MergeOutcome,
     cause: unknown,
+    /** An earlier run of this merge stopped part-way, with what it had merged. */
+    again: boolean,
   ) {
     const landed = [...outcome.merged, ...outcome.moved];
-    const archive = outcome.archivesMoved ? ", and the raw samples had moved to the target" : "";
+    const archive = outcome.archivesMoved || again ? ", and the raw samples had moved to the target" : "";
     super(
       // "May be": its save can land and the source's delete after it fail.
       `The merge stopped at the ${failed} record, which may be part-written: ` +
-        (landed.length ? `${landed.join(", ")} had already merged${archive}. ` : `nothing had merged yet${archive}. `) +
+        (landed.length ? `${landed.join(", ")} had already merged${archive}. ` : `nothing ${again ? "more had merged this time" : "had merged yet"}${archive}. `) +
         replyMessage(cause),
       { cause },
     );
     this.name = "MergePartlyFailedError";
-  }
-}
-
-/** Run one leg of a merge; a failure is logged and stops the merge with what landed so far. */
-async function mergeLeg(
-  name: string,
-  sourceKey: string,
-  targetKey: string,
-  outcome: MergeOutcome,
-  run: () => Promise<void>,
-): Promise<void> {
-  try {
-    await run();
-  } catch (err) {
-    console.error(
-      `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: could not write the ${scrub(name)} record, so the merge stopped: ${scrubCause(errorMessage(err))}`,
-    );
-    throw new MergePartlyFailedError(name, { ...outcome, merged: [...outcome.merged], moved: [...outcome.moved] }, err);
   }
 }
 
@@ -1601,10 +1623,10 @@ async function mergeLeg(
  *  removed; or left alone, a date missing on one side. */
 type ArchiveMove = "moved" | "nothing left to move" | "left in place";
 
-/** Move the source's raw rows into the target's archive, and say what moved.
- *  Logged rather than silent: this rewrites the source of truth and deletes a
+/** Move the source's raw files into the target's archive, and say what moved.
+ *  Logged rather than silent: this moves the source of truth and removes a
  *  directory, and the operator's only other evidence is the merged record. */
-async function mergeArchives(sourceKey: string, targetKey: string): Promise<ArchiveMove> {
+async function mergeArchives(sourceKey: string, targetKey: string, run: MergeRun): Promise<ArchiveMove> {
   const [sourceDate, targetDate] = await Promise.all([
     serviceDateOf(sourceKey),
     serviceDateOf(targetKey),
@@ -1616,52 +1638,34 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<Arch
     );
     return "left in place";
   }
-  const moved = await sampleArchive
-    .mergeInto({ serviceKey: sourceKey, serviceDate: sourceDate }, { serviceKey: targetKey, serviceDate: targetDate })
-    .catch((err: unknown) => {
-      if (!(err instanceof MergeStoppedPartWayError)) throw err;
-      const stop = new MergeStoppedPartWay(sourceKey, targetKey, err);
-      const list = (kinds: string[]) => kinds.join(", ") || "none";
-      console.error(
-        `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)} stopped part-way through the raw samples: ` +
-          `moved [${scrub(list(stop.moved))}], in both folders [${scrub(list(stop.inBoth))}], not moved [${scrub(list(stop.notMoved))}]: ${scrubCause(errorMessage(err))}`,
-      );
-      throw stop;
-    });
-  const summary = Object.entries(moved)
-    .map(([base, n]) => `${n} ${base}`)
-    .join(", ");
-  console.log(
-    `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: moved ${scrub(summary || "no rows")} ` +
-      `into ${scrub(targetDate)}; removed the source archive.`,
-  );
-  return summary !== "" ? "moved" : "nothing left to move";
+  const moved = await sampleArchive.mergeInto({ serviceKey: sourceKey, serviceDate: sourceDate }, { serviceKey: targetKey, serviceDate: targetDate }, run);
+  console.log(`[archive] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: moved ${scrub(moved.join(", ") || "no raw file", 1000)}`);
+  return moved.length ? "moved" : "nothing left to move";
 }
 
 /** The `code` the merge route answers a MergeStoppedPartWay with. */
 export const MERGE_STOPPED_PART_WAY = "merge-stopped-part-way";
 
 /**
- * A merge that stopped after some of the source's raw rows had moved (500,
- * MERGE_STOPPED_PART_WAY): the kinds moved, in both folders and not moved,
- * the cause as a reply may say it, and its message: mergeStoppedSentence
- * with the two keys, then the cause. A stop before anything moved is not one
- * of these: it answers as the cause does.
+ * A merge that stopped part-way through the raw files (500,
+ * MERGE_STOPPED_PART_WAY): the kinds this run moved and the ones it did not, the
+ * cause as a reply may say it, and its message: mergeStoppedSentence with the two
+ * keys, then the cause. A stop before anything moved is not one of these: it
+ * answers as the cause does.
  */
 export class MergeStoppedPartWay extends Error {
   readonly moved: string[];
-  readonly inBoth: string[];
   readonly notMoved: string[];
   /** The failure itself, as replyMessage tells it: the page shows it after its own sentence. */
   readonly causeText: string;
-  constructor(sourceKey: string, targetKey: string, stop: MergeStoppedPartWayError) {
-    const kinds = { moved: stop.moved, inBoth: stop.inBoth ? [stop.inBoth] : [], notMoved: stop.notMoved };
-    const causeText = replyMessage(stop.cause);
+  constructor(sourceKey: string, targetKey: string, run: MergeRun, cause: unknown) {
+    const kinds = run.kinds();
+    const causeText = replyMessage(cause);
     // mergeInto names only the sources it moves, so the sentence is never null here.
     const said = mergeStoppedSentence(scrub(sourceKey), scrub(targetKey), kinds) ?? "The merge stopped part-way.";
-    super(`${said} ${causeText}`, { cause: stop });
+    super(`${said} ${causeText}`, { cause });
     this.name = "MergeStoppedPartWay";
-    [this.moved, this.inBoth, this.notMoved, this.causeText] = [kinds.moved, kinds.inBoth, kinds.notMoved, causeText];
+    [this.moved, this.notMoved, this.causeText] = [kinds.moved, kinds.notMoved, causeText];
   }
 }
 
@@ -1685,6 +1689,7 @@ export const mergeServiceRecords = oneEditAtATime("a merge", async function merg
     if (date) folders.push(serviceDirName(key, date));
   }
   await assertEditable("merged", sourceKey, targetKey);
+  const run = new MergeRun(await refuseWhilePartWay(sourceKey, targetKey), await shownNames(sourceKey, targetKey));
 
   // Read this before anything moves so a source-only store can re-key onto the target.
   const targetIdentity = await identityOf(targetKey);
@@ -1711,18 +1716,38 @@ export const mergeServiceRecords = oneEditAtATime("a merge", async function merg
   const readersNotTold: string[] = [];
   return whileMerging(
     [sourceKey, targetKey],
-    () => sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey, targetIdentity, readersNotTold), { startBy, notTold: readersNotTold }),
+    () => sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey, targetIdentity, readersNotTold, run), { startBy, notTold: readersNotTold }),
     startBy,
-  );
+  ).catch((err: unknown) => mergeStopped(sourceKey, targetKey, run, err));
 });
 
-async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: OccurrenceIdentity, readersNotTold: string[]): Promise<MergeOutcome> {
+/** A merge that failed: say why with its mark, while it has one, and how far it got. Here, as a stop on the way out answers from the hold and not from mergeInto. */
+async function mergeStopped(sourceKey: string, targetKey: string, run: MergeRun, err: unknown): Promise<never> {
+  if (!run.marked) throw err;
+  const told = err instanceof MergePartlyFailedError ? err : new MergeStoppedPartWay(sourceKey, targetKey, run, err);
+  if (told instanceof MergeStoppedPartWay) {
+    console.error(
+      `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)} stopped part-way through the raw samples: ` +
+        `moved [${scrub(told.moved.join(", ") || "none")}], not all moved [${scrub(told.notMoved.join(", ") || "none")}]: ${scrubCause(errorMessage(err))}`,
+    );
+  }
+  // Not after a stop by the hold: the disk was not answering, and this would wait for it.
+  if (!(err instanceof HoldStoppedError)) {
+    const stopped = replyMessage(err instanceof MergePartlyFailedError ? err.cause : err);
+    await setMark(sourceKey, (was) => was && { ...was, stopped }).catch((e: unknown) =>
+      console.warn(`[archive] why the merge of ${scrub(sourceKey)} stopped could not be kept with its mark: ${scrubCause(errorMessage(e))}`),
+    );
+  }
+  throw told;
+}
+
+async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: OccurrenceIdentity, readersNotTold: string[], run: MergeRun): Promise<MergeOutcome> {
   // Filled by the hold as it lets rows through (withHold's notTold).
   const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [], readersNotTold };
 
   // ── Raw samples ──
   // Move the archive first because rebuilds read it and a failure here touches no record.
-  const archive = await mergeArchives(sourceKey, targetKey);
+  const archive = await mergeArchives(sourceKey, targetKey, run);
   outcome.archivesMoved = archive === "moved";
   // The raw files are done with, moved or left alone: rows recorded from here
   // on are written at once. Throws if a recording stopped the merge before it
@@ -1742,11 +1767,17 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
   };
 
   // Each leg stops the merge where it fails, and the error names what already landed.
-  const leg = (name: string, run: () => Promise<void>) =>
-    mergeLeg(name, sourceKey, targetKey, outcome, async () => {
+  const leg = async (name: string, write: () => Promise<void>) => {
+    try {
       noRecordingStarted();
-      await run();
-    });
+      await write();
+    } catch (err) {
+      console.error(
+        `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: could not write the ${scrub(name)} record, so the merge stopped: ${scrubCause(errorMessage(err))}`,
+      );
+      throw new MergePartlyFailedError(name, { ...outcome, merged: [...outcome.merged], moved: [...outcome.moved] }, err, run.again);
+    }
+  };
 
   // ── SPL ──
   await leg("spl", async () => {
@@ -1757,7 +1788,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
     if (srcSpl && tgtSpl) {
       const fromSource = new Set(srcSpl.items);
       tgtSpl.items = mergeRunsInTimeOrder(tgtSpl.items, srcSpl.items);
-      carryUnreadableItems(tgtSpl, srcSpl);
+      carryUnreadableItems(tgtSpl, srcSpl, run.again);
       // The target's primary metric, which the source may not have recorded under.
       const unread = carryPrimaryReading(
         tgtSpl.items.filter((i) => fromSource.has(i)),
@@ -1868,7 +1899,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       // The merged record's window: the target's start, the later end.
       const merged = mergeRunsKeepingCorrections(tgtTl, srcTl, { startedAt: tgtTl.startedAt, endedAt });
       tgtTl.items = merged.items;
-      carryUnreadableItems(tgtTl, srcTl);
+      carryUnreadableItems(tgtTl, srcTl, run.again);
       if (merged.edits.length) tgtTl.itemTimeEdits = merged.edits;
       else delete tgtTl.itemTimeEdits;
       tgtTl.endedAt = endedAt;
@@ -1896,8 +1927,16 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
     }
   });
 
-  if (!outcome.merged.length && !outcome.moved.length && !outcome.archivesMoved) {
-    throw new MergeRefusedError(`Nothing to merge: no record found for "${scrub(sourceKey)}".`, 404);
+  if (run.marked) {
+    // The merge is done. Not saved, the mark is settled the next time it is asked (partWayMerges).
+    await setMark(sourceKey, (was) => was && markOf(was.source, was.target, "finished")).catch((err: unknown) =>
+      console.warn(`[archive] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: done, but its mark could not be saved as finished: ${scrubCause(errorMessage(err))}`),
+    );
+  } else if (!outcome.merged.length && !outcome.moved.length) {
+    const done = (await mergeMarks()).find((m) => m.state === "finished" && m.source.serviceKey === sourceKey);
+    if (!done) throw new MergeRefusedError(`Nothing to merge: no record found for "${scrub(sourceKey)}".`, 404);
+    const [from, into] = await shownNames(sourceKey, done.target.serviceKey);
+    throw new MergeRefusedError(`"${scrub(from)}" has already been merged into "${scrub(into)}".`, 404);
   }
 
   console.log(
