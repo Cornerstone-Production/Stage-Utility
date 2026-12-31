@@ -16,6 +16,7 @@ import { after, beforeEach, describe, mock, test } from "node:test";
 
 import { fakeNetwork, reply } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
@@ -24,19 +25,8 @@ const teardown = installDom();
 // the opt-in comes from.
 (globalThis as { location?: unknown }).location = { search: "?transport=poll" };
 
-// Any construction at all is a failure here, so count rather than model.
-let eventSourcesOpened = 0;
-class FailEventSource {
-  static CLOSED = 2;
-  readyState = 1;
-  constructor() {
-    eventSourcesOpened++;
-  }
-  addEventListener() {}
-  removeEventListener() {}
-  close() {}
-}
-(globalThis as { EventSource?: unknown }).EventSource = FailEventSource;
+// Any construction at all is a failure here, so the shared stream counts what was opened.
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 // ── a driveable clock ───────────────────────────────────────────────────────
 interface Pending {
@@ -183,7 +173,7 @@ describe("?transport=poll", () => {
   test("opens no EventSource, even once something subscribes", () => {
     const off = onNotification("pco:live", () => {});
     assert.equal(
-      eventSourcesOpened,
+      FakeEventSource.instances.length,
       0,
       "a page on the polling transport that also holds a stream pays for both and is a minute behind on one",
     );
