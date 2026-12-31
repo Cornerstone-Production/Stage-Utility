@@ -344,8 +344,10 @@ async function waitUnless(what: string, p: Promise<unknown>, refusal: (waitedMs:
  * folders. One still waiting when a write is stuck, or after
  * holdLimits.queueWaitMs, is refused and never runs, so nothing is applied
  * after its caller was told it was not. `what` names it on the log.
+ * `readsOnly` for an export: it changes nothing and waits for no write, so a
+ * stuck one does not refuse it. That is when a copy is needed most.
  */
-export async function inTurn<R>(what: string, run: () => Promise<R>): Promise<R> {
+export async function inTurn<R>(what: string, run: () => Promise<R>, readsOnly = false): Promise<R> {
   const asked = Date.now();
   const behind = turn ?? "another History change";
   let end!: () => void;
@@ -353,7 +355,7 @@ export async function inTurn<R>(what: string, run: () => Promise<R>): Promise<R>
   const front = new Promise<void>((resolve) => void edits.enqueue(() => (resolve(), ended)));
   try {
     await waitUnless(what, front, (waitedMs) =>
-      sampleArchive.writeStuck() ? new Refused(WRITE_STUCK, 409) : waitedMs > holdLimits.queueWaitMs ? new Refused(HISTORY_BUSY, 409) : null,
+      !readsOnly && sampleArchive.writeStuck() ? new Refused(WRITE_STUCK, 409) : waitedMs > holdLimits.queueWaitMs ? new Refused(HISTORY_BUSY, 409) : null,
     );
     const waitedSec = Math.round((Date.now() - asked) / 1000);
     if (waitedSec >= 5) console.log(`[history] ${scrub(what)} waited ${scrub(waitedSec)} s behind ${scrub(behind)}`);

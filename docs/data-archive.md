@@ -236,10 +236,12 @@ while one of them runs waits, and applies to what it left. One that waited 5
 seconds or more is said on a `[history]` line.
 
 Three things are refused with `409` instead, nothing changed, each on a
-`[history]` line:
+`[history]` line. An export, and so a backup, is refused for the second alone: it
+only reads, so a stuck write does not stop a copy being taken. Rows still in
+memory behind that write are not in it.
 
 - **A write to a raw file has not answered for 30 seconds**, whichever service it
-  is for: everything new, and everything already waiting. A rebuild whose own
+  is for: every new import or change, and each already waiting. A rebuild whose own
   service's rows take longer than that to land is refused the same way. "The disk
   has not finished a write to a recording in 30 seconds. Nothing was changed;
   check the disk, and try again once it answers."

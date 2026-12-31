@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 import fsp from "node:fs/promises";
 import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
+import { strFromU8, unzipSync } from "fflate";
 
 import { recordConsole } from "./fixtures/console-record.js";
 import { timelineItem, timelineRecord } from "./fixtures/history-records.js";
@@ -16,7 +17,8 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("history-turns-", { home: true });
 
 const { serviceDirPath } = await import("./archive/archive-paths.js");
-const { buildArchive, importArchive } = await import("./archive/archive-bundle.js");
+const { buildArchive, exportArchive, importArchive } = await import("./archive/archive-bundle.js");
+const { backupScheduler } = await import("./backup-scheduler.js");
 const { sampleArchive } = await import("./archive/sample-archive.js");
 const { HISTORY_BUSY, rebuildServiceBaptisms, rebuildServiceRecords, setItemCounted, WRITE_STUCK } = await import("./history-edit.js");
 const { replyMessage, replyStatus } = await import("./reply-error.js");
@@ -84,11 +86,12 @@ function holdAt(t: TestContext, fn: "readFile" | "appendFile", under: string) {
   return { arrived, open };
 }
 
-test("while a write is stuck, the rebuild waiting on it, a change behind it, a new change and an export are refused, and none is applied when it answers", { timeout: 20_000 }, async (t) => {
+test("while a write is stuck, the rebuild waiting on it, a change behind it, a new change and an import are refused, and none is applied when it answers", { timeout: 20_000 }, async (t) => {
   const said = recordConsole(t);
   await recorded("stuck");
   await recorded("other");
   const before = JSON.stringify(await serviceTimelineStore.get("stuck"));
+  const archive = await buildArchive();
   clock(t);
   const write = holdAt(t, "appendFile", serviceDirPath("stuck", DATE));
   sampleArchive.recordEvent({ serviceKey: "stuck", serviceDate: DATE }, "pco", "item", "Song", { itemId: "i9", plannedLengthSec: 60, preService: false });
@@ -104,17 +107,37 @@ test("while a write is stuck, the rebuild waiting on it, a change behind it, a n
 
   assert.equal(said.matching(/^\[history\] a rebuild of stuck was refused after waiting \d+ s: /).length, 1);
 
-  const later = [setItemCounted("other", "i1", false), rebuildServiceBaptisms("other"), buildArchive()].map(answer);
+  const later = [setItemCounted("other", "i1", false), rebuildServiceBaptisms("other"), importArchive(archive)].map(answer);
   await turns();
   assert.deepEqual(later.map((a) => a.is), [refused, refused, refused]);
-  assert.deepEqual(said.matching("[history] an archive export"), [`[history] an archive export was refused after waiting 0 s: ${WRITE_STUCK}`]);
+  assert.deepEqual(said.matching("[history] an archive import"), [`[history] an archive import was refused after waiting 0 s: ${WRITE_STUCK}`]);
 
   write.open();
   await sampleArchive.flush();
-  // The disk is answering, so an export has its turn, after anything still queued.
+  // An export has its turn after anything still queued.
   await buildArchive();
   assert.equal(JSON.stringify(await serviceTimelineStore.get("stuck")), before, "the refused rebuild was applied when the write answered");
   assert.equal(await counted("other"), undefined, "a refused change was applied when the write answered");
+});
+
+test("while a write is stuck, an export and a backup are written all the same", { timeout: 20_000 }, async (t) => {
+  recordConsole(t);
+  await recorded("copied");
+  await backupScheduler.setSchedule({ enabled: false, includeArchive: true });
+  t.after(() => backupScheduler.stop());
+  clock(t);
+  const write = holdAt(t, "appendFile", serviceDirPath("copied", DATE));
+  sampleArchive.recordSpl({ serviceKey: "copied", serviceDate: DATE }, "i1", "Song", { dbA: 70 });
+  await write.arrived;
+  await pass(t, 31_000);
+
+  const holds = (zip: Uint8Array) => Object.keys(JSON.parse(strFromU8(unzipSync(zip)["stores/service-timeline.json"]!)).services).includes("copied");
+  assert.ok(holds((await exportArchive()).zip));
+  assert.equal((await backupScheduler.runNow()).lastError, null);
+  const dir = await backupScheduler.destinationDir();
+  const wrote = (await fsp.readdir(dir)).sort();
+  assert.deepEqual(wrote.map((n) => n.replace(/\d{4}-.*\./, ".")), ["archive-.zip", "config-.json"]);
+  assert.ok(holds(await fsp.readFile(path.join(dir, wrote[0]!))));
 });
 
 test("a rebuild whose rows land too slowly to finish is refused, though no one write is stuck", { timeout: 20_000 }, async (t) => {

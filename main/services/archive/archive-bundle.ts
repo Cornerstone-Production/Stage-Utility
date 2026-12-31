@@ -317,7 +317,7 @@ export async function buildArchive(): Promise<Uint8Array> {
  * rather than on the day they restore from it.
  */
 export async function exportArchive(): Promise<{ zip: Uint8Array; findings: string[] }> {
-  const files = await inTurn("an archive export", readForExport);
+  const files = await inTurn("an archive export", readForExport, true);
   // zipSync takes an object: one with no prototype, since entry names come from disk.
   const entries: Record<string, Uint8Array> = Object.create(null);
   for (const [name, bytes] of files) entries[name] = bytes;
