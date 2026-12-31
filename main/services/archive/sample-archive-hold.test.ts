@@ -674,6 +674,49 @@ test("a kept row for a folder that is gone is not written, and is kept aside wit
   await fsp.rm(aside);
 });
 
+// A disk slow enough to stick the removal of a merged-away folder does not take the rows
+// held behind it either, so they are kept, and the removal lands as the process exits.
+// Kept for that folder, the next start would set them aside as rows of a folder that is
+// gone: they are the target's from the moment the removal begins (beginRemove).
+test("rows held while a merged-away folder is being removed, and refused by the disk on the way out, are written to the target on the next start", async (t) => {
+  const heard = recordConsole(t);
+  const savedExit = { ...exitLimits };
+  exitLimits.holdWaitMs = 50;
+  t.after(() => Object.assign(exitLimits, savedExit));
+  const A = "kept-removing-src", T = "kept-removing-tgt";
+  await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
+  await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
+  const g = gate();
+  const paused = pauseAt("rmdir", serviceDirPath(A, DATE), g);
+  const realWrite = fsp.writeFile;
+  let work: Promise<unknown> = Promise.resolve();
+  const merging = sampleArchive
+    .withHold([folderOf(A), folderOf(T)], () => (work = sampleArchive.mergeInto(ctxOf(A), ctxOf(T))))
+    .then(() => "merged", (err: unknown) => err);
+  try {
+    await paused.arrived;
+    (fsp as any).writeFile = async () => {
+      throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
+    };
+    await keptThroughRefusingDisk(() => {
+      att(A, 61);
+      att(T, 62);
+    });
+  } finally {
+    (fsp as any).writeFile = realWrite;
+    syncBuiltinESMExports();
+    g.open();
+    paused.undo();
+  }
+  await merging;
+  await work.catch(() => undefined);
+  assert.equal(await fsp.stat(serviceDirPath(A, DATE)).catch(() => null), null, "setup: the removal never landed");
+  const r = await sampleArchive.recoverExitRows();
+  await sampleArchive.flush();
+  assert.deepEqual([r.recovered, r.folderGone, r.failed, r.keptAs], [2, 0, 0, null], heard.text("log", "warn", "error").join("\n"));
+  assert.deepEqual((await values(T)).sort(), ["1", "2", "61", "62"]);
+});
+
 // A file with rows for a folder that is there and one that is gone: the first
 // are written, and only the second set aside, so nothing in the aside file is
 // on disk already.

@@ -143,8 +143,8 @@ export interface ExitRowsRecovery {
  * - `open`: it is reading, or between files. Nothing of it is on disk that a
  *   released row could race, so it can be stopped here and its rows written.
  * - `writing`: it is replacing a file, moving one in, or removing a folder. A row
- *   written now could be replaced by the pending rename or deleted with the
- *   folder, so rows wait, however many.
+ *   written now could be replaced by the pending rename or left in a folder on
+ *   its way out, so rows wait, however many.
  * - `through`: the merge's files are in place. Rows are written at once, a
  *   merged-away service's into the folder it was merged into.
  */
@@ -864,7 +864,7 @@ class SampleArchive {
       const removing = h.op.phase === "writing" ? h.op.removing : null;
       if (h.op.phase !== "writing") letGo.push(h);
       else if (removing) {
-        // Redirected now, so no row lands in its folder before the rm does.
+        // Its rows are the target's now: kept for a folder gone by the next start, they would only be set aside.
         if (h.folder === removing.folder) {
           h.movedTo = removing.into;
           this.exitRedirects.set(h.folder, { into: removing.into });
