@@ -546,8 +546,10 @@ is never written over, and recording carries on beside it:
   `[archive]` line names the service's folder and the file, and another says how
   long the write took once it answers. The rows land then; a stop or restart
   before that keeps them for the next start ([Stopping and
-  restarting](#stopping-and-restarting)). A disk that answers no write at all
-  holds up every service on it.
+  restarting](#stopping-and-restarting)). Until it answers, History changes and
+  the data archive's export and import are refused, for every service ([Export and
+  import](../data-archive.md#export-and-import)). A disk that answers no write at
+  all holds up every service on it.
 - **Nothing is decided from the gap.** While any service record cannot be read,
   the data archive's export, inspect and import refuse (an import took that
   service for new and replaced it), and so does the History workbook; a

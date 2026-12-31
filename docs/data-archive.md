@@ -81,11 +81,7 @@ is taken as not answering:
 
 - **A merge**: 8 seconds from when it reaches the front of the History edits'
   queue. A merge of two 12-hour services takes well under a second on an SSD
-  and a few seconds on a Raspberry Pi's SD card. One that waited more than 5
-  seconds behind another edit is refused before it starts, with nothing
-  touched: `409` "History is busy with another change. Try again in a moment."
-  Together, 13 seconds at most, so the answer comes before the browser gives
-  up at 15.
+  and a few seconds on a Raspberry Pi's SD card.
 - **An import**: 60 seconds for each service's files, from when it takes that
   service's folder, about ten times the slowest healthy service on an SD card.
   Checked between files, so the files of that service already written stay.
@@ -231,12 +227,27 @@ import runs is left out the same way, unless the import had already begun
 writing it: its rows then wait for its raw files and are written after them
 (above).
 
-An import or an export waits for a History edit or merge already in progress, and
-one started while an export reads waits for it, so an archive never misses rows a
-merge was moving.
-While it runs, from the upload to the end, a History edit or merge, a Baptisms
-**Rebuild from raw**, or a second import, is refused at once with `409` "An archive import is running. Try again
-when it finishes." rather than waiting behind it.
+Exports, imports and History changes (an edit, a delete, a merge, a rebuild, and
+the Baptisms **Rebuild from raw**) take turns, in the order they were asked for, so
+an archive never misses rows a merge was moving. A scheduled backup that includes
+the archive takes its turn too. An export's turn is its reads; packing the zip is
+not part of it, though the server does nothing else while it packs. A change made
+while one of them runs waits, and applies to what it left. One that waited 5
+seconds or more is said on a `[history]` line.
+
+Three things are refused with `409` instead, nothing changed, each on a
+`[history]` line:
+
+- **A write to a raw file has not answered for 30 seconds**, whichever service it
+  is for: everything new, and everything already waiting. A rebuild whose own
+  service's rows take longer than that to land is refused the same way. "The disk
+  has not finished a write to a recording in 30 seconds. Nothing was changed;
+  check the disk, and try again once it answers."
+- **Four minutes of waiting**: "History is busy with another change. Try again in
+  a moment." The browser gives up at five, so a change is never applied after the
+  page said it was not.
+- **A second import while one runs**, from its upload to its end: "An archive
+  import is running. Try again when it finishes."
 
 **Do not import an archive exported before a History merge.** The import does not
 know about merges, so the service that was merged away arrives as new and comes

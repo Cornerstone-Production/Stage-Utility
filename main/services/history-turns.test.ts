@@ -1,0 +1,255 @@
+// History changes, archive exports and archive imports take turns (inTurn in
+// history-edit.ts). What is told to one that waits, and that nothing is applied after
+// its caller was told it was not. Real stores and files in a temp data dir, on a mocked
+// clock; fs is wrapped only to hold one call.
+
+import { strict as assert } from "node:assert";
+import { test, type TestContext } from "node:test";
+import fsp from "node:fs/promises";
+import * as path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+
+import { recordConsole } from "./fixtures/console-record.js";
+import { timelineItem, timelineRecord } from "./fixtures/history-records.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+tempDataDir("history-turns-", { home: true });
+
+const { serviceDirPath } = await import("./archive/archive-paths.js");
+const { buildArchive, importArchive } = await import("./archive/archive-bundle.js");
+const { sampleArchive } = await import("./archive/sample-archive.js");
+const { HISTORY_BUSY, rebuildServiceBaptisms, rebuildServiceRecords, setItemCounted, WRITE_STUCK } = await import("./history-edit.js");
+const { replyMessage, replyStatus } = await import("./reply-error.js");
+const { serviceTimelineStore } = await import("./service-timeline-store.js");
+
+const DATE = "2026-09-20";
+/** The browser's own limit for each of these (HISTORY_ANSWER_MS). */
+const BROWSER_MS = 300_000;
+
+const recorded = (serviceKey: string) =>
+  serviceTimelineStore.upsert(timelineRecord({ serviceKey, serviceDate: DATE, startedAt: `${DATE}T14:00:00.000Z`, endedAt: `${DATE}T15:00:00.000Z`, items: [timelineItem()] }));
+const counted = async (serviceKey: string) => (await serviceTimelineStore.get(serviceKey))?.items[0]?.counted;
+
+const clock = (t: TestContext) => t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(`${DATE}T18:00:00.000Z`) });
+
+/** Let real file work and its callbacks run; the mocked clock drives none of it. */
+const turns = async (n = 200) => {
+  for (let i = 0; i < n; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+/** Move the clock on in the steps a waiting change looks in. */
+const pass = async (t: TestContext, ms: number) => {
+  for (let left = ms; left > 0; left -= 1_000) {
+    t.mock.timers.tick(Math.min(1_000, left));
+    await turns(3);
+  }
+};
+
+/** What a call was answered, once it has been: "done", or its status and sentence. */
+function answer(p: Promise<unknown>) {
+  const said: { is: string | null } = { is: null };
+  p.then(() => (said.is = "done"), (err: unknown) => (said.is = `${replyStatus(err)} ${replyMessage(err)}`));
+  return said;
+}
+
+/** Rebuild `serviceKey`, and wait until it is waiting for its own rows to land: the clock is moved only then. */
+async function rebuildAtItsRows(t: TestContext, serviceKey: string) {
+  const flush = t.mock.method(sampleArchive, "flush");
+  const said = answer(rebuildServiceRecords(serviceKey));
+  while (flush.mock.callCount() === 0) await turns(1);
+  return said;
+}
+
+/** Hold the first call of fs[fn] on a path under `under` until `open`. */
+function holdAt(t: TestContext, fn: "readFile" | "appendFile", under: string) {
+  const real = fsp[fn] as (...args: unknown[]) => Promise<unknown>;
+  let reached!: () => void;
+  const arrived = new Promise<void>((resolve) => (reached = resolve));
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  let held = false;
+  t.mock.method(fsp, fn, (async (...args: unknown[]) => {
+    if (!held && String(args[0]).startsWith(under)) {
+      held = true;
+      reached();
+      await opened;
+    }
+    return real(...args);
+  }) as never);
+  syncBuiltinESMExports();
+  t.after(() => {
+    open();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  return { arrived, open };
+}
+
+test("while a write is stuck, the rebuild waiting on it, a change behind it, a new change and an export are refused, and none is applied when it answers", { timeout: 20_000 }, async (t) => {
+  const said = recordConsole(t);
+  await recorded("stuck");
+  await recorded("other");
+  const before = JSON.stringify(await serviceTimelineStore.get("stuck"));
+  clock(t);
+  const write = holdAt(t, "appendFile", serviceDirPath("stuck", DATE));
+  sampleArchive.recordEvent({ serviceKey: "stuck", serviceDate: DATE }, "pco", "item", "Song", { itemId: "i9", plannedLengthSec: 60, preService: false });
+  await write.arrived;
+
+  const rebuild = await rebuildAtItsRows(t, "stuck");
+  const behind = answer(setItemCounted("other", "i1", false));
+  await pass(t, 29_000);
+  assert.deepEqual([rebuild.is, behind.is], [null, null], "answered before the write was taken as stuck");
+  await pass(t, 2_000);
+  const refused = `409 ${WRITE_STUCK}`;
+  assert.deepEqual([rebuild.is, behind.is], [refused, refused]);
+
+  assert.equal(said.matching(/^\[history\] a rebuild of stuck was refused after waiting \d+ s: /).length, 1);
+
+  const later = [setItemCounted("other", "i1", false), rebuildServiceBaptisms("other"), buildArchive()].map(answer);
+  await turns();
+  assert.deepEqual(later.map((a) => a.is), [refused, refused, refused]);
+  assert.deepEqual(said.matching("[history] an archive export"), [`[history] an archive export was refused after waiting 0 s: ${WRITE_STUCK}`]);
+
+  write.open();
+  await sampleArchive.flush();
+  // The disk is answering, so an export has its turn, after anything still queued.
+  await buildArchive();
+  assert.equal(JSON.stringify(await serviceTimelineStore.get("stuck")), before, "the refused rebuild was applied when the write answered");
+  assert.equal(await counted("other"), undefined, "a refused change was applied when the write answered");
+});
+
+test("a rebuild whose rows land too slowly to finish is refused, though no one write is stuck", { timeout: 20_000 }, async (t) => {
+  const said = recordConsole(t);
+  await recorded("slow");
+  clock(t);
+  const writes: (() => void)[] = [];
+  let answering = false;
+  const real = fsp.appendFile;
+  t.mock.method(fsp, "appendFile", (async (...args: Parameters<typeof real>) => {
+    if (!answering) await new Promise<void>((resolve) => writes.push(resolve));
+    return real(...args);
+  }) as never);
+  syncBuiltinESMExports();
+  const answerAll = () => {
+    answering = true;
+    for (const land of writes.splice(0)) land();
+  };
+  t.after(() => {
+    answerAll();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const landed = async () => {
+    while (writes.length === 0) await turns(1);
+    writes.shift()!();
+  };
+  for (const itemId of ["i1", "i2"]) sampleArchive.recordEvent({ serviceKey: "slow", serviceDate: DATE }, "pco", "item", "Song", { itemId, plannedLengthSec: 60, preService: false });
+  const rebuild = await rebuildAtItsRows(t, "slow");
+  await pass(t, 20_000);
+  await landed(); // the first row's header, and then the row: one write, answered at 20 s
+  await landed();
+  while (writes.length === 0) await turns(1); // the second row is out
+  await pass(t, 11_000);
+  assert.equal(rebuild.is, `409 ${WRITE_STUCK}`);
+  assert.equal(said.matching("has not answered").length, 0, "setup: a write was taken as stuck");
+  answerAll();
+  await sampleArchive.flush();
+});
+
+for (const { name, stuck, afterMs, told } of [
+  { name: "a write is stuck", stuck: true, afterMs: 31_000, told: WRITE_STUCK },
+  { name: "the wait nears the browser's limit", stuck: false, afterMs: 241_000, told: HISTORY_BUSY },
+]) {
+  test(`a change behind an export that does not end is refused once ${name}, before the browser gives up, and never applied`, { timeout: 20_000 }, async (t) => {
+    const said = recordConsole(t);
+    const K = stuck ? "wait-stuck" : "wait-long";
+    await recorded(K);
+    const dir = serviceDirPath(K, DATE);
+    await fsp.mkdir(dir, { recursive: true });
+    await fsp.writeFile(path.join(dir, "spl.csv"), "at,dbA\n");
+    clock(t);
+    const read = holdAt(t, "readFile", path.join(dir, "spl.csv"));
+    const building = buildArchive();
+    const exporting = answer(building);
+    await read.arrived;
+    const waiting = answer(setItemCounted(K, "i1", false));
+    if (stuck) {
+      const write = holdAt(t, "appendFile", serviceDirPath("wait-writer", DATE));
+      sampleArchive.recordSpl({ serviceKey: "wait-writer", serviceDate: DATE }, "i1", "Song", { dbA: 70 });
+      await write.arrived;
+    }
+    await pass(t, afterMs - 2_000);
+    assert.equal(waiting.is, null, "refused too soon");
+    await pass(t, 2_000);
+    assert.equal(waiting.is, `409 ${told}`);
+    assert.equal(exporting.is, null, "setup: the export ended");
+    assert.ok(afterMs < BROWSER_MS);
+    assert.equal(said.matching(/^\[history\] an item counted change was refused after waiting \d+ s: /).length, 1);
+
+    read.open();
+    await building;
+    await turns();
+    assert.equal(await counted(K), undefined, "a refused change was applied when its turn came");
+  });
+}
+
+test("a change whose turn comes after the limit is refused, though nothing looked while it waited", { timeout: 20_000 }, async (t) => {
+  recordConsole(t);
+  await recorded("stalled");
+  const dir = serviceDirPath("stalled", DATE);
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.writeFile(path.join(dir, "spl.csv"), "at,dbA\n");
+  clock(t);
+  const read = holdAt(t, "readFile", path.join(dir, "spl.csv"));
+  const building = buildArchive();
+  await read.arrived;
+  const change = setItemCounted("stalled", "i1", false);
+  // As packing a large archive does to the server: the time goes by and no timer runs.
+  t.mock.timers.setTime(Date.now() + 241_000);
+  read.open();
+  await assert.rejects(change, { message: HISTORY_BUSY });
+  await building;
+  assert.equal(await counted("stalled"), undefined);
+});
+
+test("a change that waited is applied, and says what for", { timeout: 20_000 }, async (t) => {
+  const said = recordConsole(t);
+  await recorded("logged");
+  const dir = serviceDirPath("logged", DATE);
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.writeFile(path.join(dir, "spl.csv"), "at,dbA\n");
+  clock(t);
+  const read = holdAt(t, "readFile", path.join(dir, "spl.csv"));
+  const exporting = buildArchive();
+  await read.arrived;
+  const waiting = setItemCounted("logged", "i1", false);
+  await pass(t, 12_000);
+  read.open();
+  await Promise.all([exporting, waiting]);
+  assert.equal(await counted("logged"), false);
+  await setItemCounted("logged", "i1", true);
+  assert.deepEqual(said.matching(/^\[history\] .* waited/), ["[history] an item counted change waited 12 s behind an archive export"]);
+});
+
+for (const kind of ["export", "import"] as const) {
+  test(`a change behind an ${kind} that fails is applied`, { timeout: 20_000 }, async (t) => {
+    recordConsole(t);
+    const K = `after-${kind}`;
+    await recorded(K);
+    const zip = await buildArchive();
+    let fail!: () => void;
+    const failing = new Promise<never>((_, reject) => (fail = () => reject(new Error("the disk said no"))));
+    // Both read every timeline record in their turn.
+    const list = t.mock.method(serviceTimelineStore, "listStrict", () => failing);
+    const ahead: Promise<unknown> = kind === "export" ? buildArchive() : importArchive(zip);
+    const failed = assert.rejects(ahead, /the disk said no/);
+    while (list.mock.callCount() === 0) await turns(1);
+    const change = setItemCounted(K, "i1", false);
+    const waiting = answer(change);
+    await turns();
+    assert.equal(waiting.is, null);
+    fail();
+    await failed;
+    await change;
+    assert.equal(await counted(K), false);
+  });
+}

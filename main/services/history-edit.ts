@@ -47,6 +47,7 @@ import { mergeStoppedSentence } from "./merge-stopped-words.js";
 import { isRecord } from "../types/is-record.js";
 import { isCountedItem } from "./item-counted.js";
 import { WriteQueue } from "./write-queue.js";
+import { settles } from "./timers.js";
 import { attendanceRecorder } from "./attendance-recorder.js";
 import { clampItemsToWindow, closeTimelineItem, laterEnd, SERVICE_GAP_MS, whileMerging } from "./service-recorder.js";
 import { splRecorder } from "./spl-recorder.js";
@@ -308,13 +309,64 @@ async function resumeTaper(tapers: Taper[]): Promise<string | null> {
  * saving reads the record after that save rather than before it, and does not
  * save over it: two checkboxes clicked in quick succession both stick. Delete
  * runs on the same queue, or an edit read before it would write the deleted
- * record back after it.
+ * record back after it. An archive export and an import take a turn on it too:
+ * see inTurn.
  */
 const edits = new WriteQueue();
-function oneEditAtATime<A extends unknown[], R extends object>(edit: (...args: A) => Promise<R>): (...args: A) => Promise<R & TaperNote> {
-  return async (...args) => {
-    refuseWhileImporting();
-    return edits.enqueue(async () => {
+
+/** What has its turn on the queue now, as a log line names it. */
+let turn: string | null = null;
+
+/** What a change that waited past holdLimits.queueWaitMs for its turn is told. */
+export const HISTORY_BUSY = "History is busy with another change. Try again in a moment.";
+
+/** What is told while a write to a raw file is stuck. Never to restart: a restart waits on the same file. */
+export const WRITE_STUCK =
+  "The disk has not finished a write to a recording in 30 seconds. Nothing was changed; check the disk, and try again once it answers.";
+
+/** Wait for `p`, or say and throw what `refusal` answers: given how long it has waited: asked now, every second, and once `p` is there. */
+async function waitUnless(what: string, p: Promise<unknown>, refusal: (waitedMs: number) => Refused | null): Promise<void> {
+  const since = Date.now();
+  for (let there = false; ; there = await settles(p, 1_000)) {
+    const waitedMs = Date.now() - since;
+    const refused = refusal(waitedMs);
+    if (refused) {
+      console.warn(`[history] ${scrub(what)} was refused after waiting ${scrub(Math.round(waitedMs / 1000))} s: ${scrub(refused.message)}`);
+      throw refused;
+    }
+    if (there) return;
+  }
+}
+
+/**
+ * Run `run` when everything queued before it has finished: a History change, or
+ * an archive export or import, which read and rewrite the same records and raw
+ * folders. One still waiting when a write is stuck, or after
+ * holdLimits.queueWaitMs, is refused and never runs, so nothing is applied
+ * after its caller was told it was not. `what` names it on the log.
+ */
+export async function inTurn<R>(what: string, run: () => Promise<R>): Promise<R> {
+  const asked = Date.now();
+  const behind = turn ?? "another History change";
+  let end!: () => void;
+  const ended = new Promise<void>((resolve) => (end = resolve));
+  const front = new Promise<void>((resolve) => void edits.enqueue(() => (resolve(), ended)));
+  try {
+    await waitUnless(what, front, (waitedMs) =>
+      sampleArchive.writeStuck() ? new Refused(WRITE_STUCK, 409) : waitedMs > holdLimits.queueWaitMs ? new Refused(HISTORY_BUSY, 409) : null,
+    );
+    const waitedSec = Math.round((Date.now() - asked) / 1000);
+    if (waitedSec >= 5) console.log(`[history] ${scrub(what)} waited ${scrub(waitedSec)} s behind ${scrub(behind)}`);
+    turn = what;
+    return await run().finally(() => (turn = null));
+  } finally {
+    end();
+  }
+}
+
+function oneEditAtATime<A extends unknown[], R extends object>(what: string, edit: (...args: A) => Promise<R>): (...args: A) => Promise<R & TaperNote> {
+  return (...args) =>
+    inTurn(what, async () => {
       released = [];
       let result: R;
       try {
@@ -328,27 +380,20 @@ function oneEditAtATime<A extends unknown[], R extends object>(edit: (...args: A
       const taperNotResumed = await resumeTaper(released.splice(0));
       return taperNotResumed ? { ...result, taperNotResumed } : result;
     });
-  };
 }
 
-/** What a History edit, or a second import, is told while an archive import runs. */
+/** What a second import is told while an archive import runs. */
 export const IMPORT_RUNNING = "An archive import is running. Try again when it finishes.";
 
 /** An archive import is running, from its upload being unpacked to its end. */
 let importRunning = false;
 
-/**
- * Refused at once rather than queued: an import takes minutes, the browser
- * gives up on an edit after 15 s, and an edit queued behind the import applied
- * long after the operator was told it had timed out.
- */
-function refuseWhileImporting(): void {
-  if (importRunning) throw new Refused(IMPORT_RUNNING, 409);
-}
-
-/** Run an archive import. While it runs, History edits and a second import are refused (IMPORT_RUNNING). */
+/** Run an archive import. While it runs, a second is refused (IMPORT_RUNNING). */
 export async function asArchiveImport<R>(fn: () => Promise<R>): Promise<R> {
-  refuseWhileImporting();
+  if (importRunning) {
+    console.warn(`[history] a second archive import was refused: ${scrub(IMPORT_RUNNING)}`);
+    throw new Refused(IMPORT_RUNNING, 409);
+  }
   importRunning = true;
   try {
     return await fn();
@@ -357,16 +402,8 @@ export async function asArchiveImport<R>(fn: () => Promise<R>): Promise<R> {
   }
 }
 
-/** Run `fn` on the edits' queue, behind any edit already in it. For an archive
- *  import, which rewrites the records and the raw folders a merge reads and
- *  rewrites: run beside one, it wrote rows into a source folder the merge then
- *  deleted. */
-export function oneArchiveWriteAtATime<R>(fn: () => Promise<R>): Promise<R> {
-  return edits.enqueue(fn);
-}
-
 /** Deletes all three records and keeps the raw archive as the source of truth because deleting it is irreversible. */
-export const deleteServiceRecords = oneEditAtATime(async function deleteServiceRecords(
+export const deleteServiceRecords = oneEditAtATime("a delete", async function deleteServiceRecords(
   serviceKey: string,
 ): Promise<{ deleted: boolean; records: string[] }> {
   await assertEditable("deleted", serviceKey);
@@ -484,7 +521,7 @@ export class InvalidWindowError extends Error {
  * Everything is derived first and written only once the edit is allowed; the
  * records come from get(), which hands out copies, so a refusal changes nothing.
  */
-export const editServiceWindow = oneEditAtATime(async function editServiceWindow(
+export const editServiceWindow = oneEditAtATime("a window edit", async function editServiceWindow(
   serviceKey: string,
   opts: { startedAt?: string; endedAt?: string; trim?: boolean },
 ): Promise<WindowTrim> {
@@ -585,7 +622,7 @@ function noRecord(serviceKey: string, what = ""): Refused {
 }
 
 /** Overrides whether every run of this plan item counts toward the service timers. */
-export const setItemCounted = oneEditAtATime(async function setItemCounted(serviceKey: string, itemId: string, counted: boolean): Promise<object> {
+export const setItemCounted = oneEditAtATime("an item counted change", async function setItemCounted(serviceKey: string, itemId: string, counted: boolean): Promise<object> {
   await assertEditable("edited", serviceKey);
   forgetForEdit("edited", serviceKey); // see editServiceWindow
   const tl = await serviceTimelineStore.get(serviceKey);
@@ -652,7 +689,7 @@ function storedInstant(v: string | undefined): string | undefined {
  * of it; a timing is a statement about ONE run, and a reprise that genuinely ran
  * nine minutes must not be shortened because the first run was mis-recorded.
  */
-export const setItemTimes = oneEditAtATime(async function setItemTimes(
+export const setItemTimes = oneEditAtATime("an item time edit", async function setItemTimes(
   serviceKey: string,
   itemId: string,
   sequence: number,
@@ -740,7 +777,7 @@ function sayNotRebased(serviceKey: string, action: string, skipped: RebaseSkippe
 
 /** Re-derive attendance aggregates from the current samples (no window change) —
  *  for when the stored peak/min look stale but the samples are fine. */
-export const recalcAttendance = oneEditAtATime(async function recalcAttendance(serviceKey: string): Promise<object> {
+export const recalcAttendance = oneEditAtATime("a recalculate", async function recalcAttendance(serviceKey: string): Promise<object> {
   await assertEditable("recalculated", serviceKey);
   forgetForEdit("recalculated", serviceKey); // see editServiceWindow
   const att = await attendanceStore.get(serviceKey);
@@ -823,7 +860,7 @@ export class RebuildFailedError extends Error {
 }
 
 /** Rebuilds timeline from events.csv, SPL from spl.csv, and attendance from stored samples, and merges baptisms. Counted overrides survive, hand time edits are lost, and it throws when nothing lands. */
-export const rebuildServiceRecords = oneEditAtATime(async function rebuildServiceRecords(serviceKey: string): Promise<RebuildOutcome> {
+export const rebuildServiceRecords = oneEditAtATime("a rebuild", async function rebuildServiceRecords(serviceKey: string): Promise<RebuildOutcome> {
   await assertEditable("rebuilt", serviceKey);
   forgetForEdit("rebuilt", serviceKey); // see editServiceWindow
 
@@ -999,6 +1036,7 @@ export const rebuildServiceRecords = oneEditAtATime(async function rebuildServic
       outcome.baptism = { rebuilt: false, items: bapPlan.kept, missing: bapPlan.existingCount === 0 };
     }
   } catch (err) {
+    if (err instanceof Refused) throw err;
     // Nothing has been written, so this costs the operator nothing but the
     // answer. The REASON is logged, never returned: a raw filesystem error
     // names a path, and this response reaches a LAN-visible page.
@@ -1186,9 +1224,9 @@ function baptismSessionsWritten(plan: BaptismRebuildPlan, updated: number, added
 
 /** Matches ids across the whole batch first, then pairs the rest nearest-first within BAPTISM_SKEW_MS so an early session cannot steal a later one's closer match. Reads every stored session and writes nothing. */
 async function planBaptismRebuild(serviceKey: string, serviceDate: string): Promise<BaptismRebuildPlan> {
-  // A baptism-only rebuild is not on the edits' queue: this waits out a merge
-  // or an import holding the folder, and the rows recorded meanwhile.
-  await sampleArchive.flush(serviceDirName(serviceKey, serviceDate));
+  // Nothing is written yet, so writes that do not all land in 30 s refuse the
+  // rebuild here. With queueWaitMs before it, still inside the browser's limit.
+  await waitUnless(`a rebuild of ${serviceKey}`, sampleArchive.flush(serviceDirName(serviceKey, serviceDate)), (waitedMs) => (waitedMs >= 30_000 ? new Refused(WRITE_STUCK, 409) : null));
   const rows = await readBaptismRows(serviceKey, serviceDate);
   const allStored = await baptismStore.listSessions();
   const storedForService = () => allStored.filter((s) => s.serviceKey === serviceKey);
@@ -1376,10 +1414,7 @@ export interface BaptismRebuildOutcome {
 }
 
 /** Baptism-only Rebuild from raw shares planning and applying with rebuildServiceRecords. The merge can re-add a deleted session, as the confirmation says. */
-export async function rebuildServiceBaptisms(serviceKey: string): Promise<BaptismRebuildOutcome> {
-  // Not on the edits' queue, so refused here: beside an import it planned from
-  // the sessions before the import's landed and applied after, by id.
-  refuseWhileImporting();
+export const rebuildServiceBaptisms = oneEditAtATime("a baptism rebuild", async function rebuildServiceBaptisms(serviceKey: string): Promise<BaptismRebuildOutcome> {
   await assertEditable("rebuilt", serviceKey);
 
   const serviceDate = await serviceDateOf(serviceKey);
@@ -1418,7 +1453,7 @@ export async function rebuildServiceBaptisms(serviceKey: string): Promise<Baptis
     full,
     restoredIds: [...restoredIds],
   };
-}
+});
 
 /**
  * The fields every recorder writes to say WHICH occurrence a record describes.
@@ -1604,23 +1639,7 @@ export class MergeStoppedPartWay extends Error {
  * and aggregates re-derived; each record's end becomes the later of the two
  * (laterEnd). Its start stays the target's, even when the source began earlier.
  */
-export function mergeServiceRecords(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
-  // Stamped as the route hands it over: a merge that waits too long behind
-  // other edits is refused before it starts (holdLimits).
-  return mergeQueued(sourceKey, targetKey, Date.now());
-}
-
-/** What a merge that waited past holdLimits.queueWaitMs behind another History edit is told. */
-export const HISTORY_BUSY = "History is busy with another change. Try again in a moment.";
-
-const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey: string, targetKey: string, acceptedAt: number): Promise<MergeOutcome> {
-  // Refused before anything is read or touched, as IMPORT_RUNNING is: the time
-  // went in the queue, not on the disk, and the answer stays under the browser's give-up.
-  const waited = Date.now() - acceptedAt;
-  if (waited > holdLimits.queueWaitMs) {
-    console.warn(`[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: waited ${scrub(Math.round(waited / 1000))} s behind another History change, so it was not started.`);
-    throw new Refused(HISTORY_BUSY, 409);
-  }
+export const mergeServiceRecords = oneEditAtATime("a merge", async function mergeServiceRecords(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
   // Its own deadline runs from reaching the front: its checks' reads count against the disk.
   const startBy = Date.now() + holdLimits.mergeStartMs;
   if (!sourceKey || !targetKey || sourceKey === targetKey) {

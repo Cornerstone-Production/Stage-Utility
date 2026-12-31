@@ -268,7 +268,8 @@ async function behindAnother(t: TestContext, prefix: string, queued: number, fro
   const atFront = front ? pauseAt(t, "readFile", path.join(second.aDir, "attendance.csv")) : null;
   const behind = mergeServiceRecords(second.A, second.T);
   mock.timers.tick(queued);
-  assert.ok(await stillPending(behind), "setup: the second merge did not wait behind the first");
+  // Past the limit it is answered while the one ahead is still going, not when its turn comes.
+  assert.equal(await stillPending(behind), queued <= holdLimits.queueWaitMs, "the second merge did not wait behind the first, or was not answered at the limit");
   paused.open();
   assert.ok(!((await within(ahead)) instanceof Error), "the merge ahead failed");
   return { second, behind, atFront, holdsOf: (dir: string) => holds.filter((f) => f.includes(path.basename(dir))) };

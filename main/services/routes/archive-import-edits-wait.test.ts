@@ -1,19 +1,18 @@
-// While an archive import runs, a History edit was queued behind it with no
-// deadline: the browser gave up at 15 s with a message that did not mention the
-// import, and the edit applied minutes later anyway. It is now refused at once,
-// 409, saying an import is running; so is a second import. Driven through the
-// real routes, with the import held at a file write by wrapping fs.
+// A History change sent while an archive import runs waits its turn and applies
+// to what the import left; a second import is refused at once. Driven through the
+// real routes, with the import held at a file write by wrapping fs. What refuses
+// a change that waits is in history-turns.test.ts.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fsp from "node:fs/promises";
 import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
-import { attendanceRecord, splRecord, older } from "../fixtures/history-records.js";
+import { attendanceRecord, splRecord, older, timelineItem, timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { recordConsole } from "../fixtures/console-record.js";
 
-tempDataDir("archive-import-refuses-edits-", { home: true });
+tempDataDir("archive-import-edits-wait-", { home: true });
 
 const { historyRoutes } = await import("./history-routes.js");
 const { archiveRoutes } = await import("./archive-routes.js");
@@ -21,6 +20,8 @@ const { callRoute } = await import("./route-harness.js");
 const { IMPORT_RUNNING } = await import("../history-edit.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
 const { attendanceStore } = await import("../attendance-store.js");
+const { serviceTimelineStore } = await import("../service-timeline-store.js");
+const { baptismStore } = await import("../baptism-store.js");
 const { sampleArchive } = await import("../archive/sample-archive.js");
 const { serviceDirPath } = await import("../archive/archive-paths.js");
 const { buildArchive } = await import("../archive/archive-bundle.js");
@@ -46,14 +47,22 @@ function att(serviceKey: string, startMin: number) {
   })) as never;
 }
 
-test("a History edit, or a second import, sent while an import runs is refused at once and never applied", async (t) => {
+test("History changes sent while an import runs wait for it and apply in order to what it left; a second import is refused", { timeout: 20_000 }, async (t) => {
   recordConsole(t);
   const K = "st1:pI:t1";
+  const at = (min: number) => `${DATE}T09:${String(min).padStart(2, "0")}:00.000Z`;
+  const timeline = (planTitle: string) =>
+    timelineRecord({
+      serviceKey: K, serviceDate: DATE, planTitle, startedAt: at(0), endedAt: at(50),
+      items: [timelineItem({ itemId: "i1", sequence: 0, startedAt: at(0), endedAt: at(10) })],
+    });
+  await serviceTimelineStore.upsert(timeline("Archived"));
   await splHistoryStore.upsert(spl(K, "Plan"));
   sampleArchive.recordSpl({ serviceKey: K, serviceDate: DATE }, "i1", "Song", { dbA: 70 });
   await sampleArchive.flush();
   const zip = await buildArchive();
   await splHistoryStore.upsert(spl(K, "Plan (edited)"));
+  await serviceTimelineStore.upsert(timeline("Here"));
   const A = "st1:pI:a", T = "st1:pI:b";
   await attendanceStore.upsert(att(T, 0));
   await attendanceStore.upsert(att(A, 10));
@@ -80,28 +89,24 @@ test("a History edit, or a second import, sent while an import runs is refused a
     (fsp as any).rename = realRename;
     syncBuiltinESMExports();
   });
-  const importing = callRoute(archiveRoutes, "/api/archive/import", { method: "POST", raw: zip, headers: { "x-archive-mode": "merge" } });
+  const importing = callRoute(archiveRoutes, "/api/archive/import", { method: "POST", raw: zip, headers: { "x-archive-mode": "replace" } });
   assert.equal(await Promise.race([arrived.then(() => null), importing.then(() => "the import never reached the folder")]), null);
 
-  const merge = await Promise.race([
-    callRoute(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: A, targetKey: T } }),
-    wait(1_000).then(() => timedOut),
-  ]);
-  assert.notEqual(merge, timedOut, "the merge was queued behind the import, not refused");
-  assert.equal((merge as { status: number }).status, 409);
-  assert.deepEqual((merge as { json: unknown }).json, { error: IMPORT_RUNNING });
-
-  // The baptism-only rebuild is not on the edits' queue. Run beside an import
-  // it planned from the store before the import's sessions landed and applied
-  // after, by id, so a session the import added could be replaced by the
-  // rebuilt one that the rebuild's own rules (newer, disagreeing) would keep.
-  const rebuild = await Promise.race([
-    callRoute(historyRoutes, "/api/baptism/rebuild", { method: "POST", body: { serviceKey: K } }),
-    wait(1_000).then(() => timedOut),
-  ]);
-  assert.notEqual(rebuild, timedOut, "the baptism rebuild waited behind the import");
-  assert.equal((rebuild as { status: number }).status, 409);
-  assert.deepEqual((rebuild as { json: unknown }).json, { error: IMPORT_RUNNING });
+  const answered: string[] = [];
+  const change = (name: string, url: string, body: object) =>
+    callRoute(historyRoutes, url, { method: "POST", body })
+      .then((res) => res.status ?? 200, (err: { code?: string }) => err.code)
+      .then((answer) => (answered.push(name), answer));
+  // Run beside the import it would plan from the sessions before the import's
+  // landed and apply after, by id. It reads them only in its turn.
+  const read = t.mock.method(baptismStore, "listSessions");
+  const readBefore = read.mock.callCount();
+  const changes = [
+    change("first", "/api/history/item-times", { serviceKey: K, itemId: "i1", sequence: 0, startedAt: at(1), endedAt: null }),
+    change("second", "/api/history/item-times", { serviceKey: K, itemId: "i1", sequence: 0, startedAt: at(2), endedAt: null }),
+    change("merge", "/api/history/merge", { sourceKey: A, targetKey: T }),
+    change("baptism rebuild", "/api/baptism/rebuild", { serviceKey: K }),
+  ];
 
   const second = await Promise.race([
     callRoute(archiveRoutes, "/api/archive/import", { method: "POST", raw: zip, headers: { "x-archive-mode": "merge" } }),
@@ -111,15 +116,21 @@ test("a History edit, or a second import, sent while an import runs is refused a
   assert.equal((second as { status: number }).status, 409);
   assert.deepEqual((second as { json: unknown }).json, { error: IMPORT_RUNNING });
 
+  await wait(50);
+  assert.deepEqual(answered, [], "a change was answered while the import ran");
+  assert.equal(read.mock.callCount(), readBefore, "the baptism rebuild planned while the import ran");
+
   go();
   const done = await importing;
   assert.equal(done.status, 200, done.body);
-  await wait(50);
-  assert.ok(await attendanceStore.get(A), "the refused merge applied after the import ended");
-
-  // Once it has ended, edits go through again.
-  const after = await callRoute(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: A, targetKey: T } });
-  assert.equal(after.status, 200, after.body);
+  const replies = await Promise.all(changes);
+  assert.deepEqual(answered, ["first", "second", "merge", "baptism rebuild"]);
+  // There are no raw baptism rows: the rebuild ran and said so.
+  assert.deepEqual(replies, [200, 200, 200, "no-raw-rows"]);
+  const left = await serviceTimelineStore.get(K);
+  assert.equal(left?.planTitle, "Archived", "the changes wrote over what the import left");
+  assert.deepEqual(left?.itemTimeEdits?.map((e) => e.startedAt), [at(2)]);
+  assert.equal(await attendanceStore.get(A), null);
 });
 
 // The flag is cleared in a `finally`. Cleared after the import's return

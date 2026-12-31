@@ -60,7 +60,7 @@ import {
   asArchiveImport,
   assertSaved,
   heldByRecorder,
-  oneArchiveWriteAtATime,
+  inTurn,
   recordingOpen,
   type RecordingOpen,
 } from "../history-edit.js";
@@ -317,7 +317,7 @@ export async function buildArchive(): Promise<Uint8Array> {
  * rather than on the day they restore from it.
  */
 export async function exportArchive(): Promise<{ zip: Uint8Array; findings: string[] }> {
-  const files = await oneArchiveWriteAtATime(readForExport);
+  const files = await inTurn("an archive export", readForExport);
   // zipSync takes an object: one with no prototype, since entry names come from disk.
   const entries: Record<string, Uint8Array> = Object.create(null);
   for (const [name, bytes] of files) entries[name] = bytes;
@@ -698,9 +698,8 @@ export async function importArchive(
   zip: Uint8Array,
   opts: { mode?: ServiceDisposition } = {},
 ): Promise<ImportResult> {
-  // On the History edits' queue: a merge running beside it deleted what it wrote.
-  // Edits arriving while it runs are refused, not queued behind it.
-  return asArchiveImport(() => withBundle(zip, (bundle) => oneArchiveWriteAtATime(() => importBundle(bundle, opts.mode ?? "skip"))));
+  // In turn with the History changes: a merge running beside it deleted what it wrote.
+  return asArchiveImport(() => withBundle(zip, (bundle) => inTurn("an archive import", () => importBundle(bundle, opts.mode ?? "skip"))));
 }
 
 /** What an import stopped at its deadline (holdLimits) says of each raw file it did not write. */

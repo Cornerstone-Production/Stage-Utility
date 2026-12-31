@@ -12,6 +12,7 @@ import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
+import { HISTORY_ANSWER_MS } from "../../types/history.js";
 import type { BaptismRawFields } from "../../types/stage.js";
 import { errnoCode, errorMessage, isNotFound } from "../errors.js";
 import { fileExists } from "../file-exists.js";
@@ -240,12 +241,12 @@ export const MERGE_STOPPED =
  * it is replacing a file it cannot stop; no row is dropped, however many wait,
  * and a line says how many every warnAfterMs until it ends.
  *
- * - queueWaitMs: how long a merge may wait behind other History edits. Longer,
- *   and it is refused before it starts (HISTORY_BUSY, 409), nothing touched.
+ * - queueWaitMs: how long a History change, an export or an import may wait for
+ *   its turn (inTurn in history-edit.ts). Longer, and it is refused before it
+ *   starts (HISTORY_BUSY, 409), nothing touched. A minute under the browser's
+ *   give-up, for the change itself once it starts.
  * - mergeStartMs: from when a merge reaches the front of that queue to its
- *   first write. Longer, and it stops (MERGE_STOPPED, 503). With queueWaitMs,
- *   13 s at worst, under the browser's 15 s give-up (REQUEST_TIMEOUT_MS in
- *   renderer/lib/api.ts), so the operator reads why. A merge of two 12-hour
+ *   first write. Longer, and it stops (MERGE_STOPPED, 503). A merge of two 12-hour
  *   services takes about 0.3 s on an SSD and an estimated 2 to 4 s on a
  *   Raspberry Pi's SD card, of which the part before the first write is about half.
  * - importServiceMs: from when an import takes one service's folder. Checked
@@ -253,7 +254,7 @@ export const MERGE_STOPPED =
  *   ten times the slowest healthy service estimated on an SD card (a 12-hour
  *   service, 5 to 7 s); the browser waits 300 s for the whole import.
  */
-export const holdLimits = { queueWaitMs: 5_000, mergeStartMs: 8_000, importServiceMs: 60_000, warnAfterMs: 30_000 };
+export const holdLimits = { queueWaitMs: HISTORY_ANSWER_MS - 60_000, mergeStartMs: 8_000, importServiceMs: 60_000, warnAfterMs: 30_000 };
 
 /**
  * Bounds on the way out (settleForExit), each named for what it waits for.
@@ -705,6 +706,11 @@ class SampleArchive {
       }
     }
     return notTold;
+  }
+
+  /** Whether a write to any raw file has been out so long that it is taken as stuck (CsvAppender.unanswered). */
+  writeStuck(): boolean {
+    return [...this.services.values()].some((e) => [...e.appenders.values()].some((a) => a.unanswered !== null));
   }
 
   /** Whether a merge or an import is working on this service's folder now. */
