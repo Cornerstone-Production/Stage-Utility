@@ -40,7 +40,8 @@ is side by side:
 
 - **Problems** are listed at the top on both tabs, and counted on the tab they belong to.
 - **Previews** holds each device's picture, state and, for a live encoder, how long it has
-  been live. Press a picture, or the arrows under it, to make it large.
+  been live. Press a picture, or the arrows under it, to make it large, and again to put
+  it back. A running preview plays on through the move.
 - **Stats** holds each device's audio meters, every [reading](#device-readings), and a line
   of its upload or download over the last 15 minutes. A minute with no reading is a break
   in the line.

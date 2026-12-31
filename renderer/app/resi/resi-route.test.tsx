@@ -30,6 +30,14 @@ const teardown = installRenderDom({ matchMedia: true });
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 window.matchMedia = ((query: string) => ({ matches: query === "(any-pointer: fine)", media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 
+/** What the preview wall has set moving: jsdom lays nothing out and has no animate(). */
+let moved: { el: Element; from: Keyframe; cancelled: boolean }[] = [];
+window.Element.prototype.animate = function (this: Element, frames: Keyframe[]) {
+  const move = { el: this, from: frames[0]!, cancelled: false };
+  moved.push(move);
+  return { cancel: () => void (move.cancelled = true) };
+} as never;
+
 const { appProviders } = await import("../../test-fixtures/app-providers.js");
 const { render, screen, fireEvent, within, act } = await appProviders();
 const { useState } = await import("react");
@@ -73,6 +81,7 @@ beforeEach(() => {
   resi = { enabled: true, connection: "connected" };
   samples = [];
   notListed = false;
+  moved = [];
 });
 afterEach(() => {
   mock.timers.reset();
@@ -294,6 +303,36 @@ test("one picture is made large, and all of them come back, with its preview sti
   await press("Show all");
   assert.ok(screen.getByRole("button", { name: "Make Flint Encoder large" }));
   assert.deepEqual([asked().length, running()], [2, 2]);
+});
+
+test("the wall travels when a picture is made large or put back, and holds still for reduced motion", async (t) => {
+  // A picture is 100 wide, and 300 while its own button says it is large.
+  t.mock.method(window.Element.prototype, "getBoundingClientRect", function (this: Element) {
+    const large = this.matches("[aria-label$='show all']");
+    return { left: 0, top: 0, width: large ? 300 : 100, height: large ? 200 : 60 } as DOMRect;
+  });
+  await open();
+  const picture = tile(/^Flint Encoder, /);
+  const start = () => moved.find((m) => m.el === picture)?.from;
+  assert.deepEqual(moved, [], "the wall moved before anything was pressed");
+
+  await press("Make Flint Encoder large");
+  assert.deepEqual([start()?.transform, start()?.zIndex], ["translate(0px, 0px) scale(0.3333333333333333)", 1]);
+  // Three devices, each a picture, a name, a state and its arrows, and the wall itself.
+  assert.equal(moved.length, 13);
+
+  const first = moved as { cancelled: boolean }[];
+  moved = [];
+  await press("Show all");
+  assert.ok(first.every((m) => m.cancelled), "a move still running was measured as if it were where things rest");
+  assert.deepEqual([start()?.transform, start()?.zIndex], ["translate(0px, 0px) scale(3)", undefined]);
+
+  moved = [];
+  const { matchMedia } = window;
+  t.after(() => void (window.matchMedia = matchMedia));
+  window.matchMedia = ((q: string) => ({ ...matchMedia(q), matches: q.includes("reduce") })) as typeof matchMedia;
+  await press("Make Flint Encoder large");
+  assert.deepEqual(moved, []);
 });
 
 test("the page asks for the devices by name, which is what has the server read them", async () => {

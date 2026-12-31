@@ -138,8 +138,8 @@ export function DeviceColumn({
   const unread = isUnread(device);
   return (
     <section aria-label={device.name} className={cn("min-w-0", className)}>
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-subheadline font-semibold [overflow-wrap:anywhere]">{device.name}</h3>
+      <header className="flex items-start justify-between gap-2">
+        <h3 className="min-w-0 text-subheadline font-semibold [overflow-wrap:anywhere]">{device.name}</h3>
         <Pill tone={tone}>{label}</Pill>
       </header>
       <Section title="Audio levels" className="@min-[900px]:min-h-[158px]">

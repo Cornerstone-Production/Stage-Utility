@@ -5,7 +5,7 @@
 // browser and may count as a viewer in Resi. Leaving the tab or the page, or hiding it,
 // stops them all.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams, useRouter } from "@tanstack/react-router";
 import { CircleAlertIcon, ExternalLinkIcon, PlayIcon, SlidersHorizontalIcon, SquareIcon } from "lucide-react";
@@ -27,6 +27,7 @@ import { DeviceTile } from "./device-tile";
 import { AlertLine, CARD, Num, Pill } from "./parts";
 import type { Preview } from "./preview-video";
 import { isRunning, problemAge, problemText, problemTone } from "./resi-text";
+import { useWallMotion } from "./use-wall-motion";
 
 const TABS = [
   { id: "encoders", name: "Encoders" },
@@ -148,6 +149,9 @@ function DevicePanel({ tab, devices, connected, now }: { tab: Tab; devices: Resi
   const [playing, setPlaying] = useState(false);
   const [large, setLarge] = useState<string | null>(null);
   const [previews, setPreviews] = useState<Record<string, Preview | null>>({});
+  const wall = useRef<HTMLDivElement>(null);
+  const shownLarge = devices.some((d) => d.id === large) ? large : null;
+  const beforeMove = useWallMotion(wall, shownLarge);
   const { open, current } = useMeterContext(playing, METERS);
   const history = useQuery({
     queryKey: ["resi:history", HISTORY_MINUTES],
@@ -171,7 +175,6 @@ function DevicePanel({ tab, devices, connected, now }: { tab: Tab; devices: Resi
     return <EmptyState title={tab === "encoders" ? "No encoder is being watched" : "No decoder is being watched"} hint="Choose which to watch under Manage devices." />;
   }
 
-  const shownLarge = devices.some((d) => d.id === large) ? large : null;
   const columns = { "--n": Math.min(devices.length, 4) } as React.CSSProperties;
   const heading = tab === "encoders" ? "What the encoders are sending" : "What the decoders are playing";
   return (
@@ -193,7 +196,7 @@ function DevicePanel({ tab, devices, connected, now }: { tab: Tab; devices: Resi
             {playing ? "Stop previews" : "Start previews"}
           </Button>
         </header>
-        <div style={columns} className={cn("grid gap-3.5 @max-[900px]:grid-cols-2 @max-[560px]:grid-cols-1", shownLarge ? "grid-cols-4" : "grid-cols-[repeat(var(--n),minmax(0,1fr))]")}>
+        <div ref={wall} style={columns} className={cn("grid content-start gap-3.5 @max-[900px]:grid-cols-2 @max-[560px]:grid-cols-1", shownLarge ? "grid-cols-4" : "grid-cols-[repeat(var(--n),minmax(0,1fr))]")}>
           {devices.map((d) => (
             <DeviceTile
               key={d.id}
@@ -205,7 +208,10 @@ function DevicePanel({ tab, devices, connected, now }: { tab: Tab; devices: Resi
               now={now}
               context={current}
               onPreview={(p) => setPreviews((all) => ({ ...all, [d.id]: p }))}
-              onLarge={() => setLarge(shownLarge === d.id ? null : d.id)}
+              onLarge={() => {
+                beforeMove();
+                setLarge(shownLarge === d.id ? null : d.id);
+              }}
               className={shownLarge ? (shownLarge === d.id ? "col-start-1 col-end-4 row-start-1 row-span-6 @max-[900px]:col-span-full @max-[900px]:row-auto" : "col-start-4 @max-[900px]:col-auto") : undefined}
             />
           ))}
