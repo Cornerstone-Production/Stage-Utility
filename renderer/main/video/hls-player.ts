@@ -7,6 +7,7 @@
 // frame, then a demuxer error) where hls.js plays the same playlist in the
 // same browser. Safari has MSE too, so it takes hls.js as well.
 
+import { nextRetryDelay } from "@renderer/lib/retry-delay";
 import { mseAvailable } from "./choose-playback";
 
 export interface HlsSession {
@@ -31,10 +32,14 @@ export interface HlsSession {
  *  back: its playback-rate catch-up is off, and it treats anything more than
  *  one segment past target as deliberate DVR viewing. */
 export const LIVE_JUMP_MARGIN_S = 2;
-/** At most one jump this often. A jump lands where nothing is buffered yet,
- *  so the picture holds for a moment while it loads; a feed that keeps
- *  falling behind must not hold every second. */
+/** The wait after a jump before the next. A jump lands where nothing is
+ *  buffered yet, so the picture holds while it loads, and on a slow link (a
+ *  round trip of a quarter second is enough) that puts it behind again: jumping
+ *  every time kept such a screen skipping for as long as it was open, where left
+ *  alone it plays steadily a few seconds late. So the wait doubles, up to the
+ *  second figure, until a jump has held for LIVE_HELD_MS. */
 export const LIVE_JUMP_COOLDOWN_MS = 10_000;
+export const LIVE_JUMP_COOLDOWN_MAX_MS = 5 * 60_000;
 /** How long a picture must stay within the margin before it counts as caught up. */
 export const LIVE_HELD_MS = 60_000;
 /** hls.js speeds playback up to this, never faster, while it is less than one
@@ -92,6 +97,7 @@ export async function startHls(
   hls.attachMedia(video);
   const latencySeconds = () => (typeof hls.latency === "number" && Number.isFinite(hls.latency) ? hls.latency : null);
   let lastJumpAt = -Infinity;
+  let cooldownMs = 0;
   let behindAt = Date.now();
   return {
     stop() { hls.destroy(); },
@@ -104,15 +110,20 @@ export async function startHls(
       const { targetLatency, liveSyncPosition } = hls;
       if (video.paused || latency === null || targetLatency === null || liveSyncPosition === null) return null;
       const now = Date.now();
-      if (latency - targetLatency <= LIVE_JUMP_MARGIN_S) return now - behindAt >= LIVE_HELD_MS ? "held" : null;
+      if (latency - targetLatency <= LIVE_JUMP_MARGIN_S) {
+        if (now - behindAt < LIVE_HELD_MS) return null;
+        cooldownMs = 0;
+        return "held";
+      }
       behindAt = now;
-      if (now - lastJumpAt < LIVE_JUMP_COOLDOWN_MS) return null;
+      if (now - lastJumpAt < cooldownMs) return null;
       // Through a long source stall the latency keeps growing while the
       // playlist stands still, and the sync position can sit BEHIND the
       // stuck playhead: a "jump" there would replay video.
       const skipped = liveSyncPosition - video.currentTime;
       if (skipped <= 0) return null;
       lastJumpAt = now;
+      cooldownMs = nextRetryDelay(cooldownMs, LIVE_JUMP_COOLDOWN_MS, LIVE_JUMP_COOLDOWN_MAX_MS);
       video.currentTime = liveSyncPosition;
       return skipped;
     },

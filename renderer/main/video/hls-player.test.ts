@@ -166,6 +166,33 @@ test("a second jump waits out the cooldown", async () => {
   assert.equal(video.currentTime, 20);
 });
 
+test("on a link too slow to stay at live, jumps back off to one every five minutes; a jump that holds a minute starts over", async () => {
+  useFakeHls();
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const video = nativeCapableVideo();
+  const session = await startHls("/video/p/index.m3u8", video);
+  const fake = FakeHls.last!;
+  fake.liveSyncPosition = 0;
+  // As measured in Chrome at a 300 ms round trip: a jump lands at live, stalls, and is far behind again within seconds.
+  let jumpedAt = -Infinity;
+  const jumps = (from: number, to: number) => {
+    const at: number[] = [];
+    for (let t = from; t < to; t++) {
+      fake.latency = t - jumpedAt < 5 ? 2.5 : 7;
+      fake.liveSyncPosition = video.currentTime + 4.7;
+      if (typeof session.catchUp() === "number") at.push((jumpedAt = t));
+      mock.timers.tick(1000);
+    }
+    return at;
+  };
+  assert.deepEqual(jumps(0, 1000), [0, 10, 30, 70, 150, 310, 610, 910]);
+
+  fake.latency = 2.5; // the link recovers, and the picture stays at live
+  mock.timers.tick(LIVE_HELD_MS);
+  assert.equal(session.catchUp(), "held");
+  assert.deepEqual(jumps(1060, 1080), [1060, 1070]);
+});
+
 test("a picture that has not been behind for a minute reads held, and one that slips past the margin starts the minute again", async () => {
   useFakeHls();
   mock.timers.enable({ apis: ["Date"], now: 1_000_000 });

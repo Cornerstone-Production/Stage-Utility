@@ -782,6 +782,13 @@ rather than leaving that to the browser's autoplay, which in Safari waits
 until it judges enough is buffered (about 2.5 seconds on the relay's
 low-latency HLS).
 
+With hls.js, a picture that falls more than 2 seconds behind where it should sit
+jumps back to live. On a slow connection (a VPN, weak Wi-Fi) the jump does not
+hold: the picture stalls and is behind again within seconds. The next jump then
+waits longer each time, from 10 seconds up to 5 minutes, and in between the
+picture plays steadily a few seconds late, as its badge says. Once it has kept up
+for a minute, the wait starts over at 10 seconds.
+
 Send the encoder's full frame rate, 59.94 or 60, rather than a setting that
 halves it to 30 (some encoders call it Auto). On a 60 Hz screen Safari
 sometimes shows a 30 fps picture with an uneven cadence, alternating short
