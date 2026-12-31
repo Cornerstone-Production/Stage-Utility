@@ -387,8 +387,8 @@ not an object out of the service and says on its page how many it left out; ever
 edit, merge, rebuild and backup keeps it. A machine's own backup
 always restores: a power cut can leave a raw row that the next row is glued
 onto, and a Rebuild then copies that into an item's start. A raw CSV column named
-`__proto__` or `constructor` is kept in the file, and a History merge carries it
-into the file it rewrites, but Rebuild makes no metric of it; one named
+`__proto__` or `constructor` is kept in the file, through a History merge too, but
+Rebuild makes no metric of it; one named
 `prototype` is an ordinary column.
 
 Download checks what an import of the file would do: its file count, the bytes

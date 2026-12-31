@@ -82,8 +82,8 @@ export function clampBucketSec(sec: unknown): number {
  *
  * ACCUMULATED IN A MAP, not streamed. Rows reach here in FILE order, which is
  * not time order: `readArchiveRows` walks `spl.csv`, `spl.2.csv`, … in roll
- * order, and after a History merge `spl.csv` holds the merged service's rows
- * while the target's rolled files keep their own, earlier or later (see
+ * order, and after a History merge `spl.101.csv` on hold the merged-away
+ * service's rows, earlier or later than the target's own (see
  * sample-archive.ts mergeInto). A streaming accumulator closes its
  * bucket the moment the index changes, so rows for one bucket arriving in two
  * runs emitted that bucket TWICE, at the same `t` — two points on one x, which

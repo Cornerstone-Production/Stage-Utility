@@ -891,6 +891,9 @@ at the later of the two recordings' ends. The baptism sessions of the recording
 merged away move with it, the one the Baptisms timer is still running included:
 it finishes under the recording it was merged into, and a save-failure note for
 it offers Rebuild from raw for that one. The log says so on a `[baptism]` line.
+A merge that stops on the way is finished by pressing **Merge** again; until then
+both recordings are locked (see
+[A merge that stopped part-way](../data-archive.md#a-merge-that-stopped-part-way)).
 
 A merge is refused while either recording is live, or still open with no update
 from Planning Center (see
