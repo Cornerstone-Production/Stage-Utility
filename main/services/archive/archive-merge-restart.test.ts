@@ -207,6 +207,53 @@ for (const [what, setUp] of Object.entries(UNDONE)) {
   }
 }
 
+// Under Merge its file here is added to, never moved.
+for (const mode of ["skip", "replace"] as const) {
+  test(`${mode}, a deleted service with rows recorded since the archive: stopped at any file call or record save, no row is gone, and the same import again ends it`, { timeout: 900_000 }, async (t) => {
+    recordConsole(t);
+    const since = { "spl.csv": `${at(29)},a,x,99`, "attendance.csv": `${at(29)},9` };
+    const setUp = async () => {
+      await clear();
+      await recorded("a", 20, { raw: raw("a", 20) });
+      const [{ zip }, rows] = [await exportArchive(), await rowsIn("a")];
+      for (const [name, row] of Object.entries(since)) await fsp.appendFile(`${dirOf("a")}/${name}`, `${row}\n`);
+      await deleteServiceRecords("a");
+      return { zip, rows };
+    };
+    const linesIn = async (dir: string) => {
+      const names = await fsp.readdir(dir).catch(() => [] as string[]);
+      return (await Promise.all(names.map(async (name) => (await fsp.readFile(`${dir}/${name}`, "utf8")).split("\n").slice(1).filter(Boolean)))).flat();
+    };
+    const aside = () => linesIn(setAsideDir("a", DATE));
+    const first = await setUp();
+    const own = await linesIn(dirOf("a"));
+    const calls = await run(t, first.zip, mode, ["a"]);
+    assert.deepEqual([await rowsIn("a"), (await aside()).length], [first.rows, 7], "never stopped");
+    // The new name is on disk before the archive's file takes the old one.
+    const steps = calls.filter((c) => !/^(readFile|readdir|lstat) /.test(c));
+    const moved = steps.findIndex((c) => c.startsWith("rename a/spl.csv -> archive-set-aside/"));
+    assert.deepEqual(steps.slice(moved + 1, moved + 4), [`open archive-set-aside/${DATE}_a`, "open archive-set-aside", "open a"]);
+    assert.ok(steps.findIndex((c) => c.endsWith("-> a/spl.csv")) > moved + 3);
+
+    for (const stop of [...killsOf(calls), ...failuresOf(calls)]) {
+      const { zip, rows } = await setUp();
+      const where = `${calls[stop.n]} ${JSON.stringify(stop)}`;
+      await run(t, zip, mode, ["a"], stop);
+      const noneGone = async () => {
+        const here = [...(await linesIn(dirOf("a"))), ...(await aside())];
+        for (const row of own) assert.ok(here.filter((x) => x === row).length >= own.filter((x) => x === row).length, `${where}: ${row} is gone`);
+      };
+      await noneGone();
+      if (stop.dead && calls.slice(stop.n).includes("save a") && !calls.slice(0, stop.n).includes("save a")) assert.deepEqual(await recordsOf("a"), [], where);
+      await importArchive(zip, { mode });
+      await noneGone();
+      // A file that failed to move alone keeps its place, and is said (rawFilesFailed).
+      if (stop.dead) assert.deepEqual([await rowsIn("a"), (await aside()).length], [rows, 7], where);
+      if (mode !== "skip") assert.equal((await recordsOf("a")).length, 3, where);
+    }
+  });
+}
+
 test("replace, by an archive without the service merged away: stopped at any file call or record save, the same import again leaves that one free to come back", { timeout: 900_000 }, async (t) => {
   recordConsole(t);
   const setUp = async () => {

@@ -556,11 +556,27 @@ test("a check of corrections that could not finish says so, and that they are ke
 
 const DONE = { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut: [] };
 const wasIn = (label: string | null) => ({ file: "x/spl.101.csv", serviceKey: label === null ? "k" : label, label });
+const leftover = (label: string, lacking: number) => ({ ...wasIn(label), to: "archive-set-aside/x/only-copy.spl.csv", rows: 4, lacking });
 const setAside = (label: string, from = "Fragment") => ({ ...wasIn(label), to: "archive-set-aside/x/spl.101.csv", rows: 3, heldBy: { serviceKey: from, label: from } });
 
 for (const [what, outcome, said] of [
   ["set aside", { added: ["a"], mergedFilesSetAside: [setAside("Morning"), setAside("Morning")] }, 'Import done: added 1 service, set aside 2 files of readings "Morning" had from "Fragment", now back.'],
   ["set aside from two services", { mergedFilesSetAside: [setAside("Morning"), setAside("Evening", "Late")] }, 'Import done: set aside 2 files of readings "Morning" and "Evening" had from "Fragment" and "Late", now back.'],
+  [
+    "of a deleted service, which hold readings the archive lacks",
+    { added: ["a"], leftoversSetAside: [leftover("Morning", 2)] },
+    'Import done: added 1 service. Set aside 1 file of readings left here by "Morning", which was not in History: 2 readings in it are not in the archive\'s copy. It is in archive-set-aside in the data folder.',
+  ],
+  [
+    "two of one deleted service",
+    { leftoversSetAside: [leftover("Morning", 1), leftover("Morning", 0)] },
+    ' Set aside 2 files of readings left here by "Morning", which was not in History: 1 reading in them is not in the archive\'s copy. They are in archive-set-aside in the data folder.',
+  ],
+  [
+    "of two deleted services, beside a file that could not be written",
+    { leftoversSetAside: [leftover("Morning", 2), leftover("Evening", 3)], rawFilesFailed: [{ file: "a/spl.csv", reason: "ENOSPC" }] },
+    ' Set aside 2 files of readings left here by "Morning" and "Evening", which were not in History: 5 readings in them are not in the archive\'s copy. They are in',
+  ],
   ["left, with readings that are in another service too", { mergedFilesLeft: [{ ...wasIn("Morning"), twice: 12 }] }, 'Import done. Left 1 file of readings from an earlier merge in "Morning"; 12 readings may show twice.'],
   ["left, with none that are", { mergedFilesLeft: [{ ...wasIn(null), twice: 0 }, { ...wasIn(null), twice: 0 }] }, 'Import done. Left 2 files of readings from an earlier merge in "k".'],
   ["not moved, so its service is not finished", { added: ["a"], stoppedServices: ["t"] }, "Import done: added 1 service, but 1 service is not finished; import the archive again and choose Merge again. The server log says why."],

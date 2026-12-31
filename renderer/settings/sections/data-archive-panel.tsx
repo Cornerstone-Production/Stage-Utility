@@ -11,7 +11,7 @@
 // something, Replace mine, is the exception: it asks, and says what goes.
 
 import { errorMessage } from "@main/services/errors";
-import type { MergedFileLeft, MergedFileSetAside } from "@main/services/archive/import-merges";
+import type { LeftoverSetAside, MergedFileLeft, MergedFileSetAside } from "@main/services/archive/import-merges";
 import { plural } from "@main/services/plural";
 import { DownloadIcon, UploadIcon } from "lucide-react";
 import { useRef, useState, type ChangeEvent } from "react";
@@ -83,6 +83,8 @@ interface ImportOutcome {
   /** Files a merge had moved into a service: those it took out again, as their service is back, and those it left. */
   mergedFilesSetAside?: MergedFileSetAside[];
   mergedFilesLeft?: MergedFileLeft[];
+  /** Files of a service that was not in History, moved out as the archive lacks some of their readings. */
+  leftoversSetAside?: LeftoverSetAside[];
   /** Readers not told of rows written when the import let a folder go: the import is done, a page may be stale. */
   readersNotTold?: string[];
   /** The archive's item time corrections the import did not keep, and this machine's own it removed. */
@@ -184,6 +186,17 @@ function leftOutText(services: LeftOut[], when: "done" | "would"): string {
     })
     .filter(Boolean)
     .join(" ");
+}
+
+/** The only copy of these readings may be in these files, so it says where they are. */
+function leftoversText(files: LeftoverSetAside[]): string {
+  const lacking = files.reduce((n, f) => n + f.lacking, 0);
+  const [them, they] = files.length === 1 ? ["it", "It is"] : ["them", "They are"];
+  const were = new Set(files.map((f) => f.serviceKey)).size === 1 ? "was" : "were";
+  return (
+    ` Set aside ${plural(files.length, "file")} of readings left here by ${serviceNames(files)}, which ${were} not in History: ` +
+    `${plural(lacking, "reading")} in ${them} ${lacking === 1 ? "is" : "are"} not in the archive's copy. ${they} in archive-set-aside in the data folder.`
+  );
 }
 
 /** `"Morning" and "Evening"`, each once. */
@@ -309,7 +322,9 @@ export function DataArchivePanel() {
       const leftOut = body.leftOut ?? [];
       const mergedLeft = body.mergedFilesLeft ?? [];
       const twice = mergedLeft.reduce((n, f) => n + f.twice, 0);
+      const leftovers = body.leftoversSetAside ?? [];
       const leftOutNote =
+        (leftovers.length > 0 ? leftoversText(leftovers) : "") +
         (leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "") +
         (mergedLeft.length > 0 ? ` Left ${plural(mergedLeft.length, "file")} of readings from an earlier merge in ${serviceNames(mergedLeft)}${twice > 0 ? `; ${plural(twice, "reading")} may show twice` : ""}.` : "");
       if (failed.length > 0) {

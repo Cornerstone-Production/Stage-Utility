@@ -457,7 +457,20 @@ many it evicted.
 
 ### Files set aside
 
-A raw file is set aside when all three are true:
+An import moves a raw file out of the archive, unchanged, to
+`archive-set-aside/<service folder>/` in the data folder, beside `archive/`, rather than
+show readings twice or write over them. A file whose name there is taken gets a free one
+(`spl.101-2.csv`). Nothing reads it there: no chart, **Rebuild from raw**, merge, export or
+backup. The app never removes one. There are two kinds, told apart by name:
+
+| Name | What it is | Safe to delete |
+|---|---|---|
+| `spl.101.csv` | [a second copy](#a-second-copy): its readings are in another recording | once History looks right |
+| `only-copy.spl.csv` | [readings left by a deleted recording](#readings-a-deleted-recording-left): some may be nowhere else | only if you do not want them |
+
+#### A second copy
+
+A raw file is set aside as one when all three are true:
 
 - a History merge on this server moved it into a service (`spl.101.csv` and up),
 - no record holds its readings there any more: an import sets that service to the archive's,
@@ -465,11 +478,9 @@ A raw file is set aside when all three are true:
 - the service it came from is here again, with every row of it in its own files, counting
   copies.
 
-Its readings are therefore in the other recording, and the file would show them twice. It
-is moved, unchanged, to `archive-set-aside/<service folder>/` in the data folder, beside
-`archive/`, under a free name if its own is taken. Nothing reads it there: no chart,
-**Rebuild from raw**, merge, export or backup. The screen says `set aside 2 files of
-readings "Morning" had from "Fragment", now back`, and the log names each:
+Its readings are therefore in the other recording, and the file would show them twice. The
+screen says `set aside 2 files of readings "Morning" had from "Fragment", now back`, and the
+log names each:
 
 ```text
 [archive] import: setting 2026-09-20_100-200-1002/spl.101.csv aside as archive-set-aside/2026-09-20_100-200-1002/spl.101.csv, which a merge had moved in: all 3120 rows of it are in 100:200:1001, which is back.
@@ -493,13 +504,49 @@ Two cases can leave readings twice, or once where the archive has them twice:
 - An archive holds two numbered files with the same rows for one service, and this machine
   has those rows once. Each file is compared alone, so neither is written.
 
-The app never removes a set-aside file. Once History looks right it is safe to delete. To
-put one back:
+Once History looks right it is safe to delete. To put one back:
 
 1. Stop the server.
 2. Move the file into the service's folder under `archive/`, under a number not taken there,
    such as `spl.101.csv`.
 3. Start the server and press **Rebuild from raw** on the service.
+
+#### Readings a deleted recording left
+
+Deleting a recording in History keeps its raw files. When an archive then brings that
+service back, under **Keep mine** or **Replace mine**, the archive's raw files take the
+place of those here. One that holds a row the archive's file of that name lacks, counting
+copies, such as readings recorded after the archive was taken, is set aside first. The
+screen says `Set aside 1 file of readings left here by "Morning", which was not in History:
+2 readings in it are not in the archive's copy. It is in archive-set-aside in the data
+folder.`, and the log names each:
+
+```text
+[archive] import: setting 2026-09-20_100-200-1001/spl.csv aside as archive-set-aside/2026-09-20_100-200-1001/only-copy.spl.csv, left here by a service with no record: 2 of its 3122 rows are not in the archive's file, and no other recording is known to have them.
+```
+
+- A file with nothing the archive's lacks is written over, and nothing is said.
+- A file the archive has none of by name stays in the service's folder. **Rebuild from raw**
+  brings its rows into the recording.
+- **Merge** sets nothing aside: it adds the archive's rows to the file here.
+- A file that cannot be read or moved is not written over. It is listed with the files that
+  could not be written, and the service comes back with it. Move it out of the service's
+  folder yourself, then import the archive again to bring the archive's file in.
+- If the import stops after the move, the file is missing here until the same archive is
+  imported again with the same choice.
+
+To put one back, in place of the archive's file. Do not add it beside that file under
+another number: the rows both hold would then count twice.
+
+1. Stop the server.
+2. Move `only-copy.spl.csv` to `spl.csv` in the service's folder under `archive/`, over the
+   file there.
+3. Start the server and press **Rebuild from raw** on the service.
+
+If the archive's file also has rows that one lacks, they are gone from the service then. To
+have both, before the rebuild in step 3 delete the recording in History and import the
+archive again with **Merge**, which adds only the rows missing. What was edited in History
+since the first import goes with that delete.
 
 ## Editing a recording in History
 
@@ -531,7 +578,9 @@ an archive, and it treats the raw layer differently in each direction:
 - **Deleting a recording keeps the raw rows.** Their loss cannot be undone, and
   nothing reads them for a service with no record. Removing an operator's raw
   samples is a bigger decision than "delete this recording" asks for; the
-  directory is named `YYYY-MM-DD_serviceKey` if you want to remove it by hand.
+  directory is named `YYYY-MM-DD_serviceKey` if you want to remove it by hand. An
+  archive import that brings the recording back keeps the rows the archive lacks; see
+  [Readings a deleted recording left](#readings-a-deleted-recording-left).
 - **No correction is stored that Edit times would refuse.** The edit itself
   refuses one that ends before it starts or falls outside the recording's
   window; a merge, an import in any mode and Rebuild from raw leave such a

@@ -1,9 +1,11 @@
 // import-merges.ts: what an import does about this server's History merges. An archive
 // taken before one still holds the recording it took away (A) beside its target (T).
+// And what it does with raw files that a deleted recording left (setLeftoverAside).
 
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
+import { completeRowsEnd } from "../csv.js";
 import { errorMessage } from "../errors.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { syncDirectory } from "../write-queue.js";
@@ -102,6 +104,13 @@ export interface MergedFileSetAside extends Omit<MergedFileLeft, "twice"> {
   heldBy: { serviceKey: string; label: string | null };
 }
 
+/** One left in the folder of a service with no record here, as a delete leaves it, moved out before the archive's file of that name was written. `lacking` of its rows are not in that file, and may be nowhere else. */
+export interface LeftoverSetAside extends Omit<MergedFileLeft, "twice"> {
+  to: string;
+  rows: number;
+  lacking: number;
+}
+
 const dirOf = (s: ServiceCtx) => serviceDirPath(s.serviceKey, s.serviceDate);
 const dataFolder = () => path.dirname(archiveRoot());
 
@@ -147,9 +156,7 @@ export class MergedInFiles {
     const work = async () => {
       if (await taken(archiveRoot())) await syncDirectory(archiveRoot()); // the folder of one that is back, before another copy of its rows leaves
       for (const base of ARCHIVE_SOURCES) left.push(...(await this.settleKind(t, base, back, coming !== undefined)));
-      // The new names first: a power cut between the two leaves both, never neither.
-      const aside = setAsideDir(t.serviceKey, t.serviceDate);
-      for (const dir of [aside, path.dirname(aside), dataFolder(), dirOf(t)]) if (await taken(dir)) await syncDirectory(dir);
+      await syncAside(t);
       for (const s of back) {
         // Whatever its rows, a merged-in file still there may be from `s`.
         const there = await Promise.all(this.merges.get(s.serviceKey)!.map((into) => this.mergedInto(into)));
@@ -189,22 +196,15 @@ export class MergedInFiles {
     }
 
     for (const { name, rows, twice, holder } of files) {
-      const from = path.join(dirOf(t), name);
-      const mergedIn = { file: path.relative(archiveRoot(), from), serviceKey: t.serviceKey, label: t.label ?? null };
+      const mergedIn = { file: path.relative(archiveRoot(), path.join(dirOf(t), name)), serviceKey: t.serviceKey, label: t.label ?? null };
       if (!holder && sharedOnly && twice === 0) continue;
       if (!holder) {
         left.push({ ...mergedIn, twice });
         console.warn(`[archive] import: left ${scrub(mergedIn.file)} where it is, which a merge had moved in: no service it is known to be from is back with a copy of each row in it. ${scrub(twice)} of its rows are in one that is, and may show twice.`);
         continue;
       }
-      const to = await freePath(setAsideDir(t.serviceKey, t.serviceDate), name);
-      const shown = path.relative(dataFolder(), to);
-      await fs.mkdir(path.dirname(to), { recursive: true });
-      // Said before the move: a stop right after it leaves the line.
-      console.log(`[archive] import: setting ${scrub(mergedIn.file)} aside as ${scrub(shown)}, which a merge had moved in: all ${scrub(rows)} rows of it are in ${scrub(holder.serviceKey)}, which is back.`);
-      sampleArchive.beginWrite(from);
-      await fs.rename(from, to);
-      this.setAside.push({ ...mergedIn, to: shown, rows, heldBy: { serviceKey: holder.serviceKey, label: holder.label ?? null } });
+      const to = await moveAside(t, name, name, `which a merge had moved in: all ${scrub(rows)} rows of it are in ${scrub(holder.serviceKey)}, which is back.`);
+      this.setAside.push({ ...mergedIn, to, rows, heldBy: { serviceKey: holder.serviceKey, label: holder.label ?? null } });
       sampleArchive.endWrite();
     }
     return left;
@@ -215,6 +215,48 @@ export class MergedInFiles {
     const names = bases.map(async (base) => (await rolledFiles(dirOf(s), base)).filter((name) => isMergedIn(s.serviceKey, name, base, this.inArchive)));
     return (await Promise.all(names)).flat();
   }
+}
+
+/**
+ * Before the archive's raw file `name` is written over the one a service with no record here
+ * has: move that one out of the archive, and add it to `out`, when it holds a row the other
+ * lacks, counting copies. Not joined: rows an older version had merged in would come back twice.
+ * Throws when the file here cannot be read, moved or synced.
+ */
+export async function setLeftoverAside(name: string, s: ArchiveServiceMeta, files: UnpackedArchive, out: LeftoverSetAside[]): Promise<void> {
+  const leaf = path.basename(name);
+  const base = ARCHIVE_SOURCES.find((b) => isRawFile(leaf, b));
+  if (!base) return;
+  const theirs = new TextDecoder().decode(await files.read(name));
+  const here = (await rawTexts(dirOf(s), base, (other) => other !== leaf)).join("");
+  let { rows, missing: lacking } = await new RawRows([theirs]).compare([here]);
+  // No reader takes a last row cut short, and after a quote left open that is all that follows.
+  const cut = here.slice(completeRowsEnd(here));
+  if (cut.trim() !== "" && !theirs.endsWith(cut)) [rows, lacking] = [rows + 1, lacking + 1];
+  if (lacking === 0) return;
+  const why = `left here by a service with no record: ${scrub(lacking)} of its ${scrub(rows)} rows are not in the archive's file, and no other recording is known to have them.`;
+  const to = await moveAside(s, leaf, `only-copy.${leaf}`, why);
+  out.push({ file: path.relative(archiveRoot(), path.join(dirOf(s), leaf)), serviceKey: s.serviceKey, label: s.label ?? null, to, rows, lacking });
+  await syncAside(s);
+}
+
+/** Move this raw file of `s` out of the archive, as `as` or a free name like it. Returns where, under the data folder. */
+async function moveAside(s: ServiceCtx, name: string, as: string, why: string): Promise<string> {
+  const from = path.join(dirOf(s), name);
+  const to = await freePath(setAsideDir(s.serviceKey, s.serviceDate), as);
+  const shown = path.relative(dataFolder(), to);
+  await fs.mkdir(path.dirname(to), { recursive: true });
+  // Said before the move: a stop right after it leaves the line.
+  console.log(`[archive] import: setting ${scrub(path.relative(archiveRoot(), from))} aside as ${scrub(shown)}, ${why}`);
+  sampleArchive.beginWrite(from);
+  await fs.rename(from, to);
+  return shown;
+}
+
+/** The folders files of `s` moved between, the new names first: a power cut between the two leaves both, never neither. */
+async function syncAside(s: ServiceCtx): Promise<void> {
+  const aside = setAsideDir(s.serviceKey, s.serviceDate);
+  for (const dir of [aside, path.dirname(aside), dataFolder(), dirOf(s)]) if (await taken(dir)) await syncDirectory(dir);
 }
 
 /** `name` in `dir`, or when that is taken `spl.101-2.csv`, `spl.101-3.csv`: a rename replaces what is there. */

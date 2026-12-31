@@ -64,7 +64,7 @@ import {
   recordingOpen,
   type RecordingOpen,
 } from "../history-edit.js";
-import { heldInAnother, MergedInFiles, rowsAlreadyIn, type HeldInAnother, type InArchive, type MergedFileLeft, type MergedFileSetAside } from "./import-merges.js";
+import { heldInAnother, MergedInFiles, rowsAlreadyIn, setLeftoverAside, type HeldInAnother, type InArchive, type LeftoverSetAside, type MergedFileLeft, type MergedFileSetAside } from "./import-merges.js";
 import { finishedMerges, markRecordsSet, partWayMerges, partWayServices } from "./merge-marks.js";
 import { closeOpenRecords, repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
@@ -224,6 +224,8 @@ export interface ImportResult {
   /** Raw files a merge had moved into a service this import set to the archive's: those it moved out of the archive, their rows being back in the service they came from, and those it left. */
   mergedFilesSetAside: MergedFileSetAside[];
   mergedFilesLeft: MergedFileLeft[];
+  /** Raw files of a service new here that it moved out of the archive rather than write over: each has rows the archive's file lacks. */
+  leftoversSetAside: LeftoverSetAside[];
   /** Readers that could not be told of rows recorded while the import held a
    *  folder and written when it let go, as `<folder> (<source>)`, each on an
    *  [archive] line. The import is done; a page showing such a service may be
@@ -1090,6 +1092,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // recording fills nothing: admit refuses it.
   const rawFilesFailed: ImportResult["rawFilesFailed"] = [];
   const readersNotTold: string[] = [];
+  const leftoversSetAside: LeftoverSetAside[] = [];
   const touchedKeys = new Set(touched.map((s) => s.serviceKey));
   const fillsOnly = (key: string) => !wantedKeys.has(key) && !contentDiffers(key);
   /** Whether this import writes `dest`: the same test for the write and for what a stop left out. */
@@ -1151,6 +1154,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
                     if (!keptHere || holder !== s.serviceKey) console.log(`[archive] import: did not write ${scrub(path.relative(archiveRoot(), dest))}: every row of it is in ${scrub(holder)} here already.`);
                     continue;
                   }
+                  if (keptHere && isNew(s.serviceKey) && !merge.has(s.serviceKey)) await setLeftoverAside(name, s, files, leftoversSetAside);
                   // From the read of the file here to its rename, a row let in would be written over.
                   sampleArchive.beginWrite(dest);
                   await importRawFile(files, name, dest, merge.has(s.serviceKey));
@@ -1162,7 +1166,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
                   // `dest` carries a bundle-supplied name: scrubbed, and kept out of the
                   // format string (a `%s` would consume the reason).
                   console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubCause(scrubError(err))})`);
-                  rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason, ...(keptHere ? { keptHere: true as const } : {}) });
+                  rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason, ...(keptHere && (await fileExists(dest)) ? { keptHere: true as const } : {}) });
                 } finally {
                   sampleArchive.endWrite();
                 }
@@ -1355,6 +1359,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     rawFilesFailed,
     mergedFilesSetAside: mergedIn.setAside,
     mergedFilesLeft: mergedIn.left,
+    leftoversSetAside,
     readersNotTold,
     stoppedServices: [...stoppedKeys],
     recordsFlagged: bundle.flagged,

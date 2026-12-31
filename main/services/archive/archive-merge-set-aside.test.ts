@@ -530,6 +530,154 @@ test("a file set aside is read by nothing: no reader, Rebuild, export, later mer
   assert.deepEqual([await recordsOf("t2"), await asideOf("t"), await asideOf("t2")], [[], aside, {}]);
 });
 
+// A delete in History keeps the raw files. An archive from before it brings the recording
+// back, and what was recorded after that archive is in the files here alone.
+const SPL = "at,itemId,item,dbA\n";
+const leftover = async (text: string, name = "spl.csv") => {
+  await deleteServiceRecords("a");
+  await fsp.writeFile(file("a", name), text);
+};
+/** What a file here holds, against the archive's, which is sound("a", 20), how many rows of it that one lacks, and how many there are after a Merge, if it takes the archive. */
+const LEFTOVERS: { what: string; text: string; lacking: number; rows: number; joined?: number }[] = [
+  { what: "rows recorded since", text: `${sound("a", 20)["spl.csv"]}${at(28)},a,x,98\n${at(29)},a,x,99\n`, lacking: 2, rows: 5, joined: 5 },
+  { what: "one more copy of a row", text: `${sound("a", 20)["spl.csv"]}${at(3)},,x,70\n`, lacking: 1, rows: 4, joined: 4 },
+  { what: "a last line cut short", text: `${sound("a", 20)["spl.csv"]}${at(28)},a,x`, lacking: 1, rows: 4, joined: 3 },
+  { what: "a quote left open, with rows after it", text: `${sound("a", 20)["spl.csv"]}${at(28)},a,"x\n${at(28)},a,x,98\n${at(29)},a,x,99\n`, lacking: 1, rows: 4, joined: 3 },
+  { what: "another reading in the same rows", text: `at,itemId,item,dbC\n${at(20)},a,x,80\n${at(3)},,x,70\n`, lacking: 2, rows: 2 },
+  { what: "the same rows", text: sound("a", 20)["spl.csv"], lacking: 0, rows: 3, joined: 3 },
+  { what: "the same rows in another order, with a column more that is empty", text: `at,itemId,item,dbA,dbC\n${at(3)},,x,70,\n${at(20)},a,x,80,\n${at(3)},,x,70,\n`, lacking: 0, rows: 3 },
+  { what: "fewer rows", text: `${SPL}${at(3)},,x,70\n`, lacking: 0, rows: 1, joined: 3 },
+  { what: "a header alone", text: SPL, lacking: 0, rows: 0, joined: 3 },
+];
+for (const mode of MODES) {
+  for (const { what, text, lacking, rows, joined } of LEFTOVERS) {
+    if (mode === "merge" && joined === undefined) continue; // the archive is refused: its columns are others
+    test(`${mode}, a deleted service comes back and its file here holds ${what}`, async (t) => {
+      const said = recordConsole(t);
+      await recorded("a", 20, { raw: sound("a", 20), title: "Morning" });
+      const zip = await buildArchive();
+      await leftover(text);
+      const done = await importArchive(zip, { mode });
+      assert.deepEqual([done.added, done.rawFilesFailed, done.mergedFilesSetAside, done.stoppedServices], [["a"], [], [], []]);
+      const aside = mode !== "merge" && lacking > 0;
+      const [from, to] = [`${folder("a")}/spl.csv`, `archive-set-aside/${folder("a")}/only-copy.spl.csv`];
+      assert.deepEqual(done.leftoversSetAside, aside ? [{ file: from, serviceKey: "a", label: "Morning", to, rows, lacking }] : []);
+      assert.deepEqual(await asideOf("a"), aside ? { "only-copy.spl.csv": text } : {});
+      assert.deepEqual(
+        said.matching("aside"),
+        aside ? [`[archive] import: setting ${from} aside as ${to}, left here by a service with no record: ${lacking} of its ${rows} rows are not in the archive's file, and no other recording is known to have them.`] : [],
+      );
+      if (mode === "merge") assert.deepEqual(await counts("a"), [joined]);
+      else assert.deepEqual(await filesIn("a"), { "a/spl.csv": sound("a", 20)["spl.csv"] });
+      // Deleted and imported again, what is here is the archive's.
+      await deleteServiceRecords("a");
+      const [aside1, again] = [await asideOf("a"), await importArchive(zip, { mode })];
+      assert.deepEqual([again.added, again.leftoversSetAside, await asideOf("a")], [["a"], [], aside1]);
+    });
+  }
+}
+
+test("a deleted service's files of every kind: each is compared with the archive's of its name, one merged in too, and one the archive has none of stays", async (t) => {
+  recordConsole(t);
+  await recorded("a", 20);
+  await fsp.writeFile(file("a", "spl.101.csv"), sound("b", 40)["spl.csv"]);
+  const [zip, theirs] = [await buildArchive(), await filesIn("a")];
+  const names = Object.keys(theirs).map((name) => path.basename(name));
+  assert.deepEqual(names, ["attendance.csv", "baptism.csv", "events.csv", "spl.101.csv", "spl.2.csv", "spl.csv"]);
+  for (const name of names) await addTo("a", name, `${at(29)},9\n`)();
+  const mine = await filesIn("a");
+  await leftover(sound("a", 50)["spl.csv"], "spl.3.csv");
+  const done = await importArchive(zip, { mode: "skip" });
+  assert.deepEqual([done.leftoversSetAside.map((f) => [path.basename(f.file), f.lacking]).sort(), done.mergedFilesLeft], [names.map((name) => [name, 1]), []]);
+  assert.deepEqual(await asideOf("a"), Object.fromEntries(names.map((name) => [`only-copy.${name}`, mine[`a/${name}`]])));
+  assert.deepEqual(await filesIn("a"), { ...theirs, "a/spl.3.csv": sound("a", 50)["spl.csv"] });
+});
+
+test("a deleted service with rows recorded since, twice: the second file takes a free name, and Replace over a service that is here sets nothing aside", async (t) => {
+  recordConsole(t);
+  await recorded("a", 20, { raw: sound("a", 20) });
+  const zip = await buildArchive();
+  const texts = [28, 29].map((min) => `${sound("a", 20)["spl.csv"]}${at(min)},a,x,98\n`);
+  for (const text of texts) {
+    await leftover(text);
+    await importArchive(zip, { mode: "replace" });
+  }
+  assert.deepEqual(await asideOf("a"), { "only-copy.spl-2.csv": texts[1], "only-copy.spl.csv": texts[0] });
+  await addTo("a", "spl.csv", `${at(27)},a,x,97\n`)();
+  await serviceTimelineStore.upsert({ ...(await serviceTimelineStore.get("a"))!, planTitle: "Edited" });
+  const done = await replace(zip);
+  assert.deepEqual([done.replaced, done.leftoversSetAside, Object.keys(await asideOf("a")).length], [["a"], [], 2]);
+});
+
+for (const [what, text, code] of [
+  ["does not read", "readFile a/spl.csv", "EACCES"],
+  ["cannot be moved", `rename a/spl.csv -> archive-set-aside/${folder("a")}/only-copy.spl.csv`, "EXDEV"],
+] as const) {
+  test(`a deleted service's file that ${what} is not written over, and is said`, async (t) => {
+    recordConsole(t);
+    await recorded("a", 20, { raw: sound("a", 20) });
+    const zip = await buildArchive();
+    const mine = `${sound("a", 20)["spl.csv"]}${at(28)},a,x,98\n`;
+    await leftover(mine);
+    const done = await replaceFailing(zip, text, code);
+    assert.deepEqual([done.added, done.rawFilesFailed.map((f) => [f.file, f.keptHere]), done.leftoversSetAside], [["a"], [[`${folder("a")}/spl.csv`, true]], []]);
+    assert.deepEqual([await filesIn("a"), await asideOf("a")], [{ "a/spl.csv": mine }, {}]);
+    // Once it is out of the way, the same import brings the archive's in.
+    await fsp.rm(file("a", "spl.csv"));
+    assert.deepEqual([(await replace(zip)).filled, await filesIn("a")], [["a"], { "a/spl.csv": sound("a", 20)["spl.csv"] }]);
+  });
+}
+
+test("a deleted service's file was moved and the archive's could not be written: it is said to be missing, and the same import brings it in", async (t) => {
+  recordConsole(t);
+  await recorded("a", 20, { raw: sound("a", 20) });
+  const zip = await buildArchive();
+  const mine = `${sound("a", 20)["spl.csv"]}${at(28)},a,x,98\n`;
+  await leftover(mine);
+  const done = await onFsCall(["rename"], ["a"], (call) => (call.text.endsWith("-> a/spl.csv") ? Promise.reject(errno("ENOSPC")) : call.act()), () => replace(zip));
+  assert.deepEqual([done.rawFilesFailed.map((f) => [f.file, f.keptHere]), done.leftoversSetAside.length, await filesIn("a")], [[[`${folder("a")}/spl.csv`, undefined]], 1, {}]);
+  const next = await replace(zip);
+  assert.deepEqual([next.filled, next.leftoversSetAside, await filesIn("a"), await asideOf("a")], [["a"], [], { "a/spl.csv": sound("a", 20)["spl.csv"] }, { "only-copy.spl.csv": mine }]);
+});
+
+// A's file is set aside with a row more, and T's merged-in file has that row too: only A's own file speaks for it.
+test("both kinds in one import: rows set aside from a deleted service are not counted as in it", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0, { raw: sound("t", 0) });
+  await recorded("a", 20, { raw: sound("a", 20) });
+  const [zip, files] = [await buildArchive(), await filesIn("a", "t")];
+  await merged("a", "t");
+  const more = `${sound("a", 20)["spl.csv"]}${at(29)},a,x,99\n`;
+  await fsp.mkdir(dirOf("a"), { recursive: true });
+  await fsp.writeFile(file("a", "spl.csv"), more);
+  const [same, longer] = [await fsp.readFile(file("t", "spl.101.csv"), "utf8"), file("t", "spl.102.csv")];
+  await fsp.writeFile(longer, `${SPL}${at(29)},a,x,99\n`);
+  const done = await replace(zip);
+  assert.deepEqual(done.leftoversSetAside.map((f) => [f.file, f.lacking]), [[`${folder("a")}/spl.csv`, 1]]);
+  assert.deepEqual([done.mergedFilesSetAside.map((f) => f.file), done.mergedFilesLeft.map((f) => [f.file, f.twice])], [[`${folder("t")}/spl.101.csv`], [[`${folder("t")}/spl.102.csv`, 0]]]);
+  assert.deepEqual([await asideOf("a"), await asideOf("t")], [{ "only-copy.spl.csv": more }, { "spl.101.csv": same }]);
+  assert.deepEqual(await filesIn("a", "t"), { ...files, "t/spl.102.csv": `${SPL}${at(29)},a,x,99\n` });
+});
+
+// The steps docs/data-archive.md gives, "Files set aside".
+test("a deleted service's file put back in place of the archive's, then Rebuild: its readings are in the record, each once", async (t) => {
+  recordConsole(t);
+  await recorded("a", 20, { raw: sound("a", 20) });
+  const zip = await buildArchive();
+  const mine = `${sound("a", 20)["spl.csv"]}${at(24)},a0,x,98\n`;
+  await leftover(mine);
+  await importArchive(zip, { mode: "skip" });
+  await fsp.rename(path.join(setAsideDir("a", DATE), "only-copy.spl.csv"), file("a", "spl.csv"));
+  await rebuildServiceRecords("a");
+  assert.deepEqual([await filesIn("a"), await asideOf("a")], [{ "a/spl.csv": mine }, {}]);
+  assert.equal((await splHistoryStore.get("a"))?.items.find((i) => i.itemId === "a0")?.metrics.dbA?.max, 98);
+  // When the archive's file has rows it lacks: deleted, and imported again with Merge, which adds those alone.
+  await fsp.writeFile(file("a", "spl.csv"), `${SPL}${at(3)},,x,70\n${at(24)},a0,x,98\n`);
+  await deleteServiceRecords("a");
+  await importArchive(zip, { mode: "merge" });
+  assert.deepEqual((await rowsIn("a")).length, 4);
+});
+
 // Each round: random merges of four services, some deleted, imports in any mode, some cut
 // off at a random call. No row may be gone from everywhere, and one Replace ends it all.
 //

@@ -702,7 +702,11 @@ did not come back whole; the `[archive]` log line says which. Import again in th
 set to the archive's and that it moved out of the archive, each `{file, serviceKey, label, to, rows, heldBy: {serviceKey, label}}`, `to` being its
 path under the data folder and `heldBy` the service that is back and has every row.
 `mergedFilesLeft` names those it left, each `{file, serviceKey, label, twice}`, `twice` being
-how many of its rows are in a service that is back too; see
+how many of its rows are in a service that is back too.
+`leftoversSetAside` names the raw files of a service with no record here, as a delete in
+History leaves them, that it moved out of the archive before writing the archive's (`skip` and
+`replace`), each `{file, serviceKey, label, to, rows, lacking}`, `lacking` being how many of
+its `rows` the archive's file of that name does not have, which may be nowhere else; see
 [Files set aside](../data-archive.md#files-set-aside).
 `readersNotTold` lists, as `"<folder> (<source>)"`, readers that could not be told of rows recorded while the import held a service's folder and written when it let go, an empty list when every reader was told: the import itself succeeded, and a page showing such a service may be out of date until it is reloaded.
 `rawFilesFailed` names archive members it could not write, each `{file, reason}`, with `stopped: true` for one an import stopped at its deadline left out and `keptHere: true` for a failed write over a file this server already had, which keeps its own copy (one without it is missing here, and the next import brings it in); and
