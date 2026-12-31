@@ -194,7 +194,7 @@ function makeCallbacks() {
     cb: {
       onPhase: (p: string) => calls.push({ fn: "onPhase", arg: p }),
       onLatency: (s: number | null) => calls.push({ fn: "onLatency", arg: String(s) }),
-      onCaughtUp: (s: number) => calls.push({ fn: "onCaughtUp", arg: String(s) }),
+      onCatchUp: (did: number | "held") => calls.push({ fn: "onCatchUp", arg: String(did) }),
       onWebrtcUnusable: (reason: string) => calls.push({ fn: "onWebrtcUnusable", arg: reason }),
       onDropped: (reason: string) => calls.push({ fn: "onDropped", arg: reason }),
     },
@@ -1785,28 +1785,78 @@ function renderRelaySession(video: FakeVideo, logs: string[], phases?: string[])
   });
 }
 
-test("an HLS picture that jumps back to live says so on the screen's log", async () => {
+/** One feed playing over hls.js on the lobby screen. `behind` holds it past the margin for some seconds with nowhere to jump to, `jump` lets it jump, `caughtUp` keeps it at live. */
+async function hlsOnLobby(feed: VideoFeedView, logs: string[]) {
+  const video = new FakeVideo();
+  renderHook(() =>
+    useVideoSession({ active: true, feed, feedDeleted: false, video: video as unknown as HTMLVideoElement, allowHls: true, relayRunning: true, page: 'screen "Lobby"', onLog: (l) => logs.push(l) }),
+  );
+  await act(async () => {
+    await flush();
+  });
+  act(() => video.fireFrame());
+  const hls = FakeHls.last!;
+  const run = (latency: number, to: number, ms: number) => {
+    hls.latency = latency;
+    hls.liveSyncPosition = to;
+    act(() => mock.timers.tick(ms));
+  };
+  return {
+    behind: (seconds: number) => run(6, video.currentTime, seconds * 1000),
+    jump: () => run(6, video.currentTime + 4.5, 1000),
+    caughtUp: (seconds: number) => run(1.5, video.currentTime, seconds * 1000),
+  };
+}
+
+test("an HLS picture that keeps falling behind is said at its first jump, summed up after 15 minutes and once when it stops", async () => {
   stubGlobals({ status: 415 });
   const undoHls = installFakeHls();
-  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  const video = new FakeVideo();
+  mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000_000 });
   const logs: string[] = [];
+  const said = () => logs.filter((l) => l.includes("behind"));
   try {
-    renderRelaySession(video, logs);
-    await act(async () => {
-      await flush();
-    });
-    act(() => video.fireFrame());
-    assert.ok(FakeHls.last, "expected the refusal to fall back to hls.js");
-    FakeHls.last!.latency = 6;
-    FakeHls.last!.liveSyncPosition = 104.5;
-    video.currentTime = 100;
-    act(() => mock.timers.tick(1000));
-    assert.deepEqual(
-      logs.filter((l) => l.includes("fell behind")),
-      ['"F" fell behind over HLS; jumped 4.5 s back to live on this screen'],
-    );
+    const feed = await hlsOnLobby(RELAY_LIVE, logs);
+    feed.jump();
+    const first = '"F" fell behind over HLS on screen "Lobby" (page in view); jumped 4.5 s back to live';
+    assert.deepEqual(said(), [first]);
+
+    for (let i = 0; i < 2; i++) {
+      feed.behind(5 * 60 - 1);
+      feed.jump();
+    }
+    assert.deepEqual(said(), [first], "the second and third jump are the same run");
+    feed.behind(5 * 60 - 1);
+    feed.jump();
+    const summary = '"F" keeps falling behind over HLS on screen "Lobby" (page in view): 4 jumps, 18 s skipped in 15 min';
+    assert.deepEqual(said(), [first, summary]);
+
+    feed.caughtUp(59);
+    assert.deepEqual(said(), [first, summary], "not caught up until it has held for a minute");
+    feed.caughtUp(120);
+    assert.deepEqual(said(), [first, summary, '"F" has stopped falling behind over HLS on screen "Lobby" (page in view) after 4 jumps, 18 s skipped in 15 min']);
   } finally {
+    mock.timers.reset();
+    undoHls();
+  }
+});
+
+test("one jump on a healthy feed is one line, the next one later is another, and a second feed keeps its own run", async () => {
+  stubGlobals({ status: 415 });
+  const undoHls = installFakeHls();
+  mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000_000 });
+  const logs: string[] = [];
+  const visibility = mock.getter(document, "visibilityState", () => "hidden");
+  try {
+    const one = await hlsOnLobby(RELAY_LIVE, logs);
+    const two = await hlsOnLobby({ ...RELAY_LIVE, id: "g", name: "G" }, logs);
+    const fell = (name: string) => `"${name}" fell behind over HLS on screen "Lobby" (page not in view); jumped 4.5 s back to live`;
+    one.jump();
+    one.caughtUp(61);
+    two.jump();
+    one.jump();
+    assert.deepEqual(logs.filter((l) => l.includes("behind")), [fell("F"), fell("G"), fell("F")]);
+  } finally {
+    visibility.mock.restore();
     mock.timers.reset();
     undoHls();
   }
@@ -2199,7 +2249,7 @@ test("an HLS frame is the delayed phase, with hls.js's latency rounded for the b
     FakeHls.last!.liveSyncPosition = 104;
     video.currentTime = 100;
     mock.timers.tick(1000);
-    assert.deepEqual(calls.slice(-2), [{ fn: "onCaughtUp", arg: "4" }, { fn: "onLatency", arg: "6" }], "a feed past the margin jumps, and the jump is reported");
+    assert.deepEqual(calls.slice(-2), [{ fn: "onCatchUp", arg: "4" }, { fn: "onLatency", arg: "6" }], "a feed past the margin jumps, and the jump is reported");
     assert.equal(video.currentTime, 104, "the playhead moved to hls.js's live sync position");
     attempt.stop();
   } finally {

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 
-import { resolveDisplayId } from "./resolve-display.js";
+import { pageLabel, resolveDisplayId } from "./resolve-display.js";
 
 const outputs = [
   { id: "display-1", slug: "left-mic" },
@@ -52,4 +52,12 @@ describe("resolveDisplayId", () => {
   test("a preview path resolves to nothing so the caller keeps its own handling", () => {
     assert.equal(resolveDisplayId("preview-view-1", outputs), null);
   });
+});
+
+test("a log line names a screen by its name, by either address, and any other page by its path", () => {
+  const screens = [{ id: "display-3", slug: "lobby", name: "Lobby wall" }];
+  assert.equal(pageLabel(screens, "display-3"), 'screen "Lobby wall"');
+  assert.equal(pageLabel(screens, "lobby"), 'screen "Lobby wall"');
+  assert.equal(pageLabel(screens, "home"), "page /home");
+  assert.equal(pageLabel(undefined, "video-feeds"), "page /video-feeds");
 });

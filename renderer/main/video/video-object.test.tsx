@@ -20,7 +20,7 @@ import { act } from "react";
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FAKE_SDP, FakePeerConnection, installFakePeerConnection } from "../../test-fixtures/fake-peer-connection.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { installFakeHls } from "../../test-fixtures/fake-hls.js";
+import { FakeHls, installFakeHls } from "../../test-fixtures/fake-hls.js";
 import { recordConsole } from "../../../main/services/fixtures/console-record.js";
 import { fakeNetwork } from "../../../main/services/fixtures/fake-network.js";
 import { DEFAULT_VIDEO_PORTS, type VideoQuality } from "@main/types/video";
@@ -477,9 +477,10 @@ async function renderOnScreen(
   config: Partial<VideoConfig> = {},
   relay?: VideoState["relay"],
   allowHls = true,
+  outputs?: Output[],
 ) {
   const g = stubGlobals(makeState([feed], relay));
-  const utils = render(React.createElement(VideoObject, { ...makeObject(config), appLogo: null, appLogoMonochrome: false, allowHls, quality: "auto" }));
+  const utils = render(React.createElement(VideoObject, { ...makeObject(config), appLogo: null, appLogoMonochrome: false, allowHls, quality: "auto", outputs }));
   await settle();
   await settle();
   act(() => StubObserver.last?.cb([{ isIntersecting: true }]));
@@ -553,6 +554,28 @@ test("an HLS picture carries the \"N s behind\" badge", async () => {
     await settle();
     assert.equal(!!screen.queryByText("3 s behind"), true, "expected the badge with hls.js's latency, rounded");
   } finally {
+    undoHls();
+    frames.restore();
+    g.restore();
+  }
+});
+
+test("a jump back to live on a screen reaches the log with the screen's name", async () => {
+  const frames = captureFrames();
+  const undoHls = installFakeHls();
+  window.history.replaceState(null, "", "/lobby");
+  const paused = mock.getter(window.HTMLMediaElement.prototype, "paused", () => false); // jsdom plays nothing
+  const { g } = await renderOnScreen(EXTERNAL_HLS, {}, undefined, true, [{ id: "display-3", slug: "lobby", name: "Lobby wall", viewId: null }]);
+  try {
+    Object.assign(FakeHls.last!, { latency: 6, liveSyncPosition: 4 });
+    act(() => frames.fire());
+    assert.deepEqual(
+      net.logs.map((l) => l.message),
+      [`"${EXTERNAL_HLS.name}" fell behind over HLS on screen "Lobby wall" (page in view); jumped 4.0 s back to live`],
+    );
+  } finally {
+    paused.mock.restore();
+    window.history.replaceState(null, "", "/");
     undoHls();
     frames.restore();
     g.restore();

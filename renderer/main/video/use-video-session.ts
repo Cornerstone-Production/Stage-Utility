@@ -19,6 +19,7 @@
 //    stands, and turns each attempt's outcome into render state.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatAge } from "@renderer/lib/age-label";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
 import { withJitter } from "@renderer/lib/retry-delay";
 import { LISTEN_START_TIMEOUT_MS, relayPlayback, type VideoFeedView, type VideoPlaybackReport } from "@main/types/video";
@@ -103,9 +104,10 @@ export type SessionPhase = "connecting" | "waiting" | "live" | "delayed" | "offl
 interface AttemptCallbacks {
   onPhase: (phase: "connecting" | "live" | "delayed") => void;
   onLatency: (seconds: number | null) => void;
-  /** An HLS picture had fallen behind and jumped back to live, skipping
-   *  this many seconds — see hls-player.ts's LIVE_JUMP_MARGIN_S. */
-  onCaughtUp: (skippedSeconds: number) => void;
+  /** What the once-a-second live check did, when it did anything: the seconds an
+   *  HLS picture skipped jumping back to live, or "held" while it stays there —
+   *  see HlsSession.catchUp. */
+  onCatchUp: (did: number | "held") => void;
   /**
    * WebRTC cannot be carried on THIS screen for THIS relay feed: it
    * connected but no frame ever arrived, or a working handshake never
@@ -290,8 +292,8 @@ export function startPlaybackAttempt(
         cb.onPhase("delayed");
         const hlsSession = session.s;
         const tick = () => {
-          const skipped = hlsSession.catchUp();
-          if (skipped !== null) cb.onCaughtUp(skipped);
+          const did = hlsSession.catchUp();
+          if (did !== null) cb.onCatchUp(did);
           const l = hlsSession.latencySeconds();
           cb.onLatency(l === null ? null : Math.max(1, Math.round(l)));
         };
@@ -729,6 +731,8 @@ export interface VideoSessionInput {
    *  fallback, and a failing streak's first failure, its reminders (at most
    *  every STREAK_REMIND_MS) and its recovery. Never once per retry. */
   onLog?: (reason: string) => void;
+  /** What the falling-behind lines call this page: `screen "Lobby"`, or `page /home`. */
+  page?: string;
   /** The relay path to listen on (the feed's own id, or its `-listen` sibling),
    *  or null for the picture alone. */
   listenPath?: string | null;
@@ -815,6 +819,30 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
   // RECOVERED_AFTER_PLAYING_MS, which is this hook's settle window.
   const streakRef = useRef<OutageLog | null>(null);
   const streak = () => (streakRef.current ??= new OutageLog(0, STREAK_REMIND_MS));
+
+  // A run of HLS jumps back to live: said at its first, summed up at most every 15
+  // minutes (OutageLog's own floor), and once more when it ends after more than one.
+  const pageRef = useLatestRef(input.page ?? "this page");
+  const behindLogRef = useRef<OutageLog | null>(null);
+  const behindRunRef = useRef({ jumps: 0, skipped: 0, since: 0, until: 0 });
+  const onCatchUp = useCallback((feedId: string, name: string, did: number | "held") => {
+    const now = Date.now();
+    const log = (behindLogRef.current ??= new OutageLog(0));
+    if (did !== "held" && !log.failing(feedId)) behindRunRef.current = { jumps: 0, skipped: 0, since: now, until: now };
+    const run = behindRunRef.current;
+    if (did !== "held") {
+      run.jumps += 1;
+      run.skipped += did;
+      run.until = now;
+    }
+    const speak = did === "held" ? log.ok(feedId, now).log && run.jumps > 1 : log.fail(feedId, "behind", now).log;
+    if (!speak) return;
+    const where = `on ${pageRef.current} (${document.visibilityState === "visible" ? "page in view" : "page not in view"})`;
+    const sum = `${run.jumps} jumps, ${Math.round(run.skipped)} s skipped in ${formatAge((run.until - run.since) / 1000, { seconds: true })}`;
+    if (did === "held") onLogRef.current?.(`"${name}" has stopped falling behind over HLS ${where} after ${sum}`);
+    else if (run.jumps === 1) onLogRef.current?.(`"${name}" fell behind over HLS ${where}; jumped ${did.toFixed(1)} s back to live`);
+    else onLogRef.current?.(`"${name}" keeps falling behind over HLS ${where}: ${sum}`);
+  }, [onLogRef, pageRef]);
 
   // Primitives, not `feed` itself: useVideoState hands back a NEW object on
   // every push, including one that changes nothing about THIS feed. An
@@ -1000,7 +1028,7 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
           }
         },
         onLatency: setLatency,
-        onCaughtUp: (skipped) => onLogRef.current?.(`"${name}" fell behind over HLS; jumped ${skipped.toFixed(1)} s back to live on this screen`),
+        onCatchUp: (did) => onCatchUp(key, name, did),
         onSession: (activeSession) => {
           // A fresh sampler for THIS session, whatever the last one was —
           // every counter restarts at zero rather than carrying a prior
@@ -1054,7 +1082,7 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
       samplerRef.current?.stop();
       samplerRef.current = null;
     };
-  }, [active, video, retryToken, attemptChoice, epoch, feedRef, onLogRef, onListenFailedRef, onGaveUpRef]);
+  }, [active, video, retryToken, attemptChoice, epoch, feedRef, onLogRef, onListenFailedRef, onGaveUpRef, onCatchUp]);
 
   // After the attempt effect, which takes any handed-over session when it runs:
   // one still here was not taken (the widget left the screen, lost its element,

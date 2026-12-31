@@ -14,12 +14,13 @@ export interface HlsSession {
   /** Seconds behind the live edge, for the "N s behind" badge. */
   latencySeconds: () => number | null;
   /** Jumps back to live when playback has fallen more than LIVE_JUMP_MARGIN_S
-   *  behind where hls.js aims to sit. Returns the seconds skipped, or null
+   *  behind where hls.js aims to sit. Returns the seconds skipped, "held" on
+   *  every call once it has not been that far behind for LIVE_HELD_MS, or null
    *  when it did nothing. Called once a second; never jumps while paused.
    *  Native HLS never jumps: it picks its own distance from live and does not
    *  say what it is, and a guess that sits short of it would jump every
    *  cooldown, holding the picture each time. */
-  catchUp: () => number | null;
+  catchUp: () => number | "held" | null;
   /** Channels in the sound being played, as the playlist declares them. Null when it does not. */
   audioChannels: () => number | null;
 }
@@ -34,6 +35,8 @@ export const LIVE_JUMP_MARGIN_S = 2;
  *  so the picture holds for a moment while it loads; a feed that keeps
  *  falling behind must not hold every second. */
 export const LIVE_JUMP_COOLDOWN_MS = 10_000;
+/** How long a picture must stay within the margin before it counts as caught up. */
+export const LIVE_HELD_MS = 60_000;
 /** hls.js speeds playback up to this, never faster, while it is less than one
  *  segment past its target with over a second buffered — the small gaps a
  *  jump would be too heavy for. The <video> is muted, so the only tell is
@@ -89,6 +92,7 @@ export async function startHls(
   hls.attachMedia(video);
   const latencySeconds = () => (typeof hls.latency === "number" && Number.isFinite(hls.latency) ? hls.latency : null);
   let lastJumpAt = -Infinity;
+  let behindAt = Date.now();
   return {
     stop() { hls.destroy(); },
     latencySeconds,
@@ -99,8 +103,9 @@ export async function startHls(
       const latency = latencySeconds();
       const { targetLatency, liveSyncPosition } = hls;
       if (video.paused || latency === null || targetLatency === null || liveSyncPosition === null) return null;
-      if (latency - targetLatency <= LIVE_JUMP_MARGIN_S) return null;
       const now = Date.now();
+      if (latency - targetLatency <= LIVE_JUMP_MARGIN_S) return now - behindAt >= LIVE_HELD_MS ? "held" : null;
+      behindAt = now;
       if (now - lastJumpAt < LIVE_JUMP_COOLDOWN_MS) return null;
       // Through a long source stall the latency keeps growing while the
       // playlist stands still, and the sync position can sit BEHIND the

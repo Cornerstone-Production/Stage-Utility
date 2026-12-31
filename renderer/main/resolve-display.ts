@@ -1,3 +1,5 @@
+import { currentSlug } from "./preview-url";
+
 /** Resolve a URL path segment to a display's canonical id.
  *
  *  A display keeps a permanent id (`/display-1`) and may carry an optional friendly
@@ -22,4 +24,11 @@ export function resolveDisplayId(
   if (byId) return byId.id;
   const bySlug = outputs.find((o) => o.slug != null && o.slug.trim().toLowerCase() === s);
   return bySlug ? bySlug.id : null;
+}
+
+/** This page, for a log line: the screen by its name, or the path of a page that is not a screen. */
+export function pageLabel(outputs: readonly { id: string; slug?: string; name: string }[] | undefined, slug = currentSlug()): string {
+  const id = resolveDisplayId(slug, outputs);
+  const screen = outputs?.find((o) => o.id === id);
+  return screen ? `screen "${screen.name}"` : `page /${slug}`;
 }

@@ -16,6 +16,7 @@ import { logToServer } from "../../lib/client-log";
 import type { RelayStatus, VideoQuality } from "@main/types/video";
 import { currentSlug, isPreviewSlug } from "../preview-url";
 import { usePreviewHidden } from "../preview-messages";
+import { pageLabel } from "../resolve-display";
 import { ListenControl } from "./listen-control";
 import { claimListen, listenPathOf, listenView, releaseListen, useListenOwner } from "./listen";
 import { registerPlayback } from "./playback-reports";
@@ -58,6 +59,7 @@ export function VideoObject({
   appLogoMonochrome,
   allowHls,
   quality,
+  outputs,
   listen = false,
 }: {
   o: LayoutObject;
@@ -68,6 +70,8 @@ export function VideoObject({
   allowHls: boolean;
   /** This screen's own Video quality; "auto" off a screen. */
   quality: VideoQuality;
+  /** Every screen, so a log line can name the one this page is. */
+  outputs?: Output[];
   /** Offer a Listen button. Only the operator's own views say yes. */
   listen?: boolean;
 }) {
@@ -78,7 +82,7 @@ export function VideoObject({
     // and a verdict about the PREVIOUS feed's WebRTC support, or a pending
     // backoff timer, can never carry onto the next feed either.
     <ErrorBoundary tag="video" key={config.feedId ?? "none"} fallback={<CantPlayBody name="This feed" />}>
-      <VideoObjectBody objectId={o.id} config={config} appLogo={appLogo} appLogoMonochrome={appLogoMonochrome} allowHls={allowHls} quality={quality} listen={listen} />
+      <VideoObjectBody objectId={o.id} config={config} appLogo={appLogo} appLogoMonochrome={appLogoMonochrome} allowHls={allowHls} quality={quality} outputs={outputs} listen={listen} />
     </ErrorBoundary>
   );
 }
@@ -90,6 +94,7 @@ function VideoObjectBody({
   appLogoMonochrome,
   allowHls,
   quality,
+  outputs,
   listen,
 }: {
   objectId: string;
@@ -98,6 +103,7 @@ function VideoObjectBody({
   appLogoMonochrome: boolean;
   allowHls: boolean;
   quality: VideoQuality;
+  outputs?: Output[];
   listen: boolean;
 }) {
   const state = useVideoState();
@@ -168,6 +174,7 @@ function VideoObjectBody({
     allowHls,
     relayRunning: state?.relay.state === "running",
     onLog,
+    page: pageLabel(outputs),
     listenPath,
     onListenFailed,
   });

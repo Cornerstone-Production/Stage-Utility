@@ -11,7 +11,7 @@
 import { strict as assert } from "node:assert";
 import { afterEach, mock, test } from "node:test";
 
-import { LIVE_JUMP_COOLDOWN_MS, MAX_LIVE_SYNC_RATE, startHls } from "./hls-player.js";
+import { LIVE_HELD_MS, LIVE_JUMP_COOLDOWN_MS, MAX_LIVE_SYNC_RATE, startHls } from "./hls-player.js";
 import { FakeHls, installFakeHls } from "../../test-fixtures/fake-hls.js";
 
 let undo: (() => void) | null = null;
@@ -164,6 +164,25 @@ test("a second jump waits out the cooldown", async () => {
   mock.timers.tick(1);
   assert.equal(session.catchUp(), 10);
   assert.equal(video.currentTime, 20);
+});
+
+test("a picture that has not been behind for a minute reads held, and one that slips past the margin starts the minute again", async () => {
+  useFakeHls();
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const session = await startHls("/video/p/index.m3u8", nativeCapableVideo());
+  const fake = FakeHls.last!;
+  fake.liveSyncPosition = 0;
+  fake.latency = 1.5;
+
+  mock.timers.tick(LIVE_HELD_MS - 1);
+  assert.equal(session.catchUp(), null);
+  mock.timers.tick(1);
+  assert.equal(session.catchUp(), "held");
+  fake.latency = 6; // past the margin with nowhere to jump to
+  assert.equal(session.catchUp(), null);
+  fake.latency = 1.5;
+  mock.timers.tick(LIVE_HELD_MS - 1);
+  assert.equal(session.catchUp(), null);
 });
 
 test("a sync position behind the playhead is not a jump, and does not spend the cooldown", async () => {
