@@ -826,10 +826,17 @@ export class Updater {
   private takeOverRestartPending(): void {
     if (!this.isRestartPending()) return;
     this.monitor.restartWaits = true;
+    this.removeRestartPending();
+  }
+
+  /** Whether the marker is gone. */
+  private removeRestartPending(): boolean {
     try {
-      fs.rmSync(this.restartPendingFile());
+      fs.rmSync(this.restartPendingFile(), { force: true });
+      return true;
     } catch (err) {
-      logUpdateEvent(`could not remove the last update's restart-pending marker, so the page may offer a restart this update has already made: ${scrubError(err)}`);
+      logUpdateEvent(`could not remove the last update's restart-pending marker, so the page may offer a restart that has already been made: ${scrubError(err)}`);
+      return false;
     }
   }
 
@@ -1144,11 +1151,7 @@ export class Updater {
     // Taking the restart resolves the pending state; clear it before we exit so a
     // relaunch does not come up still claiming an update is waiting.
     this.monitor.restartWaits = false;
-    try {
-      fs.rmSync(this.restartPendingFile(), { force: true });
-    } catch {
-      /* best-effort */
-    }
+    this.removeRestartPending();
     console.log("[updater] manual restart requested — exiting for the service manager to relaunch");
     this.status = { ...this.status, phase: "updating", step: "restarting" };
     this.broadcast();
@@ -1317,6 +1320,11 @@ export class Updater {
    */
   recoverApplyRecord(): void {
     this.monitor.recoverApplyRecord();
+    // A script writes the marker once its build is in place, so a process that starts after
+    // it runs that build, whatever restarted it: a crash, a reboot, an installer run by hand.
+    if (this.isRestartPending() && this.removeRestartPending()) {
+      logUpdateEvent(`the last update waited for a restart, and this start was it: running v${this.version()}`);
+    }
     // What is local is read at boot too, so the status before the first check already
     // knows the update record and the build record (and says so when it cannot).
     void this.readLocal().catch((err: unknown) => logUpdateEvent(`could not read this install's update and build records at start: ${scrubError(err)}`));

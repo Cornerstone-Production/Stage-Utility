@@ -715,6 +715,19 @@ describe("the restart decision, once the script reports", () => {
     assert.equal(updaterFor(false, { version: "1.10.0-beta.31" }).getStatus().restartPending, false, "the new server asks for the restart that started it");
   });
 
+  // A crash, a reboot or an installer run by hand makes the restart the marker waits for.
+  it("a server that starts with a restart waiting is that restart, and says so once", (t: TestContext) => {
+    const marker = path.join(TMP, "update-restart-pending");
+    fs.writeFileSync(marker, "now");
+    const heard = recordConsole(t);
+    const u = updaterFor(false, { version: "1.10.0-beta.31" });
+    u.recoverApplyRecord();
+    assert.equal(u.getStatus().restartPending, false, "the new server still offers the restart that started it");
+    assert.equal(fs.existsSync(marker), false);
+    updaterFor(false, { version: "1.10.0-beta.31" }).recoverApplyRecord();
+    assert.equal(heard.text("log", "warn").filter((l) => /waited for a restart/.test(l)).length, 1);
+  });
+
   it("an update that fails over a waiting restart leaves that restart waiting", async (t: TestContext) => {
     fs.writeFileSync(path.join(TMP, "update-restart-pending"), "now");
     const { u, report } = await started(t);

@@ -278,6 +278,9 @@ said nothing the server could read.
 
 An update started while another waits for its restart takes that restart over: one
 restart runs the newest build, and an update that fails leaves the earlier one waiting.
+Any start of the server ends the wait, a crash, a reboot or an installer run by hand
+included, and `[updater]` says `the last update waited for a restart, and this start was
+it: running v<version>`.
 
 A one-line install (`install.sh`, `install.ps1`) updates by downloading the
 current installer from the track's branch to a temporary file and running it. A
