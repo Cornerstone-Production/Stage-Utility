@@ -27,6 +27,7 @@ import assert from "node:assert/strict";
 import { after, beforeEach, describe, mock, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 
 const teardown = installDom();
 
@@ -44,10 +45,7 @@ const CANVAS = { width: 1920, height: 1080, background: null };
 const PANE = { width: 1000, height: 600 };
 const BOX_W = 1000;
 const BOX_H = 562.5;
-const realRect = Element.prototype.getBoundingClientRect;
-Element.prototype.getBoundingClientRect = function () {
-  return { ...PANE, top: 0, left: 0, right: PANE.width, bottom: PANE.height, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
-};
+stubSizes({ rect: PANE });
 
 // jsdom implements PointerEvent but not pointer capture. Recording the calls is
 // the point: capture is the whole reason a finger that drifts off a 9px handle
@@ -67,7 +65,6 @@ Element.prototype.releasePointerCapture = function (id: number) {
 
 after(() => {
   cleanup();
-  Element.prototype.getBoundingClientRect = realRect;
   teardown();
 });
 

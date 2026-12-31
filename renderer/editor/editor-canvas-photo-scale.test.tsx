@@ -15,6 +15,8 @@ import { strict as assert } from "node:assert";
 import { after, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 
 const teardown = installDom();
 
@@ -27,8 +29,6 @@ let pane = { width: 960, height: 540 };
 /** Drawn size of the photo box at scale 1, in CSS px. */
 const BASE = 400;
 
-const realRect = Element.prototype.getBoundingClientRect;
-const RealRO = globalThis.ResizeObserver;
 /** The product of every scale() on `start` and the layers above it. */
 function scaleOf(start: Element | null): number {
   let k = 1;
@@ -38,24 +38,17 @@ function scaleOf(start: Element | null): number {
   }
   return k;
 }
-Element.prototype.getBoundingClientRect = function (this: Element) {
-  let size = pane;
-  if (this.classList.contains("slot-photo")) {
-    const k = scaleOf(this);
-    size = { width: BASE * k, height: BASE * k };
-  }
-  return { ...size, top: 0, left: 0, right: size.width, bottom: size.height, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
-};
-globalThis.ResizeObserver = class {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-} as unknown as typeof ResizeObserver;
+stubSizes({
+  rect: (el) => {
+    if (!el.classList.contains("slot-photo")) return pane;
+    const k = scaleOf(el);
+    return { width: BASE * k, height: BASE * k };
+  },
+});
+FakeResizeObserver.install();
 
 after(() => {
   cleanup();
-  Element.prototype.getBoundingClientRect = realRect;
-  globalThis.ResizeObserver = RealRO;
   teardown();
 });
 

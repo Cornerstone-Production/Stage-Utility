@@ -18,10 +18,6 @@ import { idleReads, layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 (globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
-const realRect = Element.prototype.getBoundingClientRect;
-Element.prototype.getBoundingClientRect = function () {
-  return { width: 1000, height: 600, top: 0, left: 0, right: 1000, bottom: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
-};
 
 const { render, screen, fireEvent, act } = await appProviders();
 const React = await import("react");
@@ -31,7 +27,6 @@ const { RouterContextProvider, createRouter, createRootRoute, createMemoryHistor
 const router = createRouter({ routeTree: createRootRoute({}), history: createMemoryHistory({ initialEntries: ["/"] }) });
 
 after(() => {
-  Element.prototype.getBoundingClientRect = realRect;
   teardown();
 });
 afterEach(resetClientCaches);
