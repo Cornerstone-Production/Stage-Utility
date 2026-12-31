@@ -12,6 +12,7 @@
 import { errorMessage, isNotFound } from "../errors.js";
 import { replyText } from "../reply-error.js";
 import { canonicalJson } from "../canonical-json.js";
+import { WriteQueue } from "../serial-queue.js";
 import { scrub, scrubCause, scrubError } from "../scrub.js";
 import { describeRemoved, NOT_APPLIED_BECAUSE, REMOVED_LINE_MAX, removedCorrections, type RemovedCorrection } from "../history-item-times.js";
 import type { Dirent } from "node:fs";
@@ -20,7 +21,7 @@ import * as path from "node:path";
 
 import { pkgVersion } from "../app-version.js";
 
-import { strToU8, zipSync } from "fflate";
+import { strToU8 } from "fflate";
 
 import { getUserDataPath } from "../app-paths.js";
 import { attendanceStore } from "../attendance-store.js";
@@ -44,6 +45,7 @@ import {
   unzipBounded,
   type UnpackedArchive,
 } from "./archive-unzip.js";
+import { packZip } from "./archive-zip.js";
 import {
   baptismSessions,
   keyedRecords,
@@ -299,7 +301,7 @@ async function readDirInto(root: string, prefix: string, into: Map<string, Uint8
     // take it away before we read it. The finished file is read on its own name.
     if (isWriteTempName(e.name)) continue;
     try {
-      into.set(`${prefix}${e.name}`, new Uint8Array(await fs.readFile(full)));
+      into.set(`${prefix}${e.name}`, await fs.readFile(full));
     } catch (err) {
       throw unreadableArchiveFile(root, e.name, err);
     }
@@ -316,16 +318,17 @@ export async function buildArchive(): Promise<Uint8Array> {
  * still the best copy there is, and the operator hears about the record now
  * rather than on the day they restore from it.
  */
-export async function exportArchive(): Promise<{ zip: Uint8Array; findings: string[] }> {
-  const files = await inTurn("an archive export", readForExport);
-  // zipSync takes an object: one with no prototype, since entry names come from disk.
-  const entries: Record<string, Uint8Array> = Object.create(null);
-  for (const [name, bytes] of files) entries[name] = bytes;
-  const zip = zipSync(entries, { level: 6 });
-  const findings = exportFindings(files);
-  for (const f of findings) console.warn(`[archive] export: ${scrub(f, 600)}`);
-  return { zip, findings };
+export function exportArchive(): Promise<{ zip: Uint8Array; findings: string[] }> {
+  return exporting.enqueue(async () => {
+    const files = await inTurn("an archive export", readForExport);
+    const findings = await exportFindings(files);
+    for (const f of findings) console.warn(`[archive] export: ${scrub(f, 600)}`);
+    return { zip: await packZip(files), findings };
+  });
 }
+
+/** One export at a time, its packing included: each holds every file it read until it has packed it. */
+const exporting = new WriteQueue();
 
 /**
  * Every file of an export. In turn with the History changes: beside a merge, the
@@ -348,7 +351,7 @@ async function readForExport(): Promise<Map<string, Uint8Array>> {
   // a report, not a backup.
   files.set("stores/service-timeline.json", encode({ services: byKey((await serviceTimelineStore.listStrict()).map((r) => serviceTimelineStore.asStored(r))) }));
   try {
-    files.set("stores/baptism.json", new Uint8Array(await fs.readFile(path.join(getUserDataPath(), "baptism.json"))));
+    files.set("stores/baptism.json", await fs.readFile(path.join(getUserDataPath(), "baptism.json")));
   } catch (err) {
     if (!isNotFound(err)) throw new StoreReadError("baptism.json", err); // else nothing recorded yet
   }
@@ -379,8 +382,9 @@ async function readForExport(): Promise<Map<string, Uint8Array>> {
  * each file and all of them unpack to, and every record's check. Not the
  * ratio cap (the tightest real file packs about 34 to 1 against 100), and not
  * the 128 MB upload cap, which a heavy install's 104 MB archive stays under.
+ * The server takes other work between one store and the next.
  */
-function exportFindings(files: Map<string, Uint8Array>): string[] {
+async function exportFindings(files: Map<string, Uint8Array>): Promise<string[]> {
   const out: string[] = [];
   const entries = files.size;
   if (entries > ARCHIVE_UNZIP_LIMITS.entries) {
@@ -411,6 +415,7 @@ function exportFindings(files: Map<string, Uint8Array>): string[] {
     else for (const f of got.flagged) out.push(describeFlagged(f));
   };
   for (const name of ["spl-history.json", "attendance-history.json", "service-timeline.json"] as const) {
+    await new Promise((resolve) => setImmediate(resolve));
     const file = parse(name);
     if (file !== null) take(keyedRecords(name, file));
   }

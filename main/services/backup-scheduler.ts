@@ -193,7 +193,7 @@ class BackupScheduler {
       const bundle = await configSnapshot.build(`Automatic ${at}`);
       const archive = sched.includeArchive ? await buildArchive() : null;
       await atomicWrite(path.join(dir, `${CONFIG_PREFIX}${at}.json`), JSON.stringify(bundle, null, 2));
-      if (archive) await atomicWrite(path.join(dir, `${ARCHIVE_PREFIX}${at}.zip`), Buffer.from(archive));
+      if (archive) await atomicWrite(path.join(dir, `${ARCHIVE_PREFIX}${at}.zip`), archive);
 
       // Only after a successful write — a failed run must not delete the copies
       // that are still good.

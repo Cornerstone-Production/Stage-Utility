@@ -41,7 +41,7 @@ export async function archiveRoutes({ req, res, pathname, method }: RouteCtx): P
       // How many records an import of it would flag or refuse; the log names each.
       "X-Archive-Findings": String(findings.length),
     });
-    res.end(Buffer.from(zip));
+    res.end(zip);
     return;
   }
 

@@ -231,7 +231,10 @@ Exports, imports and History changes (an edit, a delete, a merge, a rebuild, and
 the Baptisms **Rebuild from raw**) take turns, in the order they were asked for, so
 an archive never misses rows a merge was moving. A scheduled backup that includes
 the archive takes its turn too. An export's turn is its reads; packing the zip is
-not part of it, though the server does nothing else while it packs. A change made
+not part of it. Packing runs beside everything else the server does, so screens,
+pages and recording carry on through it, and a server stopped while it packs
+leaves no file behind. One export is made at a time, a scheduled backup's
+included: a second waits for the first to be packed. A change made
 while one of them runs waits, and applies to what it left. One that waited 5
 seconds or more is said on a `[history]` line.
 

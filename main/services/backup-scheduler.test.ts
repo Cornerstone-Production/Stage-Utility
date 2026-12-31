@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test } from "node:test";
 import { recordConsole } from "./fixtures/console-record.js";
@@ -7,6 +8,14 @@ import { scratchDir } from "./fixtures/scratch-dir.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("backup-");
+
+// Set by a test to fail the archive's packing at the file it returns true for. In place
+// before the module that packs is loaded, which takes deflateRaw as it finds it.
+let packingFails: () => boolean = () => false;
+const zlib = createRequire(import.meta.url)("node:zlib") as { deflateRaw: (...args: unknown[]) => void };
+const deflateRaw = zlib.deflateRaw;
+zlib.deflateRaw = (...args) => (packingFails() ? (args.at(-1) as (err: Error) => void)(new Error("Z_MEM_ERROR")) : deflateRaw(...args));
+syncBuiltinESMExports();
 
 const { DEFAULT_BACKUP_SCHEDULE, isDue, ownBackupPattern, prune } = await import("./backup-scheduler.js");
 
@@ -161,6 +170,26 @@ test("a backup that fails halfway leaves no short file named like a good one", a
     await backupScheduler.runNow();
   });
   assert.deepEqual(await fs.readdir(dir).catch(() => [] as string[]), before, "a torn file or its scratch was left");
+});
+
+test("a backup whose archive fails partway through packing writes nothing and removes nothing", async (t) => {
+  const { backupScheduler } = await import("./backup-scheduler.js");
+  recordConsole(t);
+  const dir = scratchDir(t);
+  await seed(dir, "config-", 3);
+  for (const day of ["01", "02", "03"]) await fs.writeFile(path.join(dir, `archive-2026-08-${day}T00-00-00-000.zip`), "x");
+  const before = await fs.readdir(dir);
+  await backupScheduler.setSchedule({ enabled: false, includeArchive: true, keep: 1, destination: dir });
+  backupScheduler.stop();
+  let packed = 0;
+  packingFails = () => ++packed === 3;
+  t.after(() => (packingFails = () => false));
+
+  const after = await backupScheduler.runNow();
+
+  assert.equal(packed, 3, "the packing was not reached, or went on past its failure");
+  assert.match(after.lastError ?? "", /Z_MEM_ERROR/);
+  assert.deepEqual(await fs.readdir(dir), before);
 });
 
 // ── What a failed run leaves for the Settings page ─────────────────────────
