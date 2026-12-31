@@ -118,6 +118,42 @@ test("a record that cannot be read is not a record that is gone: the merge stays
   assert.deepEqual([...(await partWayServices())], []);
 });
 
+// The sound recorder and the import preview ask outside the History edits' queue, so a
+// merge can begin while one of them is still listing the folder of a dead merge.
+test("a dead merge settled by a slow reader leaves the mark of a merge that began meanwhile", async (t) => {
+  recordConsole(t);
+  await stopped("qa", "qt");
+  await drop("qt");
+  await recorded("qu", 40);
+  const want = await rowsIn("qa", "qu");
+  let listed!: () => void, go!: () => void;
+  const [listing, gate] = [new Promise<void>((resolve) => (listed = resolve)), new Promise<void>((resolve) => (go = resolve))];
+  let reader: Promise<Set<string>> | undefined;
+  let held = 0;
+  const answer = await onFsCall(["readdir", "rename"], ["qa", "qu"], async (call) => {
+    if (call.text === "readdir qa" && held++ === 0) {
+      const names = await call.act();
+      listed();
+      await gate;
+      return names;
+    }
+    if (call.text !== "rename qa/events.csv -> qu/events.101.csv") return call.act();
+    // The merge has its mark on and one file moved. The reader ends now, and then the merge stops.
+    go();
+    await reader;
+    throw errno("EIO");
+  }, async () => {
+    reader = partWayServices();
+    await listing;
+    return merge("qa", "qu");
+  });
+  assert.deepEqual([answer.status, answer.moved, held > 1], [500, ["attendance"], true], answer.message);
+  assert.deepEqual((await marksOnDisk()).filter((m) => m.startsWith("qa")), ["qa into qu: started"]);
+  await assert.rejects(deleteServiceRecords("qa"), /is part-way through being merged into/);
+  assert.equal((await merge("qa", "qu")).status, 200);
+  assert.deepEqual(await rowsIn("qu"), want);
+});
+
 test("a settled mark the disk will not save locks nothing, and is settled again", async (t) => {
   const said = recordConsole(t);
   await stopped("sa", "st");

@@ -7,6 +7,7 @@
 // arrives once.
 
 import * as path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { DataStore, keepUnreadableEntries, StoreReadError } from "../data-store.js";
 import { errorMessage } from "../errors.js";
@@ -84,7 +85,8 @@ async function settled(m: MergeMark): Promise<boolean> {
         (left.length ? `its mark is dropped, and ${scrub(left.join(", "))} stay in ${scrub(path.basename(dir))}` : "every raw file had moved, so it is marked finished"),
     );
     // Not saved (a full disk), it is settled again when next asked, and locks nothing meanwhile.
-    await setMark(a, () => (left.length ? undefined : markOf(m.source, m.target, "finished"))).catch((err: unknown) =>
+    // Only the mark read above: this is asked outside the History edits' queue too, and a merge may have put its own on since.
+    await setMark(a, (was) => (!isDeepStrictEqual(was, m) ? was : left.length ? undefined : markOf(m.source, m.target, "finished"))).catch((err: unknown) =>
       console.warn(`[archive] that could not be saved to ${FILE}: ${scrubCause(errorMessage(err))}`),
     );
     return true;
