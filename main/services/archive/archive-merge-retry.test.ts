@@ -31,9 +31,9 @@ import { recordConsole } from "../fixtures/console-record.js";
 
 tempDataDir("archive-merge-retry-", { home: true });
 
-const { sampleArchive, holdLimits, ARCHIVE_SOURCES } = await import("./sample-archive.js");
+const { sampleArchive, holdLimits } = await import("./sample-archive.js");
 const { serviceDirPath, archiveRoot, exitRowsFile } = await import("./archive-paths.js");
-const { readArchiveRows } = await import("./archive-rows.js");
+const { ARCHIVE_SOURCES, readArchiveRows } = await import("./archive-rows.js");
 const { canonicalJson } = await import("../canonical-json.js");
 const { attendanceStore } = await import("../attendance-store.js");
 const { serviceTimelineStore } = await import("../service-timeline-store.js");

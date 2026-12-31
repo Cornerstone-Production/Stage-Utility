@@ -19,10 +19,10 @@ import { fileExists } from "../file-exists.js";
 import { parseJson } from "../parse-json.js";
 import { isRecord } from "../../types/is-record.js";
 import { scrub, scrubCause } from "../scrub.js";
-import { armTimeout, cleared, settles } from "../timers.js";
+import { armTimeout, cleared, ioTurn, settles } from "../timers.js";
 import { atomicWrite } from "../write-queue.js";
 import { archiveRoot, exitRowsFile, serviceDirName, serviceDirPath } from "./archive-paths.js";
-import { readArchiveRows, rolledFiles, rowsByTime, type ArchiveRow } from "./archive-rows.js";
+import { ARCHIVE_SOURCES, readArchiveRows, rolledFiles, rowsByTime, type ArchiveRow } from "./archive-rows.js";
 import { CsvAppender, MAX_ROLL } from "./csv-appender.js";
 import { canonicalJson } from "../canonical-json.js";
 import { cellsUnder, encodeRow, parseRows } from "../csv.js";
@@ -42,10 +42,6 @@ export interface EventItemFields {
 }
 
 const MANIFEST_VERSION = 1;
-
-/** Every source a merge must move. Exported for archive-sources.test.ts: a
- *  source missing here is one a history merge leaves behind. */
-export const ARCHIVE_SOURCES = ["spl", "attendance", "events", "baptism"] as const;
 
 interface ServiceEntry {
   ctx: ServiceCtx;
@@ -1312,11 +1308,6 @@ function keptRow(line: string): KeptRow | null {
 /** A row's cells as its file holds them once written and read back: a number as its text, NaN as `NaN`, null as empty. */
 function fileCells(headers: string[], row: Cell[]): string[] {
   return cellsUnder(headers, parseRows(encodeRow(row))[0] ?? []);
-}
-
-/** One turn of the event loop's I/O phase: callbacks of writes that finished while it was busy run before this resolves. */
-function ioTurn(): Promise<void> {
-  return new Promise((resolve) => setImmediate(resolve));
 }
 
 /** The folder a hold names, as a path. */

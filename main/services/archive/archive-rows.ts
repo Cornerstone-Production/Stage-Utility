@@ -10,6 +10,11 @@ import * as path from "node:path";
 import { StoreReadError } from "../data-store.js";
 import { isNotFound } from "../errors.js";
 import { cellsUnder, parseRows } from "../csv.js";
+import { ioTurn } from "../timers.js";
+
+/** Every source a merge must move. archive-sources.test.ts holds the list: a
+ *  source missing here is one a history merge leaves behind. */
+export const ARCHIVE_SOURCES = ["spl", "attendance", "events", "baptism"] as const;
 
 /** A parsed row keyed by its file's header. Key order is the header's order. */
 export type ArchiveRow = Record<string, string>;
@@ -51,6 +56,51 @@ export async function readArchiveRows(dir: string, base: string, rowsOf: (name: 
     for (const row of archiveFileRows(text)) out.push(row);
   }
   return found ? out : null;
+}
+
+/**
+ * The files of one source in `dir` whose every row `other` holds already, counting
+ * copies: what a merge stopped by a build that rewrote files left. Never one with a
+ * header and no rows. Reads every file of both, and parses them only when a file's
+ * first stamp is in `other`.
+ */
+export async function filesAlreadyIn(dir: string, other: string, base: string): Promise<string[]> {
+  const theirs: string[] = [];
+  for (const name of await rolledFiles(other, base)) theirs.push(await rawText(other, name));
+  let held: Map<string, number> | undefined;
+  const out: string[] = [];
+  for (const name of await rolledFiles(dir, base)) {
+    const text = await rawText(dir, name);
+    const first = archiveFileRows(text.slice(0, 4096))[0] ?? archiveFileRows(text)[0];
+    if (!first || !theirs.some((t) => t.includes(first.at ?? ""))) continue;
+    held ??= await rowCounts(theirs);
+    const counts = await rowCounts([text]);
+    if ([...counts].every(([row, n]) => (held!.get(row) ?? 0) >= n)) out.push(name);
+  }
+  return out;
+}
+
+const rawText = (dir: string, name: string): Promise<string> =>
+  fs.readFile(path.join(dir, name), "utf8").catch((err: unknown) => Promise.reject(unreadableArchiveFile(dir, name, err)));
+
+/**
+ * How many times each row is in these files. A row is its cells that hold
+ * something, under their column names in one order, so one in a file whose columns
+ * were widened reads as the same. A day's sound is 50 MB, so the server takes other
+ * work as this goes.
+ */
+async function rowCounts(texts: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  for (const text of texts) {
+    const [header = [], ...rows] = parseRows(text);
+    const columns = [...header.entries()].sort(([, a], [, b]) => (a < b ? -1 : 1));
+    for (const [at, row] of rows.entries()) {
+      if (at % 20_000 === 0) await ioTurn();
+      const key = JSON.stringify(columns.flatMap(([i, name]) => (row[i] ? [name, row[i]] : [])));
+      out.set(key, (out.get(key) ?? 0) + 1);
+    }
+  }
+  return out;
 }
 
 /**

@@ -154,3 +154,9 @@ export async function settles(p: Promise<unknown>, ms: number): Promise<boolean>
     cleared(timer);
   }
 }
+
+/** One turn of the event loop's I/O phase: callbacks of writes that finished while it was busy run
+ *  before this resolves. Long work gives the server its turn with it. */
+export function ioTurn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
