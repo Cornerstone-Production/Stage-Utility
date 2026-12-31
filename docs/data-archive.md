@@ -548,7 +548,8 @@ another number: the rows both hold would then count twice.
 
 If the archive's file also has rows that one lacks, they are gone from the service then. To
 have both, before the rebuild in step 3 delete the recording in History and import the
-archive again with **Merge**, which adds only the rows missing. What was edited in History
+archive again with **Merge**, which adds only the rows missing. Compare the first line of
+the two files before you delete it: with other columns, that import is refused. What was edited in History
 since the first import goes with that delete.
 
 ## Editing a recording in History

@@ -1149,18 +1149,21 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
                 try {
                   // Merged into the file of its name, rows this machine has under another would be here twice.
                   const holder = keptHere && !merge.has(s.serviceKey) ? null : await holderOf(name, s);
-                  attempted.add(name);
                   if (holder !== null) {
+                    attempted.add(name);
                     if (!keptHere || holder !== s.serviceKey) console.log(`[archive] import: did not write ${scrub(path.relative(archiveRoot(), dest))}: every row of it is in ${scrub(holder)} here already.`);
                     continue;
                   }
                   if (keptHere && isNew(s.serviceKey) && !merge.has(s.serviceKey)) await setLeftoverAside(name, s, files, leftoversSetAside);
+                  // Not before: stopped while it was compared, this file is not in hand, and the service waits for the retry.
+                  attempted.add(name);
                   // From the read of the file here to its rename, a row let in would be written over.
                   sampleArchive.beginWrite(dest);
                   await importRawFile(files, name, dest, merge.has(s.serviceKey));
                   if (!isTouched) filled++;
                 } catch (err) {
                   if (err instanceof HoldStoppedError) throw err;
+                  attempted.add(name);
                   // Raw-file failures are returned, not thrown: the import goes on to the records.
                   const reason = replyText(errorMessage(err));
                   // `dest` carries a bundle-supplied name: scrubbed, and kept out of the

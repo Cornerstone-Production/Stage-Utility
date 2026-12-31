@@ -811,3 +811,29 @@ test("random archives in turn: a service is left out as merged exactly while a r
   assert.ok(said.leftOut > 5 && said.back > 10 && said.stops > 5 && said.undone > 5, JSON.stringify(said));
   if (process.env.SEED) await fsp.writeFile(process.env.OUT ?? "/dev/null", JSON.stringify(said));
 });
+
+// The last file of the service: taken for written, it left the records written and nothing
+// said, and the next import found the service the archive's already.
+for (const mode of ["skip", "replace"] as const) {
+  test(`${mode}: a leftover still being compared at the deadline is said, and the next import brings the archive's file in`, async (t) => {
+    recordConsole(t);
+    const mine = sound("a", 20)["spl.csv"] + `${at(25)},a,x,99\n`;
+    await recorded("a", 20, { raw: sound("a", 20) });
+    const zip = await buildArchive();
+    await deleteServiceRecords("a");
+    await fsp.writeFile(file("a", "spl.csv"), mine);
+    const saved = holdLimits.importServiceMs;
+    t.after(() => void (holdLimits.importServiceMs = saved));
+    holdLimits.importServiceMs = 50;
+    let waited = 0;
+    const first = await onFsCall(["readFile"], ["a"], async (call) => {
+      waited++;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return call.act();
+    }, () => importArchive(zip, { mode }));
+    assert.deepEqual([waited, first.added, first.stoppedServices, await recordsOf("a")], [1, [], ["a"], []]);
+    holdLimits.importServiceMs = saved;
+    const next = await importArchive(zip, { mode });
+    assert.deepEqual([next.added, await filesIn("a"), await asideOf("a")], [["a"], { "a/spl.csv": sound("a", 20)["spl.csv"] }, { "only-copy.spl.csv": mine }]);
+  });
+}
