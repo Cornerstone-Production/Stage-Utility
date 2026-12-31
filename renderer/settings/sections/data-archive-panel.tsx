@@ -58,7 +58,7 @@ interface ImportPlan {
   identicalServices: ServiceMeta[];
   differingServices: ServiceMeta[];
   /** Services the import would leave out: `inEveryMode` ones whatever the
-   *  choice, the rest under some (leftOutNow). */
+   *  choice, the rest as wouldLeaveOut says. */
   openServices?: (LeftOut & { inEveryMode?: boolean })[];
   /** Identical services missing a raw file here, which an import brings in; and merges whose moved files it looks at. */
   identicalMissingFiles?: number;
@@ -158,13 +158,18 @@ function leftOutWhy(group: LeftOut[]): string {
       const { serviceKey, label } = merged[0]!.into;
       const into = merged.every((s) => s.into.serviceKey === serviceKey) ? `"${label ?? serviceKey}"` : "other services (the server log names each)";
       const known = merged.reduce((n, s) => n + (s.notHere ?? 0), 0);
-      return (
-        `${one ? "it was" : "they were"} merged into ${into} on this machine.` +
-        (known > 0 ? ` The archive holds ${plural(known, "reading")} of ${one ? "it" : "them"} that ${known === 1 ? "is" : "are"} not here.` : "") +
-        (merged.every((s) => s.notHere !== null) ? "" : known > 0 ? " Whether it holds more is not known." : ` Whether the archive holds readings of ${one ? "it" : "them"} that are not here is not known.`)
-      );
+      const them = one ? "it" : "them";
+      let text = `${one ? "it was" : "they were"} merged into ${into} on this machine.`;
+      if (known > 0) text += ` The archive holds ${plural(known, "reading")} of ${them} that ${known === 1 ? "is" : "are"} not here.`;
+      if (merged.every((s) => s.notHere !== null)) return text;
+      return text + (known > 0 ? " Whether it holds more is not known." : ` Whether the archive holds readings of ${them} that are not here is not known.`);
     }
   }
+}
+
+/** Whether this choice leaves the service out. One merged away here comes back only with a Replace, one that only differs is left alone by Keep mine. */
+function wouldLeaveOut(o: LeftOut & { inEveryMode?: boolean }, choice: Choice): boolean {
+  return o.inEveryMode || (o.reason === "merged" ? choice !== "replace" : choice !== "skip");
 }
 
 /** One sentence per reason, in a fixed order: "Left out 1 service: it is
@@ -180,6 +185,14 @@ function leftOutText(services: LeftOut[], when: "done" | "would"): string {
     })
     .filter(Boolean)
     .join(" ");
+}
+
+/** The files merged in earlier that an import kept: into which services, and how many readings may show twice. */
+function mergedFilesText(files: NonNullable<ImportOutcome["mergedFilesKept"]>): string {
+  const into = [...new Set(files.map((f) => `"${f.label ?? f.serviceKey}"`))].join(" and ");
+  const known = files.reduce((n, f) => n + (f.twice ?? 0), 0);
+  const twice = files.some((f) => f.twice === null) ? "some readings" : known > 0 && plural(known, "reading");
+  return `Kept ${plural(files.length, "raw file")} merged into ${into} earlier${twice ? `, so ${twice} may show twice` : ""}; the server log says why.`;
 }
 
 export function DataArchivePanel() {
@@ -295,10 +308,8 @@ export function DataArchivePanel() {
         ? " Its time corrections could not all be checked once the import finished, so they are kept as they came; the server log says which."
         : "";
       const leftOut = body.leftOut ?? [];
-      const files = body.mergedFilesKept ?? [];
-      const twice = files.some((f) => f.twice === null) ? "some readings" : plural(files.reduce((n, f) => n + f.twice!, 0), "reading");
-      const keptNote = ` Kept ${plural(files.length, "raw file")} merged into ${[...new Set(files.map((f) => `"${f.label ?? f.serviceKey}"`))].join(" and ")} earlier${twice === "0 readings" ? "" : `, so ${twice} may show twice`}; the server log says why.`;
-      const leftOutNote = (leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "") + (files.length > 0 ? keptNote : "");
+      const mergedFiles = body.mergedFilesKept ?? [];
+      const leftOutNote = (leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "") + (mergedFiles.length > 0 ? ` ${mergedFilesText(mergedFiles)}` : "");
       if (failed.length > 0) {
         toast.error(
           `Import finished, but ${plural(failed.length, "raw sample file")} could not be written ` +
@@ -368,10 +379,10 @@ export function DataArchivePanel() {
   }
 
   const text = settingText("data-archive");
-  // Not counted as added or changed. One merged away here comes back only with a Replace.
+  // Not counted as added or changed.
   const open = pending?.plan.openServices ?? [];
   const isOpen = (s: ServiceMeta) => open.some((o) => o.serviceKey === s.serviceKey);
-  const leftOutNow = open.filter((o) => o.inEveryMode || choice !== (o.reason === "merged" ? "replace" : "skip"));
+  const leftOutNow = open.filter((o) => wouldLeaveOut(o, choice));
   const fresh = pending?.plan.newServices.filter((s) => !leftOutNow.some((o) => o.serviceKey === s.serviceKey)).length ?? 0;
   const identical = pending?.plan.identicalServices.length ?? 0;
   const differing = pending?.plan.differingServices ?? [];
