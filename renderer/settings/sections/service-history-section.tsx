@@ -1397,8 +1397,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         toast.success("Service times updated");
       } catch (e) {
         // A window that would delete recorded data is refused until the operator
-        // says it is meant. The refusal names what would go.
-        if ((e as ApiError).code === "trims-data" && !trim) {
+        // says it is meant. The refusal names what would go, and comes again when
+        // another change was made after they said so.
+        if ((e as ApiError).code === "trims-data") {
           if (await confirm({
             title: "Delete what falls outside?",
             message: errorMessage(e),

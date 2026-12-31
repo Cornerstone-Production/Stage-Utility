@@ -20,7 +20,7 @@ const { serviceDirPath } = await import("./archive/archive-paths.js");
 const { buildArchive, exportArchive, importArchive } = await import("./archive/archive-bundle.js");
 const { backupScheduler } = await import("./backup-scheduler.js");
 const { sampleArchive } = await import("./archive/sample-archive.js");
-const { HISTORY_BUSY, rebuildServiceBaptisms, rebuildServiceRecords, setItemCounted, WRITE_STUCK } = await import("./history-edit.js");
+const { editServiceWindow, HISTORY_BUSY, rebuildServiceBaptisms, rebuildServiceRecords, setItemCounted, WRITE_STUCK } = await import("./history-edit.js");
 const { replyMessage, replyStatus } = await import("./reply-error.js");
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
 
@@ -107,8 +107,9 @@ test("while a write is stuck, the rebuild waiting on it, a change behind it, a n
 
   assert.equal(said.matching(/^\[history\] a rebuild of stuck was refused after waiting \d+ s: /).length, 1);
 
-  const later = [setItemCounted("other", "i1", false), rebuildServiceBaptisms("other"), importArchive(archive)].map(answer);
-  await turns();
+  const asked = [setItemCounted("other", "i1", false), rebuildServiceBaptisms("other"), importArchive(archive)];
+  const later = asked.map(answer);
+  await Promise.allSettled(asked);
   assert.deepEqual(later.map((a) => a.is), [refused, refused, refused]);
   assert.deepEqual(said.matching("[history] an archive import"), [`[history] an archive import was refused after waiting 0 s: ${WRITE_STUCK}`]);
 
@@ -212,6 +213,40 @@ for (const { name, stuck, afterMs, told } of [
     await building;
     await turns();
     assert.equal(await counted(K), undefined, "a refused change was applied when its turn came");
+  });
+}
+
+// The record as the operator was asked about it has one item outside the window; the
+// archive's has three.
+for (const { name, importWhen } of [
+  { name: "waited behind an import", importWhen: "waiting" },
+  { name: "was given while an import came and went", importWhen: "asking" },
+] as const) {
+  test(`a confirmed trim that ${name} asks again with what would go now`, { timeout: 20_000 }, async (t) => {
+    recordConsole(t);
+    const K = `trim-${importWhen}`;
+    const at = (min: number) => `${DATE}T14:${String(min).padStart(2, "0")}:00.000Z`;
+    const record = (starts: number[]) =>
+      serviceTimelineStore.upsert(timelineRecord({ serviceKey: K, serviceDate: DATE, startedAt: at(0), endedAt: at(50), items: starts.map((m, i) => timelineItem({ itemId: `i${i}`, sequence: i, startedAt: at(m), endedAt: at(m + 5) })) }));
+    const items = async () => (await serviceTimelineStore.get(K))?.items.length;
+    await record([0, 20, 30, 40]);
+    const zip = await buildArchive();
+    await record([0, 20]);
+    const ask = () => editServiceWindow(K, { endedAt: at(10) });
+    const confirm = () => editServiceWindow(K, { endedAt: at(10), trim: true });
+    const would = (n: string) => ({ code: "trims-data", message: `That window would delete ${n} recorded outside it. Nothing was changed.` });
+
+    await assert.rejects(ask(), would("1 timeline item"));
+    const inItsTurn = t.mock.method(serviceTimelineStore, "listStrict"); // the first thing an import reads there
+    const importing = importArchive(zip, { mode: "replace" });
+    if (importWhen === "asking") await importing;
+    while (inItsTurn.mock.callCount() === 0) await turns(1);
+    await assert.rejects(confirm(), would("3 timeline items"));
+    await importing;
+    assert.equal(await items(), 4, "it was trimmed all the same");
+    await buildArchive(); // an export changes nothing, so the answer stands
+    await confirm();
+    assert.equal(await items(), 1);
   });
 }
 

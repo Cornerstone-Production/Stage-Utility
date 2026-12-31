@@ -317,6 +317,9 @@ const edits = new WriteQueue();
 /** What has its turn on the queue now, as a log line names it. */
 let turn: string | null = null;
 
+/** How many changes and imports have had a turn. An export is not one: it changes nothing. */
+let changesMade = 0;
+
 /** What a change that waited past holdLimits.queueWaitMs for its turn is told. */
 export const HISTORY_BUSY = "History is busy with another change. Try again in a moment.";
 
@@ -360,7 +363,10 @@ export async function inTurn<R>(what: string, run: () => Promise<R>, readsOnly =
     const waitedSec = Math.round((Date.now() - asked) / 1000);
     if (waitedSec >= 5) console.log(`[history] ${scrub(what)} waited ${scrub(waitedSec)} s behind ${scrub(behind)}`);
     turn = what;
-    return await run().finally(() => (turn = null));
+    return await run().finally(() => {
+      turn = null;
+      if (!readsOnly) changesMade++;
+    });
   } finally {
     end();
   }
@@ -519,14 +525,26 @@ export class InvalidWindowError extends Error {
  * re-derives attendance from these same stored samples, so a dropped sample
  * does not come back. So an edit that would drop anything is
  * REFUSED unless `trim` says it is meant, and the refusal names what would go.
+ * `trim` answers that refusal, so it counts only while nothing has changed since:
+ * an import between the two can leave more outside the window than was asked about.
  *
  * Everything is derived first and written only once the edit is allowed; the
  * records come from get(), which hands out copies, so a refusal changes nothing.
  */
-export const editServiceWindow = oneEditAtATime("a window edit", async function editServiceWindow(
-  serviceKey: string,
-  opts: { startedAt?: string; endedAt?: string; trim?: boolean },
-): Promise<WindowTrim> {
+export function editServiceWindow(serviceKey: string, opts: WindowEdit): Promise<WindowTrim & TaperNote> {
+  return windowInTurn(serviceKey, opts, trimAskedAt.get(serviceKey) ?? changesMade);
+}
+
+interface WindowEdit {
+  startedAt?: string;
+  endedAt?: string;
+  trim?: boolean;
+}
+
+/** changesMade as each service's last window refused for what it would delete left it. */
+const trimAskedAt = new Map<string, number>();
+
+const windowInTurn = oneEditAtATime("a window edit", async function editServiceWindow(serviceKey: string, opts: WindowEdit, askedAt: number): Promise<WindowTrim> {
   // Stored as toISOString spells it, so the records compare and sort as instants.
   const stamp = (name: string, iso: string | undefined): string | undefined => {
     if (iso === undefined) return undefined;
@@ -587,9 +605,10 @@ export const editServiceWindow = oneEditAtATime("a window edit", async function 
   }
 
   if (trimTotal(trim) > 0) {
-    if (!opts.trim) {
+    if (!opts.trim || changesMade !== askedAt) {
+      trimAskedAt.set(serviceKey, changesMade + 1); // this turn counts too, once it ends
       console.warn(
-        `[history] ${scrub(serviceKey)}: refused a window edit that would delete ${scrub(describeTrim(trim))} — not sent as a trim.`,
+        `[history] ${scrub(serviceKey)}: refused a window edit that would delete ${scrub(describeTrim(trim))} — ${scrub(opts.trim ? "another change came after it was confirmed" : "not sent as a trim")}.`,
       );
       throw new WindowTrimsDataError(trim);
     }
@@ -598,6 +617,7 @@ export const editServiceWindow = oneEditAtATime("a window edit", async function 
 
   // After every refusal, before the first write (see forgetAll).
   forgetForEdit("re-windowed", serviceKey);
+  trimAskedAt.delete(serviceKey);
   // After forgetAll's check too: a record a recorder holds unsaved is not in the stores yet.
   if (!tl && !att && !spl) throw noRecord(serviceKey);
 

@@ -285,6 +285,25 @@ describe("History: an edit belongs to the service it was opened for", () => {
     );
   });
 
+  test("a confirmed trim the server refuses again asks again, with what would go now", async () => {
+    let sent = 0;
+    const would = (n: string) => reply(409, { error: `That window would delete ${n} recorded outside it. Nothing was changed.`, code: "trims-data" });
+    const server: Server = {
+      answer: (s) => (s.url !== "/api/history/window" ? undefined : [would("1 timeline item"), would("6 timeline items"), undefined][sent++]),
+    };
+    const view = await mount(server);
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
+    await settle();
+    fireEvent.change(view.container.querySelector<HTMLInputElement>('input[type="time"]')!, { target: { value: "09:05" } });
+    fireEvent.click(await buttonLater(view.container, "Save", "no Save button"));
+    await eventually(() => assert.match(document.body.textContent ?? "", /would delete 1 timeline item recorded/));
+    fireEvent.click(await buttonLater(document.body, "Trim", "the trim was never confirmed"));
+    await eventually(() => assert.match(document.body.textContent ?? "", /would delete 6 timeline items recorded/, "not asked again"));
+    fireEvent.click(await buttonLater(document.body, "Trim", "the second question had no Trim"));
+    await eventually(() => assert.deepEqual(posted("/api/history/window").map((s) => s.body.trim ?? false), [false, true, true]));
+  });
+
   test("a trim confirmed after the page moved off its service is refused, not sent", async () => {
     const server: Server = {
       answer: (s) =>
