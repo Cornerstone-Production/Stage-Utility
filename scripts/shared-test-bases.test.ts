@@ -367,7 +367,6 @@ const BASES: Base[] = [
     word: SIZE_WORD,
     byHandIn: sizesByHand,
     byHand: [
-      "renderer/components/attendance-trend-chart.test.tsx",
       "renderer/main/video/video-object.test.tsx",
       "renderer/settings/sections/stageplots-edit.test.tsx",
     ],
@@ -379,7 +378,6 @@ const BASES: Base[] = [
     word: "ResizeObserver",
     byHandIn: standsInForObserver,
     byHand: [
-      "renderer/components/attendance-trend-chart.test.tsx",
     ],
     exceptions: {},
   },
