@@ -347,3 +347,47 @@ test("a numbered file that cannot be compared, as another recording's does not r
   const next = await importArchive(zip, { mode: "skip" });
   assert.deepEqual([next.rawFilesFailed, Object.keys(await M.filesIn("yt", "ya"))], [[], ["ya/spl.csv"]]);
 });
+
+// Two servers merged into one service in another order, so A's rows have another number on each.
+for (const columns of ["the same columns", "other columns"]) {
+  test(`merge: a file here under its name holds another recording's rows, of ${columns}, and its own rows are here under the next number: every row once`, async (t) => {
+    const said = recordConsole(t);
+    const sound = (key: string, min: number, col = "dbA") => ({ "spl.csv": `at,itemId,${col}\n${[0, 1, 2, 3].map((i) => `${M.at(min + i)},${key},8${i}\n`).join("")}` });
+    await M.recorded("rt", 0, { raw: sound("rt", 0) });
+    await M.recorded("ra", 20, { raw: sound("ra", 20) });
+    assert.equal((await M.merge("ra", "rt")).status, 200);
+    const zip = await buildArchive();
+    await forget("rt");
+    await M.recorded("rt", 0, { raw: sound("rt", 0) });
+    await M.recorded("rb", 40, { raw: sound("rb", 40, columns === "other columns" ? "dbC" : "dbA") });
+    await M.recorded("ra", 20, { raw: sound("ra", 20) });
+    const want = await M.rowsIn("rt", "ra", "rb");
+    assert.equal(want.length, 12);
+    assert.equal((await M.merge("rb", "rt")).status, 200);
+    assert.equal((await M.merge("ra", "rt")).status, 200);
+    await importArchive(zip, { mode: "merge" });
+    assert.deepEqual(await M.rowsIn("rt"), want);
+    // Its rows are in the service already, as after any earlier import: nothing to say.
+    assert.deepEqual(said.matching("did not write"), []);
+  });
+}
+
+test("merge: a numbered file partly here is merged into the one of its name, and gains only what it lacks", async (t) => {
+  recordConsole(t);
+  const [head, rows] = ["at,itemId,item,dbA\n", [1, 2, 3].map((min) => `${M.at(min)},i,x,${min}\n`)];
+  await M.recorded("vt", 0, { title: "There", raw: { "spl.101.csv": head + rows.join("") } });
+  const [zip, want] = [await buildArchive(), await M.rowsIn("vt")];
+  await M.recorded("vt", 0, { title: "Here", raw: { "spl.101.csv": head + rows[1] } });
+  await importArchive(zip, { mode: "merge" });
+  assert.deepEqual(await M.rowsIn("vt"), want);
+});
+
+test("replace: a numbered file here takes the archive's text, though this machine has those rows under another number", async (t) => {
+  recordConsole(t);
+  const text = (min: number) => `at,itemId,item,dbA\n${M.at(min)},i,x,${min}\n`;
+  await M.recorded("ut", 0, { title: "There", raw: { "spl.101.csv": text(1) } });
+  const zip = await buildArchive();
+  await M.recorded("ut", 0, { title: "Here", raw: { "spl.101.csv": text(2), "spl.102.csv": text(1) } });
+  await importArchive(zip, { mode: "replace" });
+  assert.equal((await M.filesIn("ut"))["ut/spl.101.csv"], text(1));
+});

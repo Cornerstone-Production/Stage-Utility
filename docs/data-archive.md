@@ -282,9 +282,10 @@ recording it again: it is then imported like any other.
 
 A merge gives files new numbers, so an archive can hold a raw file this machine has under
 another name, or in another service: `spl.101.csv` of a service merged on another server,
-where this one still has the two apart. A numbered file missing here, of a service
-already here, is not written when one service of that date has every row of it, counting
-copies, in files the import is not replacing. An `[archive] import: did not write` line
+where this one still has the two apart. A numbered file of a service already here, when
+it is missing here or under **Merge**, is not written when one service of that date has
+every row of it, counting copies, in files the import is not replacing. One with a row
+of its own is written or merged like any other. An `[archive] import: did not write` line
 names the file and where its rows are. One that cannot be compared, because a raw file
 here does not read, is listed with the files that could not be written; import again once
 it reads.

@@ -545,9 +545,9 @@ function open(zip: Uint8Array, dir: string): Bundle {
  * across two column sets (mergeCsv), so an archive holding one is refused
  * before anything is written rather than one side's rows being dropped. A file
  * this box does not have, or cannot read, is left to the write, which reports
- * it as not written.
+ * it as not written; one whose rows are all here already (`isHere`) is not merged.
  */
-async function csvMergeFault(services: ArchiveServiceMeta[], files: UnpackedArchive): Promise<string | null> {
+async function csvMergeFault(services: ArchiveServiceMeta[], files: UnpackedArchive, isHere: (name: string, s: ArchiveServiceMeta) => Promise<string | null>): Promise<string | null> {
   for (const s of services) {
     if (!s.dir) continue;
     const prefix = `archive/${s.dir}/`;
@@ -564,7 +564,7 @@ async function csvMergeFault(services: ArchiveServiceMeta[], files: UnpackedArch
       }
       // Read from the scratch folder, one entry at a time, as the write does.
       const theirs = new TextDecoder().decode((await files.read(name))!);
-      if (existing && mergeCsv(existing, theirs, parseRows, encodeRow) === null) {
+      if (existing && mergeCsv(existing, theirs, parseRows, encodeRow) === null && !(await isHere(name, s).catch(() => null))) {
         return `${leaf} for ${s.serviceKey}: its columns are not the ones this machine recorded, so the two cannot be merged`;
       }
     }
@@ -880,7 +880,10 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // was written.
   const baptismRefused = freshSessions.length > 0 ? baptismStore.refusingSaves() : null;
   if (baptismRefused) throw baptismRefused;
-  const csvFault = await csvMergeFault(touched.filter((t) => merge.has(t.serviceKey)), files);
+  const inArchive = new Set(files.names());
+  const isHere = (name: string, s: ArchiveServiceMeta) =>
+    rowsAlreadyIn(name, s, files, local, (key, file) => replace.has(key) && !leftOut.has(key) && inArchive.has(`archive/${dirIn.get(key)}/${file}`));
+  const csvFault = await csvMergeFault(touched.filter((t) => merge.has(t.serviceKey)), files, isHere);
   if (csvFault) throw refused(csvFault);
 
   for (const f of bundle.flagged) console.warn(`[archive] import: ${scrub(describeFlagged(f), 600)}`);
@@ -1085,9 +1088,6 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // destination is recomputed by serviceDirName, so a crafted manifest cannot
   // walk out of the archive root.
   const namesOf = (s: (typeof services)[number]) => [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`));
-  const inArchive = new Set(files.names());
-  const isHere = (name: string, s: ArchiveServiceMeta) =>
-    rowsAlreadyIn(name, s, files, local, (key, file) => replace.has(key) && !leftOut.has(key) && inArchive.has(`archive/${dirIn.get(key)}/${file}`));
   // Each service's folder is held while its files are written: a row the
   // recorder appended between the read of a file below and its write was
   // written over. One at a time, so a folder is held for its own files only.
@@ -1141,10 +1141,12 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
                   console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubCause(scrubError(err))})`);
                   rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason, ...(keptHere ? { keptHere: true as const } : {}) });
                 };
-                const holder = (await fileExists(dest)) ? null : await isHere(name, s).catch((err: unknown) => notWritten(err, false));
+                // Merged into the file of its name, rows this machine has under another would be here twice.
+                const present = await fileExists(dest);
+                const holder = present && !merge.has(s.serviceKey) ? null : await isHere(name, s).catch((err: unknown) => notWritten(err, present));
                 if (holder !== null) {
                   attempted.add(name);
-                  if (holder) console.log(`[archive] import: did not write ${scrub(path.relative(archiveRoot(), dest))}: every row of it is in ${scrub(holder)} here already.`);
+                  if (holder && !(present && holder === s.serviceKey)) console.log(`[archive] import: did not write ${scrub(path.relative(archiveRoot(), dest))}: every row of it is in ${scrub(holder)} here already.`);
                   continue;
                 }
                 // From the read of the file here to its rename, a row let in would be written over.
