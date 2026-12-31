@@ -21,27 +21,17 @@
 // is why main/tsconfig.json excludes this file.
 
 import assert from "node:assert/strict";
-import * as dgram from "node:dgram";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
 
 import { recordConsole } from "./fixtures/console-record.js";
+import { udpPort } from "./fixtures/free-port.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { IntegrationState } from "../types/integrations.js";
 
 const DATA = tempDataDir("list-enabled-rows-", { home: true });
-
-/** A free UDP port for the OSC feedback socket. NEVER 9000, the default a real
- *  instance on this machine may already hold. */
-async function freeUdpPort(): Promise<number> {
-  const s = dgram.createSocket("udp4");
-  await new Promise<void>((resolve) => s.bind(0, "127.0.0.1", resolve));
-  const { port } = s.address();
-  await new Promise<void>((resolve) => s.close(() => resolve()));
-  return port;
-}
 
 /** A TCP device on 127.0.0.1 that accepts and holds each socket, and counts them. */
 class StandIn {
@@ -81,7 +71,7 @@ const OSC = "11111111-1111-4111-8111-111111111111";
 const ROSS = "22222222-2222-4222-8222-222222222222";
 fs.writeFileSync(
   path.join(DATA, "settings.json"),
-  JSON.stringify({ integrationEnabled: STORED, oscFeedbackPort: await freeUdpPort() }),
+  JSON.stringify({ integrationEnabled: STORED, oscFeedbackPort: await udpPort() }),
 );
 fs.writeFileSync(
   path.join(DATA, "wireless-connections.json"),
