@@ -22,6 +22,7 @@ import { after, afterEach, beforeEach, describe, test, type TestContext } from "
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom, settle } from "../test-dom.js";
 import type { CalendarGrid, CalendarGridFrame } from "@main/types/calendar";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
@@ -46,19 +47,8 @@ function grid(): CalendarGrid {
 
 fakeNetwork({ "GET /api/pco/calendar?viewId": () => grid() });
 
-/** An EventSource that records its listeners, so a frame can be delivered. */
-const sseHandlers = new Map<string, Set<(e: { data: string }) => void>>();
-(globalThis as unknown as { EventSource: unknown }).EventSource = class {
-  addEventListener(channel: string, fn: (e: { data: string }) => void) {
-    let set = sseHandlers.get(channel);
-    if (!set) sseHandlers.set(channel, (set = new Set()));
-    set.add(fn);
-  }
-  removeEventListener(channel: string, fn: (e: { data: string }) => void) {
-    sseHandlers.get(channel)?.delete(fn);
-  }
-  close() {}
-};
+// The page's stream: a test delivers a frame down it with FakeEventSource.last!.push.
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -82,7 +72,7 @@ after(async () => {
 
 /** Deliver one frame on a channel, exactly as the server's fan-out would. */
 function push(channel: string, payload: unknown): void {
-  for (const fn of sseHandlers.get(channel) ?? []) fn({ data: JSON.stringify(payload) });
+  FakeEventSource.last!.push(channel, payload);
 }
 
 /** The date of the square marked today, or null when none is. */

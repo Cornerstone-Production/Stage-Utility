@@ -34,6 +34,7 @@ import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom, settle } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
@@ -52,19 +53,8 @@ fakeNetwork({
   "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, hourCycle: "24h", hostTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone, barItems: ["clock"], pcoConfigured: true }),
 });
 
-/** An EventSource that records its listeners, so a frame can be delivered. */
-const sseHandlers = new Map<string, Set<(e: { data: string }) => void>>();
-(globalThis as unknown as { EventSource: unknown }).EventSource = class {
-  addEventListener(channel: string, fn: (e: { data: string }) => void) {
-    let set = sseHandlers.get(channel);
-    if (!set) sseHandlers.set(channel, (set = new Set()));
-    set.add(fn);
-  }
-  removeEventListener(channel: string, fn: (e: { data: string }) => void) {
-    sseHandlers.get(channel)?.delete(fn);
-  }
-  close() {}
-};
+// The page's stream: a test delivers a frame down it with FakeEventSource.last!.push.
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, act } = await appProviders();
 const React = (await import("react")).default;
@@ -84,7 +74,7 @@ after(async () => {
 });
 
 function push(channel: string, payload: unknown): void {
-  for (const fn of sseHandlers.get(channel) ?? []) fn({ data: JSON.stringify(payload) });
+  FakeEventSource.last!.push(channel, payload);
 }
 
 /**

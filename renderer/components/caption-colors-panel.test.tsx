@@ -12,41 +12,15 @@ import { after, beforeEach, describe, test } from "node:test";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, resetClientCaches } from "../test-dom.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
-/** Mirrors use-stage-state.test.tsx's stub exactly: api.ts subscribes with
- *  `addEventListener(channel, handler)`, so tracking handlers here is what lets
- *  emit() below deliver a broadcast the way the server would. */
-const listeners = new Map<string, Set<(e: { data: string }) => void>>();
-class StubEventSource {
-  static readonly CONNECTING = 0;
-  static readonly OPEN = 1;
-  static readonly CLOSED = 2;
-  readyState = 1;
-  onopen: unknown = null;
-  onerror: unknown = null;
-  onmessage: unknown = null;
-  addEventListener(channel: string, handler: (e: { data: string }) => void): void {
-    let set = listeners.get(channel);
-    if (!set) {
-      set = new Set();
-      listeners.set(channel, set);
-    }
-    set.add(handler);
-  }
-  removeEventListener(channel: string, handler: (e: { data: string }) => void): void {
-    listeners.get(channel)?.delete(handler);
-  }
-  close(): void {
-    this.readyState = 2;
-  }
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
+// The page's stream: a test delivers a frame down it with FakeEventSource.last!.push.
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 function emit(channel: string, payload: unknown): void {
-  const frame = { data: JSON.stringify(payload) };
-  for (const handler of [...(listeners.get(channel) ?? [])]) handler(frame);
+  FakeEventSource.last!.push(channel, payload);
 }
 
 const CHANNELS: ProdcomChannelDTO[] = [
@@ -105,7 +79,6 @@ function toRgb(hex: string): string {
 
 beforeEach(async () => {
   await resetClientCaches();
-  listeners.clear();
   resetState();
   channelsRead = "ok";
 });

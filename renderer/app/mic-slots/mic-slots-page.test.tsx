@@ -25,30 +25,14 @@ import { after, beforeEach, describe, test } from "node:test";
 import { fakeNetwork, reply, type FakeRequest } from "../../../main/services/fixtures/fake-network.js";
 import { eventually, installRenderDom, isPlumbing, mountInAct, settle as sharedSettle, resetClientCaches } from "../../test-dom.js";
 import { idleReads } from "../../test-fixtures/idle-reads.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
 
-// A stage-state frame delivered the way the server sends one: api.ts subscribes
-// with addEventListener(channel, handler), so this stub keeps the handlers.
-const sseHandlers = new Map<string, Set<(e: { data: string }) => void>>();
-(globalThis as unknown as { EventSource: unknown }).EventSource = class {
-  static readonly CONNECTING = 0;
-  static readonly OPEN = 1;
-  static readonly CLOSED = 2;
-  readyState = 1;
-  onopen: unknown = null;
-  onerror: unknown = null;
-  onmessage: unknown = null;
-  addEventListener(channel: string, handler: (e: { data: string }) => void): void {
-    sseHandlers.set(channel, (sseHandlers.get(channel) ?? new Set()).add(handler));
-  }
-  removeEventListener(channel: string, handler: (e: { data: string }) => void): void {
-    sseHandlers.get(channel)?.delete(handler);
-  }
-  close(): void {}
-};
+// A stage-state frame delivered the way the server sends one, down the page's stream.
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 function emit(channel: string, payload: unknown): void {
-  for (const h of [...(sseHandlers.get(channel) ?? [])]) h({ data: JSON.stringify(payload) });
+  FakeEventSource.last!.push(channel, payload);
 }
 
 const BOARDS = () =>
