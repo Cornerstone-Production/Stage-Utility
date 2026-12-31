@@ -43,6 +43,7 @@ const ctl = stageController as unknown as {
   liveStale: boolean;
   reads: PcoReadCache;
   autoAdvancedFromPlanId: string | null;
+  reselectInFlight: Promise<void> | null;
   rolloverRetry: unknown;
   rolloverWaitSaidFor: string | null;
 };
@@ -100,6 +101,32 @@ beforeEach(() => {
 after(async () => {
   Object.assign(pco, real);
   ctl.broadcast = realBroadcast;
+});
+
+describe("a background re-selection that fails", () => {
+  it("still runs the scan an Auto press asked for while it was failing", async () => {
+    heard.lines.length = 0;
+    let failFirst!: (err: Error) => void;
+    let scans = 0;
+    pco.listServiceTypes = () => {
+      scans++;
+      if (scans === 1) return new Promise((_, reject) => (failFirst = reject));
+      return Promise.resolve([{ id: "2", name: "Wednesday" }]);
+    };
+    pco.listUpcomingPlans = async () => [WED];
+    await stageController.setAllowedServiceTypes(["2"]);
+    const sweep = ctl.reselectInFlight;
+    assert.equal(scans, 1, "the sweep did not start");
+
+    await stageController.setPlanMode("auto");
+    failFirst(new Error("Planning Center returned 503"));
+    await sweep;
+
+    assert.equal(scans, 2, "the Auto press's scan was dropped with the one that failed, or ran more than once");
+    assert.equal(ctl.state.planId, "p-wed");
+    assert.equal(ctl.reselectInFlight, null);
+    assert.equal(lines().filter((l) => l.includes("background plan re-selection failed")).length, 1);
+  });
 });
 
 describe("selectGlobalNextPlan during an outage", () => {

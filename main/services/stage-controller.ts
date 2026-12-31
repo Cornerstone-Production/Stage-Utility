@@ -3115,18 +3115,18 @@ export class StageController {
       return;
     }
     this.reselectInFlight = (async () => {
-      try {
-        do {
-          this.reselectAgain = false;
+      do {
+        this.reselectAgain = false;
+        try {
           await this.selectGlobalNextPlan({ turn: this.reselectTurn });
-        } while (this.reselectAgain);
-      } catch (err) {
-        // Never throws to a caller — there isn't one. A failed sweep leaves the
-        // previous plan in place, which is the safe outcome mid-service.
-        console.error("[stage-controller] background plan re-selection failed:", scrubError(err));
-      } finally {
-        this.reselectInFlight = null;
-      }
+        } catch (err) {
+          // Never throws to a caller — there isn't one. A failed sweep leaves the
+          // previous plan in place, which is the safe outcome mid-service, and
+          // the repeat asked for meanwhile still runs.
+          console.error("[stage-controller] background plan re-selection failed:", scrubError(err));
+        }
+      } while (this.reselectAgain);
+      this.reselectInFlight = null;
     })();
   }
 
