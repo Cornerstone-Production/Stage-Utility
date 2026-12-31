@@ -405,6 +405,13 @@ describe("verifyRelease with a second key and a second signature", () => {
     assert.deepEqual(await verify(mainOnly, { [SIG]: OTHER_KEY.sign(line), [NEXT]: KEY.sign(line) }), { said: ["ok", BY_MAIN], asked: BOTH_SIGS });
   });
 
+  it("can use the spare key this repo ships, and still takes a release the main key signed", async (t) => {
+    const dir = installed(t, fs.readFileSync(path.join(HERE, "..", ALSO_FILE), "utf8"));
+    // Exactly this line: a file it could not use would add why to the end of it.
+    assert.deepEqual(await verify(dir, { [SIG]: KEY.sign(line) }), { said: ["ok", BY_MAIN], asked: ONE_SIG });
+    assert.deepEqual((await verify(dir, { [SIG]: OTHER_KEY.sign(line), [NEXT]: 404 })).said, ["ManifestRefused", NOT_OURS]);
+  });
+
   it("refuses a release neither of whose signatures is by a key the tree trusts", async (t) => {
     const why = "release-commit.txt.next.sig does not verify against the installed release signing key";
     assert.deepEqual((await verify(installed(t, OTHER_KEY.publicPem), { [SIG]: THIRD_KEY.sign(line), [NEXT]: THIRD_KEY.sign(line) })).said, ["ManifestRefused", why]);

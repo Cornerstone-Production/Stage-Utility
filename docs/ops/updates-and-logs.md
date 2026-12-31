@@ -62,7 +62,8 @@ start the fingerprint `openssl pkey -pubin -in scripts/kiosk/release-signing.pub
 -outform DER | shasum -a 256` prints.
 
 A tree may trust a second key, in `scripts/kiosk/release-signing-also.pub.pem`, read from
-`HEAD:` like the first. A signature by either passes, and the line says `also` when the
+`HEAD:` like the first. The one shipped there is a spare that signs nothing today ([The
+release signing key](distribution.md#the-release-signing-key)). A signature by either passes, and the line says `also` when the
 second one made it. When `release-commit.txt.sig` arrived whole and is by neither, the
 script downloads `release-commit.txt.next.sig`, a second signature of the same line that
 a release may publish, and tries it the same way. A release without one is refused for
@@ -79,7 +80,7 @@ was, and one line saying why, ending `- refusing v1.32.0; nothing was changed`:
 
 | Why | The line begins |
 |---|---|
-| The signature is by no key the installed tree trusts, or the manifest changed after signing. After a rotation of the release signing key, every release fails this way until the box takes the new key by hand ([Rotating it](distribution.md#the-release-signing-key)) | `[update] release-commit.txt.sig does not verify against the installed release signing key`, or `release-commit.txt.next.sig does not …` when the release has that file and it does not fit either |
+| The signature is by no key the installed tree trusts, or the manifest changed after signing. After a rotation of the release signing key to one the tree does not trust, every release fails this way until the box takes the new key by hand ([Rotating it](distribution.md#the-release-signing-key)) | `[update] release-commit.txt.sig does not verify against the installed release signing key`, or `release-commit.txt.next.sig does not …` when the release has that file and it does not fit either |
 | The manifest names another tag or commit, or is signed but not exactly its one line | `[update] the signed manifest names '<line>', not v1.32.0 at <commit>` |
 | What came back is not a manifest and its signature does not verify (an empty body, a proxy's error page), or the signature is empty: the network in the way, checked again on the next update | `[update] release-commit.txt for v1.32.0 came back empty or unreadable (N bytes, starts '<first 40 bytes>')` (just `(0 bytes)` when the body is empty, and `...` after the 40 bytes of a longer one), or `release-commit.txt.sig for v1.32.0 came back empty or unreadable (0 bytes)` |
 | The release has no manifest or no signature (one published before signing began, or by hand) | `[update] could not download release-commit.txt for v1.32.0 (HTTP 404)` |

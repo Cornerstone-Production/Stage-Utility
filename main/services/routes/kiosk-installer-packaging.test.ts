@@ -49,7 +49,8 @@ describe("kiosk installers reach a real install", () => {
     // The release signing key is served by a route of its own, as PEM and as XML
     // (kiosk-helper-download-route.test.ts fetches both), not from this allowlist.
     const served = new Set([...servedNames(), "release-signing.pub.pem"]);
-    const orphans = onDisk.filter((f) => !served.has(f));
+    // The spare key is read from the tree by a git install's update, and served to nobody.
+    const orphans = onDisk.filter((f) => !served.has(f) && f !== "release-signing-also.pub.pem");
     assert.deepEqual(orphans, [], `not reachable over HTTP: ${orphans.join(", ")}`);
   });
 
