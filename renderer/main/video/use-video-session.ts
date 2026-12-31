@@ -828,20 +828,15 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
   const onCatchUp = useCallback((feedId: string, name: string, did: number | "held") => {
     const now = Date.now();
     const log = (behindLogRef.current ??= new OutageLog(0));
-    if (did !== "held" && !log.failing(feedId)) behindRunRef.current = { jumps: 0, skipped: 0, since: now, until: now };
-    const run = behindRunRef.current;
-    if (did !== "held") {
-      run.jumps += 1;
-      run.skipped += did;
-      run.until = now;
-    }
+    const last = log.failing(feedId) ? behindRunRef.current : { jumps: 0, skipped: 0, since: now };
+    const run = did === "held" ? behindRunRef.current : { jumps: last.jumps + 1, skipped: last.skipped + did, since: last.since, until: now };
+    behindRunRef.current = run;
     const speak = did === "held" ? log.ok(feedId, now).log && run.jumps > 1 : log.fail(feedId, "behind", now).log;
     if (!speak) return;
-    const where = `on ${pageRef.current}`;
     const sum = `${run.jumps} jumps, ${Math.round(run.skipped)} s skipped in ${formatAge((run.until - run.since) / 1000, { seconds: true })}`;
-    if (did === "held") onLogRef.current?.(`"${name}" has stopped falling behind over HLS ${where} after ${sum}`);
-    else if (run.jumps === 1) onLogRef.current?.(`"${name}" fell behind over HLS ${where}; jumped ${did.toFixed(1)} s back to live`);
-    else onLogRef.current?.(`"${name}" keeps falling behind over HLS ${where}: ${sum}`);
+    if (did === "held") onLogRef.current?.(`"${name}" has stopped falling behind over HLS on ${pageRef.current} after ${sum}`);
+    else if (run.jumps === 1) onLogRef.current?.(`"${name}" fell behind over HLS on ${pageRef.current}; jumped ${did.toFixed(1)} s back to live`);
+    else onLogRef.current?.(`"${name}" keeps falling behind over HLS on ${pageRef.current}: ${sum}`);
   }, [onLogRef, pageRef]);
 
   // Primitives, not `feed` itself: useVideoState hands back a NEW object on
