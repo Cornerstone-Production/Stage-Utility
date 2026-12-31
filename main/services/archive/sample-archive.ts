@@ -1212,7 +1212,11 @@ class SampleArchive {
       try {
         if (!run.again) await setMark(source.serviceKey, (m) => ((was = m), markOf(source, target, "started")));
         run.marked = true;
-        if (run.plan.length > 0 && (await fs.mkdir(tgtDir, { recursive: true }))) await syncDirectory(archiveRoot());
+        if (run.plan.length > 0) {
+          await fs.mkdir(tgtDir, { recursive: true });
+          // The target's folder is on disk before a file is in it, made now or by a run that stopped before this.
+          await syncDirectory(archiveRoot());
+        }
         for (const file of run.plan) {
           this.beginWrite(file.to);
           await fs.rename(file.from, file.to).catch((err: unknown) => {

@@ -77,7 +77,7 @@ interface Stop {
 const failing = (text: string, code: string, land = false) => async (a: string, t: string) => {
   let fired = 0;
   const answer = await onFsCall(WRITES, [a, t], async (call) => {
-    if (call.text !== text.replaceAll("A/", `${a}/`).replaceAll("T/", `${t}/`).replace(/A$/, a)) return call.act();
+    if (call.text !== text.replaceAll("A/", `${a}/`).replaceAll("T/", `${t}/`).replace(/A$/, a).replace(/T$/, t)) return call.act();
     fired++;
     if (land) await call.act();
     throw errno(code);
@@ -179,6 +179,37 @@ for (const [i, stop] of STOPS.entries()) {
   });
 }
 
+// What a power cut can take is the names not yet synced, so the order is the guard: T's
+// own name before a file is in T, and every file's new name before its old one is gone.
+for (const [how, stopAt, moves] of [
+  ["a merge into a service with no folder yet", null, ["spl.csv -> spl.101.csv", "spl.2.csv -> spl.102.csv", "attendance.csv -> attendance.101.csv", "events.csv -> events.101.csv", "baptism.csv -> baptism.101.csv"]],
+  ["a press after a stop among the files", "rename A/events.csv -> T/events.101.csv", ["events.csv -> events.101.csv", "baptism.csv -> baptism.101.csv"]],
+  ["a press after a stop before T's folder was synced", "open archive", ["spl.csv -> spl.101.csv", "spl.2.csv -> spl.102.csv", "attendance.csv -> attendance.101.csv", "events.csv -> events.101.csv", "baptism.csv -> baptism.101.csv"]],
+  ["a press after a stop with every file moved", "open T", []],
+] as const) {
+  test(`${how}: the archive's folder is synced before a file moves, then T's, then A's`, async (t) => {
+    recordConsole(t);
+    const id = `o${moves.length}${stopAt?.[0] ?? ""}`;
+    const [a, into] = [`${id}a`, `${id}t`];
+    await recorded(into, 0, { raw: {} });
+    await recorded(a, 20);
+    await fsp.rmdir(dirOf(into));
+    const want = await rowsIn(a);
+    if (stopAt) assert.equal((await failing(stopAt, "EIO")(a, into)).status, 500);
+    const calls: string[] = [];
+    const answer = await onFsCall(WRITES, [a, into], (call) => {
+      calls.push(call.text.replaceAll(`${a}/`, "A/").replaceAll(`${into}/`, "T/").replace(new RegExp(`${a}$`), "A").replace(new RegExp(`${into}$`), "T"));
+      return call.act();
+    }, () => merge(a, into));
+    assert.equal(answer.status, 200, answer.message);
+    assert.deepEqual(
+      calls.filter((c) => !/history-merges|manifest/.test(c)),
+      [...(moves.length > 0 ? ["mkdir T", "open archive"] : []), ...moves.map((m) => `rename A/${m.replace("-> ", "-> T/")}`), "open T", "open A", "rmdir A", "open T"], // T's again for its manifest
+    );
+    assert.deepEqual(await rowsIn(into), want);
+  });
+}
+
 // Two sound files, one in each folder after the first stop: a press after it plans only
 // what is left, and what it says of the sound has to be true of both files.
 test("a kind with one file moved and one not is said as not all moved by every press, and as moved once its last file has", async (t) => {
@@ -213,6 +244,7 @@ const CALLS = [
   "open A",
   "open T",
   "open T/.manifest.json.tmp",
+  "open archive",
   "rename .history-merges.json.tmp -> history-merges.json",
   "rename A/attendance.csv -> T/attendance.101.csv",
   "rename A/baptism.csv -> T/baptism.101.csv",
