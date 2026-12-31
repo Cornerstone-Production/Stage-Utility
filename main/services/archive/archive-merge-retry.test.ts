@@ -283,3 +283,27 @@ test("a row recorded for A mid-merge, after its sound moved, survives the stop a
   assert.deepEqual(got.filter((r) => !r.includes('"dbA":"99"')), want);
   assert.ok((await names("mt")).includes("spl.103.csv"));
 });
+
+// The records stop first at sound, with nothing merged; and then again, with sound merged
+// by the press before: "nothing had merged yet" is not true then.
+test("a second press that stops at the records does not say nothing had merged", async (t) => {
+  recordConsole(t);
+  await recorded("nt", 0);
+  await recorded("na", 20);
+  const saved = attendanceStore.upsert.bind(attendanceStore);
+  const splSaved = splHistoryStore.upsert.bind(splHistoryStore);
+  const sound = t.mock.method(splHistoryStore, "upsert", async (r: { serviceKey: string }) => (r.serviceKey === "nt" ? Promise.reject(errno("ENOSPC")) : splSaved(r as never)));
+  assert.equal(
+    (await merge("na", "nt")).message,
+    "The merge stopped at the spl record, which may be part-written: nothing had merged yet, and the raw samples had moved to the target. The server's disk is full. The log page has the cause.",
+  );
+  sound.mock.restore();
+  const counts = t.mock.method(attendanceStore, "upsert", async (r: { serviceKey: string }) => (r.serviceKey === "nt" ? Promise.reject(errno("ENOSPC")) : saved(r as never)));
+  assert.match(String((await merge("na", "nt")).message), /: spl had already merged, and the raw samples had moved to the target\. /);
+  assert.equal(
+    (await merge("na", "nt")).message,
+    "The merge stopped at the attendance record, which may be part-written: nothing more had merged this time, and the raw samples had moved to the target. The server's disk is full. The log page has the cause.",
+  );
+  counts.mock.restore();
+  assert.equal((await merge("na", "nt")).status, 200);
+});

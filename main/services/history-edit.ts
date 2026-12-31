@@ -1602,13 +1602,15 @@ export class MergePartlyFailedError extends Error {
     readonly failed: string,
     readonly outcome: MergeOutcome,
     cause: unknown,
+    /** An earlier run of this merge stopped part-way, with what it had merged. */
+    again: boolean,
   ) {
     const landed = [...outcome.merged, ...outcome.moved];
-    const archive = outcome.archivesMoved ? ", and the raw samples had moved to the target" : "";
+    const archive = outcome.archivesMoved || again ? ", and the raw samples had moved to the target" : "";
     super(
       // "May be": its save can land and the source's delete after it fail.
       `The merge stopped at the ${failed} record, which may be part-written: ` +
-        (landed.length ? `${landed.join(", ")} had already merged${archive}. ` : `nothing had merged yet${archive}. `) +
+        (landed.length ? `${landed.join(", ")} had already merged${archive}. ` : `nothing ${again ? "more had merged this time" : "had merged yet"}${archive}. `) +
         replyMessage(cause),
       { cause },
     );
@@ -1773,7 +1775,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       console.error(
         `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: could not write the ${scrub(name)} record, so the merge stopped: ${scrubCause(errorMessage(err))}`,
       );
-      throw new MergePartlyFailedError(name, { ...outcome, merged: [...outcome.merged], moved: [...outcome.moved] }, err);
+      throw new MergePartlyFailedError(name, { ...outcome, merged: [...outcome.merged], moved: [...outcome.moved] }, err, run.again);
     }
   };
 
@@ -1786,7 +1788,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
     if (srcSpl && tgtSpl) {
       const fromSource = new Set(srcSpl.items);
       tgtSpl.items = mergeRunsInTimeOrder(tgtSpl.items, srcSpl.items);
-      carryUnreadableItems(tgtSpl, srcSpl);
+      carryUnreadableItems(tgtSpl, srcSpl, run.again);
       // The target's primary metric, which the source may not have recorded under.
       const unread = carryPrimaryReading(
         tgtSpl.items.filter((i) => fromSource.has(i)),
@@ -1897,7 +1899,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       // The merged record's window: the target's start, the later end.
       const merged = mergeRunsKeepingCorrections(tgtTl, srcTl, { startedAt: tgtTl.startedAt, endedAt });
       tgtTl.items = merged.items;
-      carryUnreadableItems(tgtTl, srcTl);
+      carryUnreadableItems(tgtTl, srcTl, run.again);
       if (merged.edits.length) tgtTl.itemTimeEdits = merged.edits;
       else delete tgtTl.itemTimeEdits;
       tgtTl.endedAt = endedAt;

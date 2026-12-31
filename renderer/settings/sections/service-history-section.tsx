@@ -755,9 +755,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // useHistoryLists. A service open here on that key goes back to the list, as
   // this page's own delete does; left selected, the next push for the key (the
   // service really starting) would open it again unasked. Either channel closes
-  // it: a delete or merge announces both, and the one record removed alone (an
-  // emptied arrival-ramp record) is a service no item has run in, so it has no
-  // timeline to keep open. Its own effect, not the pushes' above: that one
+  // it: a delete or merge announces both, and a record removed alone is either an
+  // emptied arrival-ramp record, a service no item has run in, or the source of a
+  // merge that stopped before its timeline: still in the list, to press Merge on
+  // again. Its own effect, not the pushes' above: that one
   // subscribes once with no deps, and this needs setSelectedKey.
   useEffect(() => {
     const gone = (p: unknown, clear: () => void) => {
