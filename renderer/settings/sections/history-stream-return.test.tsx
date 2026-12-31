@@ -12,7 +12,7 @@ import { after, afterEach, beforeEach, mock, test } from "node:test";
 import { fakeNetwork, type FakeRequest } from "@main/services/fixtures/fake-network";
 import { attendanceRecord, baptismSession, splItem, splRecord, timelineItem, timelineRecord, without } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
-import { installRenderDom, resetClientCaches, settle as turns } from "../../test-dom.js";
+import { installRenderDom, resetClientCaches, settleChain as settle } from "../../test-dom.js";
 import { alerts } from "../../test-fixtures/alerts.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
@@ -103,7 +103,6 @@ afterEach(() => {
   mock.timers.reset();
 });
 
-const settle = () => turns({ turns: 6 });
 const text = () => (document.body.textContent ?? "").replace(/\s+/g, " ");
 const rowText = (key: string) => document.querySelector(`[data-history-row="${key}"]`)?.textContent ?? "no row";
 const onServicePage = () => document.querySelectorAll('[data-testid="history-service-header"]').length === 1;
