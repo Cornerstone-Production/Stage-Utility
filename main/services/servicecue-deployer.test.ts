@@ -1305,6 +1305,21 @@ describe("an update has moved the files and the server has not restarted", () =>
     assert.equal(puts(), 1);
     assert.equal(d.status().page?.version, "1.29.0");
   });
+
+  it("does not go on saying it waits for a service that has ended", async (t) => {
+    recordConsole(t);
+    world.live = true;
+    const d = makeDeployer({ ...FAST, liveRecheckMs: 60_000 });
+    d.consider(BUILD_A);
+    await d.settled();
+    assert.equal(d.status().state, "waiting");
+    world.live = false;
+    world.installed = "1.29.0";
+    d.consider(BUILD_A);
+    await d.settled();
+    assert.equal(d.status().state, "unchecked");
+    assert.equal(puts(), 0);
+  });
 });
 
 describe("the version rule", () => {
