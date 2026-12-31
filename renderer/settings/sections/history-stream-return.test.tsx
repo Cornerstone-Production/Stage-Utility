@@ -81,6 +81,7 @@ const net = fakeNetwork({
   "GET /api/attendance/history/:key": one("attendance", (s) => s.attendance),
   "GET /api/spl/history/:key": one("spl", (s) => s.spl),
   "POST /api/history/window": {},
+  "POST /api/history/item-times": () => held.get(NINE)!.timeline,
   "POST /api/log/client": {},
 });
 
@@ -233,6 +234,26 @@ for (const [typedField, otherDesk, sends] of [
     assert.deepEqual(net.sent("POST /api/history/window").map((r) => r.body), [{ serviceKey: NINE, ...sends }], "the untouched field undid the other desk's");
   });
 }
+
+test("an item's untouched end follows the record under a typed start, and Save does not send it", async () => {
+  await openPage();
+  await openService(NINE);
+  await click(button("Edit times"), "Edit times");
+  const items = () => [...document.querySelectorAll<HTMLInputElement>('input[type="time"]')].slice(2);
+  fireEvent.change(items()[0]!, { target: { value: "09:01:00" } });
+  await settle();
+  await lose();
+  const trimmed = service(NINE, "Morning", "09:00:00", "10:20:00", 97, 410);
+  trimmed.timeline.items[0]!.endedAt = iso("10:15:00");
+  held.set(NINE, trimmed);
+  await comeBack();
+  assert.deepEqual(items().map((f) => f.value), ["09:01:00", "10:15:00"]);
+  await click(() => document.querySelector('button[aria-label^="Save"]'), "the row's Save");
+  assert.deepEqual(
+    net.sent("POST /api/history/item-times").map((r) => r.body),
+    [{ serviceKey: NINE, itemId: "a", sequence: 0, startedAt: iso("09:01:00"), endedAt: null }],
+  );
+});
 
 test("a push that lands while the read is out wins, over the row and the open service", async () => {
   await openPage();

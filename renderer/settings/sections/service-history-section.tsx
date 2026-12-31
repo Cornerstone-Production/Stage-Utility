@@ -634,10 +634,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
    *  and an untouched field would count as a change. */
   const [editZone, setEditZone] = useState<TimeZone>(() => hostTimeZone());
   /** Per-row time fields, keyed by rowKey(), holding ONLY what the operator has
-   *  typed. A row with no entry renders from the record, so a save (or another
+   *  typed. A field with no entry renders from the record, so a save (or another
    *  operator's edit arriving over SSE) drops through without clobbering a row
    *  being typed in elsewhere in the table. */
-  const [itemTimeDraft, setItemTimeDraft] = useState<Record<string, { start: string; end: string }>>({});
+  const [itemTimeDraft, setItemTimeDraft] = useState<Record<string, { start?: string; end?: string }>>({});
   /** Row writes in flight (a row's times by rowKey(), an item's counted flag
    *  by `counted:` and its id), so a second press cannot send another. */
   const [rowWrites, setRowWrites] = useState<ReadonlySet<string>>(new Set());
@@ -1507,15 +1507,14 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     const itemTimeInput = (iso: string | null) => toZonedTimeInput(iso, editZone, { seconds: true });
     /** The values a row's two fields show: what has been typed, else the record. */
     function draftFor(it: ServiceTimelineItem): { start: string; end: string } {
-      return itemTimeDraft[rowKey(it)] ?? { start: itemTimeInput(it.startedAt), end: itemTimeInput(it.endedAt) };
+      return { start: itemTimeInput(it.startedAt), end: itemTimeInput(it.endedAt), ...itemTimeDraft[rowKey(it)] };
     }
     function setDraft(it: ServiceTimelineItem, patch: Partial<{ start: string; end: string }>) {
       const key = rowKey(it);
-      setItemTimeDraft((d) => ({ ...d, [key]: { ...draftFor(it), ...patch } }));
+      setItemTimeDraft((d) => ({ ...d, [key]: { ...d[key], ...patch } }));
     }
     function itemTimesDirty(it: ServiceTimelineItem): boolean {
-      const d = itemTimeDraft[rowKey(it)];
-      if (!d) return false;
+      const d = draftFor(it);
       return d.start !== itemTimeInput(it.startedAt) || d.end !== itemTimeInput(it.endedAt);
     }
 
