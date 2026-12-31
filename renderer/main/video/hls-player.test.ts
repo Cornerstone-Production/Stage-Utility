@@ -11,7 +11,7 @@
 import { strict as assert } from "node:assert";
 import { afterEach, mock, test } from "node:test";
 
-import { LIVE_HELD_MS, LIVE_JUMP_COOLDOWN_MS, MAX_LIVE_SYNC_RATE, startHls } from "./hls-player.js";
+import { LINK_KEEPS_UP_S, LIVE_HELD_S, LIVE_JUMP_COOLDOWN_MS, MAX_LIVE_SYNC_RATE, startHls } from "./hls-player.js";
 import { FakeHls, installFakeHls } from "../../test-fixtures/fake-hls.js";
 
 let undo: (() => void) | null = null;
@@ -166,7 +166,7 @@ test("a second jump waits out the cooldown", async () => {
   assert.equal(video.currentTime, 20);
 });
 
-test("on a link too slow to stay at live, jumps back off to one every five minutes; a jump that holds a minute starts over", async () => {
+test("on a link too slow to stay at live, jumps back off to one every five minutes; keeping up for 30 s starts over", async () => {
   useFakeHls();
   mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const video = nativeCapableVideo();
@@ -188,28 +188,58 @@ test("on a link too slow to stay at live, jumps back off to one every five minut
   assert.deepEqual(jumps(0, 1000), [0, 10, 30, 70, 150, 310, 610, 910]);
 
   fake.latency = 2.5; // the link recovers, and the picture stays at live
-  mock.timers.tick(LIVE_HELD_MS);
-  assert.equal(session.catchUp(), "held");
-  assert.deepEqual(jumps(1060, 1080), [1060, 1070]);
+  for (let i = 0; i < LINK_KEEPS_UP_S; i++) session.catchUp();
+  assert.deepEqual(jumps(1030, 1050), [1030, 1040]);
 });
 
-test("a picture that has not been behind for a minute reads held, and one that slips past the margin starts the minute again", async () => {
-  useFakeHls();
+/** When the picture jumps, over `freezes` freezes `apart` seconds apart: each leaves it behind until a jump, and `between` says how it reads from there to the next. */
+async function jumpsAtFreezes(freezes: number, apart: number, between: (fake: FakeHls, video: { paused: boolean }) => void) {
   mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
-  const session = await startHls("/video/p/index.m3u8", nativeCapableVideo());
+  const video = nativeCapableVideo();
+  const session = await startHls("/video/p/index.m3u8", video);
   const fake = FakeHls.last!;
-  fake.liveSyncPosition = 0;
-  fake.latency = 1.5;
+  const at: number[] = [];
+  for (let t = 0; t < freezes * apart; t++) {
+    video.paused = false;
+    fake.latency = 7;
+    fake.liveSyncPosition = video.currentTime + 4.7;
+    if (at.length > Math.floor(t / apart)) between(fake, video);
+    if (typeof session.catchUp() === "number") at.push(t);
+    mock.timers.tick(1000);
+  }
+  return at;
+}
 
-  mock.timers.tick(LIVE_HELD_MS - 1);
-  assert.equal(session.catchUp(), null);
-  mock.timers.tick(1);
-  assert.equal(session.catchUp(), "held");
-  fake.latency = 6; // past the margin with nowhere to jump to
+test("separate freezes 45 s apart each jump back at once: the wait grows only on a link that cannot keep up", async () => {
+  useFakeHls();
+  assert.deepEqual(await jumpsAtFreezes(6, 45, (fake) => (fake.latency = 1.5)), [0, 45, 90, 135, 180, 225]);
+});
+
+test("a pause is not keeping up: the wait stands across it", async () => {
+  useFakeHls();
+  assert.deepEqual(await jumpsAtFreezes(6, 45, (_, video) => (video.paused = true)), [0, 45, 90, 135, 215]);
+});
+
+test("a picture that has kept up for a minute reads held, and one that slips past the margin or pauses starts the minute again", async () => {
+  useFakeHls();
+  const video = nativeCapableVideo();
+  const session = await startHls("/video/p/index.m3u8", video);
+  const fake = FakeHls.last!;
+  fake.liveSyncPosition = 0; // nowhere to jump to
+  const secondsToHeld = () => {
+    for (let s = 1; s <= LIVE_HELD_S * 2; s++) if (session.catchUp() === "held") return s;
+    return null;
+  };
+  fake.latency = 1.5;
+  assert.equal(secondsToHeld(), LIVE_HELD_S);
+  fake.latency = 6;
   assert.equal(session.catchUp(), null);
   fake.latency = 1.5;
-  mock.timers.tick(LIVE_HELD_MS - 1);
+  assert.equal(secondsToHeld(), LIVE_HELD_S);
+  video.paused = true;
   assert.equal(session.catchUp(), null);
+  video.paused = false;
+  assert.equal(secondsToHeld(), LIVE_HELD_S);
 });
 
 test("a sync position behind the playhead is not a jump, and does not spend the cooldown", async () => {

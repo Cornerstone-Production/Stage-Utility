@@ -16,7 +16,7 @@ export interface HlsSession {
   latencySeconds: () => number | null;
   /** Jumps back to live when playback has fallen more than LIVE_JUMP_MARGIN_S
    *  behind where hls.js aims to sit. Returns the seconds skipped, "held" on
-   *  every call once it has not been that far behind for LIVE_HELD_MS, or null
+   *  every call once it has kept within that for LIVE_HELD_S, or null
    *  when it did nothing. Called once a second; never jumps while paused.
    *  Native HLS never jumps: it picks its own distance from live and does not
    *  say what it is, and a guess that sits short of it would jump every
@@ -37,11 +37,13 @@ export const LIVE_JUMP_MARGIN_S = 2;
  *  round trip of a quarter second is enough) that puts it behind again: jumping
  *  every time kept such a screen skipping for as long as it was open, where left
  *  alone it plays steadily a few seconds late. So the wait doubles, up to the
- *  second figure, until a jump has held for LIVE_HELD_MS. */
+ *  second figure, until the picture has kept up for LINK_KEEPS_UP_S: a slow link
+ *  is behind again in about 10 s, where separate short freezes are further apart. */
 export const LIVE_JUMP_COOLDOWN_MS = 10_000;
 export const LIVE_JUMP_COOLDOWN_MAX_MS = 5 * 60_000;
+export const LINK_KEEPS_UP_S = 30;
 /** How long a picture must stay within the margin before it counts as caught up. */
-export const LIVE_HELD_MS = 60_000;
+export const LIVE_HELD_S = 60;
 /** hls.js speeds playback up to this, never faster, while it is less than one
  *  segment past its target with over a second buffered — the small gaps a
  *  jump would be too heavy for. The <video> is muted, so the only tell is
@@ -98,7 +100,7 @@ export async function startHls(
   const latencySeconds = () => (typeof hls.latency === "number" && Number.isFinite(hls.latency) ? hls.latency : null);
   let lastJumpAt = -Infinity;
   let cooldownMs = 0;
-  let behindAt = Date.now();
+  let keptUpS = 0; // calls in a row seen within the margin; a pause or an unknown latency is not keeping up
   return {
     stop() { hls.destroy(); },
     latencySeconds,
@@ -108,14 +110,11 @@ export async function startHls(
       // cooldown before play resumes and needs it.
       const latency = latencySeconds();
       const { targetLatency, liveSyncPosition } = hls;
-      if (video.paused || latency === null || targetLatency === null || liveSyncPosition === null) return null;
+      const known = !video.paused && latency !== null && targetLatency !== null && liveSyncPosition !== null;
+      keptUpS = known && latency - targetLatency <= LIVE_JUMP_MARGIN_S ? keptUpS + 1 : 0;
+      if (keptUpS >= LINK_KEEPS_UP_S) cooldownMs = 0;
+      if (!known || keptUpS > 0) return keptUpS >= LIVE_HELD_S ? "held" : null;
       const now = Date.now();
-      if (latency - targetLatency <= LIVE_JUMP_MARGIN_S) {
-        if (now - behindAt < LIVE_HELD_MS) return null;
-        cooldownMs = 0;
-        return "held";
-      }
-      behindAt = now;
       if (now - lastJumpAt < cooldownMs) return null;
       // Through a long source stall the latency keeps growing while the
       // playlist stands still, and the sync position can sit BEHIND the
