@@ -26,7 +26,7 @@ import { atomicWrite, isWriteTempName, syncDirectory } from "../write-queue.js";
 import { archiveRoot, exitRowsFile, serviceDirName, serviceDirPath } from "./archive-paths.js";
 import { ARCHIVE_SOURCES, filesAlreadyIn, readArchiveRows, rolledFiles, rollIndex, type ArchiveRow } from "./archive-rows.js";
 import { CsvAppender, MAX_ROLL } from "./csv-appender.js";
-import { markOf, mergedInto, setMark, type MergeMark } from "./merge-marks.js";
+import { markOf, mergedInto, partWayMerges, setMark, type MergeMark } from "./merge-marks.js";
 import { canonicalJson } from "../canonical-json.js";
 import { cellsUnder, encodeRow, parseRows } from "../csv.js";
 
@@ -1084,7 +1084,8 @@ class SampleArchive {
       }
       const { serviceKey } = kept;
       if (!into.has(serviceKey)) {
-        into.set(serviceKey, await mergedInto(serviceKey).catch((err: unknown) => {
+        // A merge that ended before its mark said so is settled first.
+        into.set(serviceKey, await partWayMerges().then(() => mergedInto(serviceKey)).catch((err: unknown) => {
           console.error(`[archive] ${scrub(serviceKey)}: whether it was merged away could not be read, so its rows left from the last shutdown are not written yet: ${scrubCause(errorMessage(err))}`);
           return "unknown" as const;
         }));

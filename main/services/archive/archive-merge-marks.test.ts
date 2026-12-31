@@ -312,6 +312,13 @@ test("rows kept for a recording whose merges reach no record are set aside as be
   await deleteServiceRecords("gt");
   for (const [a, b] of [["loop1", "loop2"], ["loop2", "loop1"], ["own", "own"]] as const) await setMark(a, () => markOf(ctx(a), ctx(b), "finished"));
   assert.deepEqual(await Promise.all(["ga", "loop1", "loop2", "own", "never"].map((k) => mergedInto(k))), [null, null, null, null, null]);
+  // Neither has it been merged away while it has a record, or while its merge is only begun.
+  await recorded("here", 0);
+  await setMark("here", () => markOf(ctx("here"), ctx("here2"), "finished"));
+  await setMark("begun", () => markOf(ctx("begun"), ctx("here"), "started"));
+  await recorded("here2", 20);
+  assert.deepEqual([await mergedInto("here"), await mergedInto("begun")], [null, null]);
+  await setMark("begun", () => undefined);
   const files = await filesIn("gt");
   const kept = keptFor("ga", 50) + keptFor("loop1", 51) + keptFor("own", 52);
   await fsp.writeFile(exitRowsFile(), kept);
@@ -338,4 +345,16 @@ test("rows kept for a recording that may have been merged away, as a record cann
   assert.equal((await sampleArchive.recoverExitRows()).recovered, 1);
   assert.deepEqual(await rowsIn("nt"), [...before, keptRowAt(50), keptRowAt(51)].sort());
   assert.equal(fs.existsSync(exitRowsFile()), false);
+});
+
+test("rows kept for a recording whose merge ended before its mark said so go to its target too", async (t) => {
+  recordConsole(t);
+  await stopped("ea", "et", false);
+  await drop("ea");
+  assert.ok((await marksOnDisk()).includes("ea into et: started"), "setup: the mark was to be left as begun");
+  const before = await rowsIn("et");
+  await fsp.writeFile(exitRowsFile(), keptFor("ea", 50));
+  const r = await sampleArchive.recoverExitRows();
+  assert.deepEqual([r.recovered, r.folderGone], [1, 0]);
+  assert.deepEqual(await rowsIn("et"), [...before, keptRowAt(50)].sort());
 });
