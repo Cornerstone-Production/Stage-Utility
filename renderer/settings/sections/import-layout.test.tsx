@@ -191,6 +191,22 @@ describe("the service type picker", () => {
       m.unmount();
     });
 
+    // Import stays enabled while the list is unread, and posts the machine's own type, as it always did.
+    for (const [state, over] of [
+      ["still loading", { serviceTypes: [], serviceTypesRead: read({ loading: true, hasRows: false }) }],
+      ["failed", { serviceTypes: [], serviceTypesRead: read({ error: new Error("unreachable"), hasRows: false }) }],
+      ["absent, with Planning Center off", { serviceTypes: [], serviceTypesRead: undefined }],
+    ] as const) {
+      test(`${state}, Import posts the machine's current type`, async () => {
+        const m = mount(planFile({ plan: { serviceTypeId: "st-elsewhere", serviceTypeName: "Sunday AM", slotsScope: "type" } }), over as Partial<ComponentProps<typeof ImportLayout>>);
+        await m.take();
+        fireEvent.click(screen.getByRole("button", { name: /^Import \d+ view/ }));
+        await waitFor(() => assert.equal(posted().length, 1));
+        assert.equal(posted()[0].serviceTypeId, "st-other");
+        m.unmount();
+      });
+    }
+
     test("an empty answer says none", async () => {
       const m = mount(planFile(), { serviceTypes: [], serviceTypesRead: read({}) } as Partial<typeof PAGE>);
       await m.take();

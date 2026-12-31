@@ -244,9 +244,10 @@ export function PlanReview({ bundle, serviceTypes, serviceTypesRead, currentServ
   // Worked out each render until the operator picks, so types that arrive after Retry
   // are the default too.
   const [picked, setLandUnder] = useState<string | null>(null);
-  // The current type counts only while the list has it: a gone one reads "not found" and would take the board.
-  const currentIsHere = serviceTypes.some((t) => t.id === currentServiceTypeId);
-  const landUnder = picked ?? (typeIsHere ? plan.serviceTypeId : currentIsHere ? currentServiceTypeId! : serviceTypes[0]?.id ?? "");
+  // The current type is gone only when a list has landed and lacks it: a list that is loading, failed or absent says nothing, and the machine's own type still stands.
+  const landed = serviceTypesRead ? serviceTypesRead.hasRows && !serviceTypesRead.error : serviceTypes.length > 0;
+  const currentGone = landed && !serviceTypes.some((t) => t.id === currentServiceTypeId);
+  const landUnder = picked ?? (typeIsHere ? plan.serviceTypeId : currentServiceTypeId && !currentGone ? currentServiceTypeId : serviceTypes[0]?.id ?? "");
   const typesUnread = serviceTypesRead && listLoadState({ ...serviceTypesRead, noun: "the service types" });
   const [onClash, setOnClash] = useState<"keep" | "replace">("keep");
 
