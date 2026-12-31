@@ -962,10 +962,15 @@ export class ServiceCuePublisher {
       const key = rundownKey(plan.serviceTypeId, plan.planId);
       if (key === null || run.goneTypes.has(plan.serviceTypeId) || run.currentKeys.has(key) || (run.nextDue.get(key) ?? 0) > Date.now()) continue;
       if (!this.pcoClear(run)) return;
-      const r = await this.pcoRead(run, key, `the rundown for plan ${plan.planId}`, () => this.deps.source.rundown(plan.serviceTypeId, plan.planId));
+      // The type can be found gone while this read is out: its 404 is then the answer to that, not a failed read. Any other failure is one.
+      const rundown = () => this.deps.source.rundown(plan.serviceTypeId, plan.planId).catch((err: unknown) => {
+        if (err instanceof PcoNotFoundError && run.goneTypes.has(plan.serviceTypeId)) return null;
+        throw err;
+      });
+      const r = await this.pcoRead(run, key, `the rundown for plan ${plan.planId}`, rundown);
       run.nextDue.set(key, Date.now() + (r.ok ? this.slowEveryMs() : this.timings.failRetryMs));
       // The list can change during the read: a plan it no longer offers is not sent.
-      if (r.ok && this.publishes(run, plan.serviceTypeId, plan.planId)) await this.put(run, key, JSON.stringify(r.value));
+      if (r.ok && r.value !== null && this.publishes(run, plan.serviceTypeId, plan.planId)) await this.put(run, key, JSON.stringify(r.value));
       await this.pause(run, this.timings.staggerMs);
     }
   }

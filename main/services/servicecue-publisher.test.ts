@@ -458,6 +458,45 @@ describe("a ticked type that has gone from Planning Center", () => {
     assert.equal(h.page.docs.get("rundown-200"), before);
   });
 
+  // A plan read the trickle has begun when its type is found gone ends in its own 404 after that: the card must not
+  // say "Can't read Planning Center" for it. A refusal that is not a 404 still must.
+  for (const [what, answer, shown] of [
+    ["404", () => new PcoNotFoundError("PCO API error 404: Not Found"), null],
+    ["503", () => new Error("PCO API error 503"), { message: "PCO API error 503" }],
+    ["401", () => new Error("PCO auth failed"), { message: "PCO auth failed" }],
+  ] as const) {
+    it(`whose plan read is in flight and then answers ${what}: ${shown === null ? "no source problem" : "still a failed read"}`, async (t) => {
+      const said = recordConsole(t);
+      const h = await harness();
+      h.source.data.plans = [...PLANS, { ...PLANS.find((p) => p.planId === "2001")!, planId: "2002" }];
+      await h.pub.start();
+      await h.pub.runCycle();
+      const read = h.source.rundown;
+      let answerNow: () => void = () => {};
+      let began = false;
+      h.source.rundown = async (typeId, planId) => {
+        if (planId !== "2002") return read(typeId, planId);
+        began = true;
+        await new Promise<void>((resolve) => (answerNow = resolve));
+        throw answer();
+      };
+      const trickling = h.pub.trickle();
+      await waitFor(() => began, "the plan read to begin");
+      // The type goes while that read is out: the cycle finds it gone.
+      h.source.data.types = TYPES.filter((x) => x.id !== "200");
+      h.source.rundown = async (typeId, planId) => {
+        if (typeId === "200" && planId === null) throw new PcoNotFoundError("PCO API error 404: Not Found");
+        return planId === "2002" ? new Promise<never>(() => {}) : read(typeId, planId);
+      };
+      await h.pub.runCycle();
+      assert.equal(said.text().filter((l) => /service type 200 is ticked on the landing page and is no longer in Planning Center/.test(l)).length, 1, JSON.stringify(said.text()));
+      answerNow();
+      await trickling;
+      assert.deepEqual(h.pub.status().sourceProblem, shown);
+      assert.equal(said.text().some((l) => /could not read the rundown for plan 2002/.test(l)), shown !== null, JSON.stringify(said.text()));
+    });
+  }
+
   it("is read again once Planning Center lists it", async () => {
     const h = await harness();
     const read = tickGone(h);
