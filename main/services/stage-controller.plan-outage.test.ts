@@ -106,17 +106,20 @@ after(async () => {
 describe("a background re-selection that fails", () => {
   it("still runs the scan an Auto press asked for while it was failing", async () => {
     heard.lines.length = 0;
-    let failFirst!: (err: Error) => void;
     let scans = 0;
-    pco.listServiceTypes = () => {
-      scans++;
-      if (scans === 1) return new Promise((_, reject) => (failFirst = reject));
-      return Promise.resolve([{ id: "2", name: "Wednesday" }]);
-    };
-    pco.listUpcomingPlans = async () => [WED];
+    // A plan list, not the service types: a failure of those is held for 30 s, and the repeat meets it.
+    let failFirst!: (err: Error) => void;
+    const asked = new Promise<void>((reached) => {
+      pco.listUpcomingPlans = () => {
+        scans++;
+        if (scans > 1) return Promise.resolve([WED]);
+        reached();
+        return new Promise((_, reject) => (failFirst = reject));
+      };
+    });
     await stageController.setAllowedServiceTypes(["2"]);
     const sweep = ctl.reselectInFlight;
-    assert.equal(scans, 1, "the sweep did not start");
+    await asked;
 
     await stageController.setPlanMode("auto");
     failFirst(new Error("Planning Center returned 503"));
