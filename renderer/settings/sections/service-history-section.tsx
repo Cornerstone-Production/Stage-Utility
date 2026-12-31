@@ -623,11 +623,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // not a flag: a form is open only on its own service, and every write sends
   // that service's key.
   const [editingFor, setEditingFor] = useState<string | null>(null);
-  const [editStart, setEditStart] = useState("");
-  const [editEnd, setEditEnd] = useState("");
-  /** What the form was filled with. A field that still reads it is untouched, whatever
-   *  the record has become since: another desk's edit can land under an open form. */
-  const [editFilled, setEditFilled] = useState({ start: "", end: "" });
+  /** What has been typed in the window form. Null is untouched: the field renders from
+   *  the record, which another desk's edit can change under an open form. */
+  const [editStart, setEditStart] = useState<string | null>(null);
+  const [editEnd, setEditEnd] = useState<string | null>(null);
   /** The zone the open form was filled in, and so the zone it is read back in.
    *  Pinned when the form opens: stage state landing mid-edit would otherwise
    *  read an untouched field in a different zone from the one that filled it,
@@ -1330,19 +1329,18 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       // calendar had rolled past the app's, and the stamps it sent back moved
       // the whole service a day.
       setEditZone(zone);
-      const filled = { start: toZonedTimeInput(det.startedAt, zone), end: toZonedTimeInput(det.endedAt, zone) };
-      setEditFilled(filled);
-      setEditStart(filled.start);
-      setEditEnd(filled.end);
-      setItemTimeDraft({}); // rows render from the record until they are typed in
+      // Every field renders from the record until it is typed in.
+      setEditStart(null);
+      setEditEnd(null);
+      setItemTimeDraft({});
       setMergingFor(null);
       setEditingFor(det.serviceKey);
     }
     /**
      * Send only the fields the operator changed.
      *
-     * A field that still reads what it was filled with is not an edit. Sending it
-     * back anyway is how pressing Save on an untouched form re-windowed a
+     * A field never typed in, or typed back to what the record says now, is not an
+     * edit. Sending it back anyway is how pressing Save on an untouched form re-windowed a
      * service, and a re-window can trim recorded data. A blank field means
      * "leave it", as it always has.
      *
@@ -1366,11 +1364,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       if (!stillOn(key, trim ? "Trim" : "Times")) return;
       const z = editZone;
       const recordedStart = Date.parse(det.startedAt);
-      const startedAt = editStart !== editFilled.start
+      const startedAt = editStart !== null && editStart !== toZonedTimeInput(det.startedAt, z)
         ? fromZonedTimeInput(editStart, recordedStart, z)
         : undefined;
       const startMs = startedAt ? Date.parse(startedAt) : recordedStart;
-      const endedAt = editEnd !== editFilled.end
+      const endedAt = editEnd !== null && editEnd !== toZonedTimeInput(det.endedAt, z)
         ? fromZonedTimeInput(editEnd, Number.isFinite(startMs) ? startMs + HALF_DAY_MS : Date.parse(det.endedAt ?? ""), z)
         : undefined;
       if (!startedAt && !endedAt) {
@@ -1712,11 +1710,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           <div className="flex flex-wrap items-end gap-3 rounded-lg border border-line bg-fill/40 p-3">
             <label className="flex flex-col gap-1 text-caption2 text-fg-muted">
               Start
-              <TimeField value={editStart} onChange={(e) => setEditStart(e.target.value)} />
+              <TimeField value={editStart ?? toZonedTimeInput(det.startedAt, editZone)} onChange={(e) => setEditStart(e.target.value)} />
             </label>
             <label className="flex flex-col gap-1 text-caption2 text-fg-muted">
               End
-              <TimeField value={editEnd} onChange={(e) => setEditEnd(e.target.value)} />
+              <TimeField value={editEnd ?? toZonedTimeInput(det.endedAt, editZone)} onChange={(e) => setEditEnd(e.target.value)} />
             </label>
             <Button variant="accent" size="small" disabled={busy} onClick={() => void oneAtATime(saveTimes)}>Save</Button>
             <Button variant="transparent" size="small" onClick={() => void cancelEditTimes()}>Cancel</Button>

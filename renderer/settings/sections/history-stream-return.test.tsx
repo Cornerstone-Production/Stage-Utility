@@ -217,8 +217,7 @@ for (const [typedField, otherDesk, sends] of [
     if (typedField === "end") await type(1, "10:30");
     else await type(0, "09:02");
     await type(2, "09:01:00");
-    const typed = fields().map((f) => f.value);
-    assert.deepEqual(typed.slice(0, 3), typedField === "end" ? ["09:00", "10:30", "09:01:00"] : ["09:02", "10:20", "09:01:00"]);
+    assert.deepEqual(fields().slice(0, 3).map((f) => f.value), typedField === "end" ? ["09:00", "10:30", "09:01:00"] : ["09:02", "10:20", "09:01:00"]);
 
     await lose();
     // Another desk moved the other end of this service's window meanwhile.
@@ -227,11 +226,33 @@ for (const [typedField, otherDesk, sends] of [
     held.set(NINE, moved);
     await comeBack();
     assert.match(text(), /97 dB/, "sanity: the page read again");
-    assert.deepEqual(fields().map((f) => f.value), typed, "what was typed was reset");
+    // The untouched one follows the record.
+    const now = typedField === "end" ? ["09:05", "10:30", "09:01:00"] : ["09:02", "10:25", "09:01:00"];
+    assert.deepEqual(fields().slice(0, 3).map((f) => f.value), now, "what was typed was reset");
 
     await type(2, "09:00:00"); // so Save has only the window to ask about
     await click(button("Save"), "Save");
     assert.deepEqual(net.sent("POST /api/history/window").map((r) => r.body), [{ serviceKey: NINE, ...sends }], "the untouched field undid the other desk's");
+  });
+}
+
+for (const [typed, sends] of [
+  ["09:00", [{ serviceKey: NINE, startedAt: iso("09:00:00") }]], // what the form opened with
+  ["09:05", []],
+] as const) {
+  test(`a typed start is judged against the record at Save: ${typed}, moved to 09:05 by another desk, sends ${JSON.stringify(sends)}`, async () => {
+    await openPage();
+    await openService(NINE);
+    await click(button("Edit times"), "Edit times");
+    const moved = service(NINE, "Morning", "09:00:00", "10:20:00", 91, 410);
+    moved.timeline.startedAt = iso("09:05:00");
+    await push("service-timeline:history", moved.timeline);
+    for (const value of ["09:01", typed]) {
+      fireEvent.change(document.querySelector('input[type="time"]')!, { target: { value } });
+      await settle();
+    }
+    await click(button("Save"), "Save");
+    assert.deepEqual(net.sent("POST /api/history/window").map((r) => r.body), sends);
   });
 }
 
