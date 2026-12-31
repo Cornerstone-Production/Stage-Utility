@@ -871,6 +871,8 @@ for one here and in the table above before writing setup.
 | A DOM, with or without React | `installDom`, `installRenderDom`, and `settle` to wait (`renderer/test-dom.ts`) |
 | What the app wraps a page in, and Testing Library | `appProviders` (`renderer/test-fixtures/app-providers.tsx`) |
 | The live stream: pushes, and what was opened, listened to and closed, in order (`.last`, `.instances`, `.events`; a closed stream delivers nothing) | `FakeEventSource` (`renderer/test-fixtures/fake-event-source.ts`) |
+| An element's size, where jsdom lays nothing out: a number or a function of the element, for the rect and the client, offset and scroll sizes; every read recorded; put back when the test ends | `stubSizes` for every element, `boxOf` for one (`renderer/test-fixtures/element-size.ts`) |
+| A `ResizeObserver` the test can see into and tell the box changed: what is watched, which are live, `fire(box)`; or none at all | `FakeResizeObserver.install(t)`, `.remove(t)` (`renderer/test-fixtures/fake-resize-observer.ts`) |
 | A custom view with a layout object for each config given | `layoutView` (`renderer/test-fixtures/layout-view.ts`) |
 | What a ProVideoPlayer widget is handed, live or stale | `pvpView` (`renderer/test-fixtures/pvp-view.ts`) |
 

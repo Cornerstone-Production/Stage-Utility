@@ -1,0 +1,104 @@
+// The shared ResizeObserver stand-in, held to what fake-resize-observer.ts says it does.
+
+import assert from "node:assert/strict";
+import { after, describe, test } from "node:test";
+
+import { installDom } from "../test-dom.js";
+import { FakeResizeObserver } from "./fake-resize-observer.js";
+
+const teardown = installDom();
+after(teardown);
+
+const g = globalThis as unknown as { ResizeObserver?: unknown; window: { ResizeObserver?: unknown } };
+const INERT = g.ResizeObserver;
+const div = (): HTMLElement => document.createElement("div");
+/** A test's `t`, that a test can end by hand. */
+function ending(): { t: never; end: () => void } {
+  const hooks: (() => void)[] = [];
+  return { t: { after: (fn: () => void) => hooks.push(fn) } as never, end: () => hooks.forEach((fn) => fn()) };
+}
+
+describe("install", () => {
+  test("is the page's ResizeObserver, global and window's, and installDom's comes back at the end", () => {
+    const { t, end } = ending();
+    const RO = FakeResizeObserver.install(t);
+    assert.deepEqual([g.ResizeObserver === RO, g.window.ResizeObserver === RO], [true, true]);
+    end();
+    assert.deepEqual([g.ResizeObserver === INERT, g.window.ResizeObserver === INERT], [true, true]);
+  });
+
+  test("forgets the observers of an earlier test", () => {
+    const first = ending();
+    const RO = FakeResizeObserver.install(first.t);
+    new RO(() => {});
+    assert.equal(RO.instances.length, 1);
+    first.end();
+    const second = ending();
+    FakeResizeObserver.install(second.t);
+    assert.equal(FakeResizeObserver.instances.length, 0);
+    second.end();
+  });
+
+  test("remove takes the page's ResizeObserver away, and puts it back", () => {
+    const { t, end } = ending();
+    FakeResizeObserver.remove(t);
+    assert.deepEqual([g.ResizeObserver, g.window.ResizeObserver, "ResizeObserver" in g], [undefined, undefined, false]);
+    end();
+    assert.equal(g.ResizeObserver, INERT);
+  });
+});
+
+describe("what it does", () => {
+  test("keeps what each observer watches, and the live ones are those watching something", (t) => {
+    const RO = FakeResizeObserver.install(t);
+    const [a, b] = [div(), div()];
+    const one = new RO(() => {});
+    const two = new RO(() => {});
+    assert.equal(RO.live().length, 0);
+    one.observe(a);
+    one.observe(a);
+    one.observe(b);
+    two.observe(b);
+    assert.deepEqual([one.observed.length, RO.live().length], [2, 2]);
+    one.unobserve(a);
+    assert.deepEqual([one.observed.length, RO.live().length], [1, 2]);
+    two.disconnect();
+    assert.deepEqual([two.observed.length, RO.live().length, RO.instances.length], [0, 1, 2]);
+  });
+
+  test("reports a box to every live observer, an entry for each element it watches, and the observer second", (t) => {
+    const RO = FakeResizeObserver.install(t);
+    const seen: string[] = [];
+    const [a, b] = [div(), div()];
+    a.id = "a";
+    b.id = "b";
+    const one = new RO((entries, observer) => seen.push(`one ${entries.map((e) => `${e.target.id}:${e.contentRect.width}x${e.contentRect.height}`).join(",")} ${observer === (one as unknown)}`));
+    const idle = new RO(() => seen.push("idle"));
+    new RO(() => seen.push("never observed"));
+    one.observe(a);
+    one.observe(b);
+    idle.observe(a);
+    idle.disconnect();
+    RO.fire({ width: 640, height: 360 });
+    assert.deepEqual(seen, ["one a:640x360,b:640x360 true"]);
+  });
+
+  test("a box not given is zeros, and one observer can be told alone", (t) => {
+    const RO = FakeResizeObserver.install(t);
+    const widths: number[] = [];
+    const one = new RO((entries) => widths.push(entries[0]!.contentRect.width));
+    const other = new RO(() => widths.push(-1));
+    one.observe(div());
+    other.observe(div());
+    one.fire();
+    one.fire({ width: 5 });
+    assert.deepEqual(widths, [0, 5]);
+  });
+
+  test("tells nothing before it is told, as a browser does until layout", (t) => {
+    const RO = FakeResizeObserver.install(t);
+    let calls = 0;
+    new RO(() => calls++).observe(div());
+    assert.equal(calls, 0);
+  });
+});

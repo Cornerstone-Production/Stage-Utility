@@ -8,7 +8,9 @@
 // four hundred took the console over at the levels each had thought of, and a line at any
 // other was seen by nobody. Thirty moved Date.now by hand, and some never put it back. A
 // hundred and thirty gave the page an EventSource of their own, most of them one that
-// delivers nothing, and two did not have the CLOSED that api.ts reads off the real one.
+// delivers nothing, and two did not have the CLOSED that api.ts reads off the real one. Fifty-odd gave elements a
+// size by hand, mostly one that stayed on the prototype for good, and twenty-two wrote a
+// ResizeObserver of their own.
 // BASES below is one entry per base: what doing its job by hand looks like, the module to
 // use instead, and the files that still do. A file not on the list fails, and so does a
 // line no longer needed.
@@ -99,39 +101,76 @@ function replacesGlobal(name: string, file: string, text: string, anyMember = fa
 }
 
 const EVENT_SOURCE_BASE = /(^|\/)fake-event-source(\.js)?$/;
+const RESIZE_OBSERVER_BASE = /(^|\/)fake-resize-observer(\.js)?$/;
 
-/** Is this what a test hands the global EventSource without writing a stand-in: the
- *  FakeEventSource it imported from the base, a descriptor or value read back off the
- *  global to put it back after, or a descriptor whose `value` is one of those? */
-function isSharedStream(given: ts.Expression): boolean {
-  const e = bare(given);
-  if (ts.isObjectLiteralExpression(e)) {
-    const value = e.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "value");
-    return value !== undefined && isSharedStream(value.initializer);
-  }
-  if (!ts.isIdentifier(e)) return false;
-  let found = false;
-  const visit = (n: ts.Node): void => {
-    if (ts.isImportSpecifier(n) && n.name.text === e.text) {
-      found ||= (n.propertyName ?? n.name).text === "FakeEventSource" && EVENT_SOURCE_BASE.test((n.parent.parent.parent.moduleSpecifier as ts.StringLiteral).text);
-    } else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === e.text && n.initializer) {
-      // `const real = g.EventSource` and `getOwnPropertyDescriptor(g, "EventSource")`: put back after.
-      const init = bare(n.initializer);
-      found ||= nameOf(init) === "EventSource" || (ts.isCallExpression(init) && lastName(init.expression) === "getOwnPropertyDescriptor");
-    } else if (ts.isBindingElement(n) && ts.isIdentifier(n.name) && n.name.text === e.text && (n.propertyName ?? n.name).getText() === "FakeEventSource") {
-      const imported = n.parent.parent.kind === ts.SyntaxKind.VariableDeclaration ? (n.parent.parent as ts.VariableDeclaration).initializer : undefined;
-      const call = imported && bare(ts.isAwaitExpression(imported) ? imported.expression : imported);
-      found ||= !!call && ts.isCallExpression(call) && call.expression.kind === ts.SyntaxKind.ImportKeyword && ts.isStringLiteralLike(call.arguments[0]) && EVENT_SOURCE_BASE.test(call.arguments[0].text);
+/** Is this what a test hands the global `member` without writing a stand-in: the `fake`
+ *  it imported from the base file `from`, a descriptor or value read back off the global to
+ *  put it back after, or a descriptor whose `value` is one of those? */
+function sharedStandIn(member: string, fake: string, from: RegExp): (given: ts.Expression) => boolean {
+  const isShared = (given: ts.Expression): boolean => {
+    const e = bare(given);
+    if (ts.isObjectLiteralExpression(e)) {
+      const value = e.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "value");
+      return value !== undefined && isShared(value.initializer);
     }
-    ts.forEachChild(n, visit);
+    if (!ts.isIdentifier(e)) return false;
+    let found = false;
+    const visit = (n: ts.Node): void => {
+      if (ts.isImportSpecifier(n) && n.name.text === e.text) {
+        found ||= (n.propertyName ?? n.name).text === fake && from.test((n.parent.parent.parent.moduleSpecifier as ts.StringLiteral).text);
+      } else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === e.text && n.initializer) {
+        // `const real = g.EventSource` and `getOwnPropertyDescriptor(g, "EventSource")`: put back after.
+        const init = bare(n.initializer);
+        found ||= nameOf(init) === member || (ts.isCallExpression(init) && lastName(init.expression) === "getOwnPropertyDescriptor");
+      } else if (ts.isBindingElement(n) && ts.isIdentifier(n.name) && n.name.text === e.text && (n.propertyName ?? n.name).getText() === fake) {
+        const imported = n.parent.parent.kind === ts.SyntaxKind.VariableDeclaration ? (n.parent.parent as ts.VariableDeclaration).initializer : undefined;
+        const call = imported && bare(ts.isAwaitExpression(imported) ? imported.expression : imported);
+        found ||= !!call && ts.isCallExpression(call) && call.expression.kind === ts.SyntaxKind.ImportKeyword && ts.isStringLiteralLike(call.arguments[0]) && from.test(call.arguments[0].text);
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(e.getSourceFile());
+    return found;
   };
-  visit(e.getSourceFile());
-  return found;
+  return isShared;
 }
+
+const isSharedStream = sharedStandIn("EventSource", "FakeEventSource", EVENT_SOURCE_BASE);
+const isSharedObserver = sharedStandIn("ResizeObserver", "FakeResizeObserver", RESIZE_OBSERVER_BASE);
 
 /** Does the file give the page an EventSource of its own, not the shared one? */
 function standsInForStream(file: string, text: string): boolean {
   return replacesGlobal("EventSource", file, text, false, isSharedStream);
+}
+
+/** Does the file give the page a ResizeObserver of its own, not the shared one, or take
+ *  the page's away? Putting back one read off the global is not either. */
+function standsInForObserver(file: string, text: string): boolean {
+  return replacesGlobal("ResizeObserver", file, text, false, isSharedObserver) || scanSource(file, (node) => ts.isDeleteExpression(node) && nameOf(bare(node.expression)) === "ResizeObserver", text).length > 0;
+}
+
+const SIZE_NAMES = new Set(["getBoundingClientRect", "clientWidth", "clientHeight", "offsetWidth", "offsetHeight", "scrollWidth", "scrollHeight"]);
+const SIZE_WORD = /getBoundingClientRect|(client|offset|scroll)(Width|Height)/;
+
+/** Does the file give an element a size of its own: assign a size property or a method that
+ *  measures, define one (`Object.defineProperty`), or `mock.method` or `mock.property` one,
+ *  on a prototype or on an element? A name held in a variable counts when the file names a size
+ *  as a string or as a field, as in a loop over `["offsetHeight", "offsetWidth"]` or `Object.keys({ offsetHeight: h })`. Reading a size
+ *  is not, and nor is an object literal that has one for a field. */
+function sizesByHand(file: string, text: string): boolean {
+  const named = scanSource(file, (n) => (ts.isStringLiteralLike(n) && SIZE_NAMES.has(n.text)) || ((ts.isPropertyAssignment(n) || ts.isMethodDeclaration(n)) && ts.isIdentifier(n.name) && SIZE_NAMES.has(n.name.text)), text).length > 0;
+  const isSize = (e: ts.Expression | undefined): boolean => e !== undefined && ((ts.isStringLiteralLike(e) && SIZE_NAMES.has(e.text)) || (named && !ts.isStringLiteralLike(e)));
+  return (
+    scanSource(
+      file,
+      (node) => {
+        if (ts.isBinaryExpression(node)) return node.operatorToken.kind === ts.SyntaxKind.EqualsToken && SIZE_NAMES.has(nameOf(bare(node.left)) ?? "");
+        if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false;
+        return ["defineProperty", "method", "property"].includes(node.expression.name.text) && isSize(node.arguments[1]);
+      },
+      text,
+    ).length > 0
+  );
 }
 
 /** Does the file replace the console, or a method of it? */
@@ -317,6 +356,100 @@ const BASES: Base[] = [
       "renderer/main/use-stage-state.test.tsx",
       "renderer/test-dom.test.ts",
       "renderer/test-dom.ts",
+    ],
+    exceptions: {},
+  },
+  {
+    name: "an element's size",
+    use: "stubSizes (or boxOf, for one element) in renderer/test-fixtures/element-size.ts",
+    word: SIZE_WORD,
+    byHandIn: sizesByHand,
+    byHand: [
+      "renderer/app/bar-fit-observer.test.tsx",
+      "renderer/app/home/attention/attention-card.test.tsx",
+      "renderer/app/home/readiness-card-budget.test.tsx",
+      "renderer/app/mic-slots/mic-slots-page.test.tsx",
+      "renderer/app/resi/resi-route.test.tsx",
+      "renderer/app/score-activity-idle-cost.test.tsx",
+      "renderer/app/score-activity.test.tsx",
+      "renderer/components/attendance-trend-chart.test.tsx",
+      "renderer/components/ui/color-field-placement.test.tsx",
+      "renderer/components/ui/context-menu.test.tsx",
+      "renderer/editor/editor-canvas-contrast.test.tsx",
+      "renderer/editor/editor-canvas-photo-scale.test.tsx",
+      "renderer/editor/editor-canvas-space.test.tsx",
+      "renderer/editor/editor-touch-lifecycle.test.tsx",
+      "renderer/editor/layout-editor-late-history.test.tsx",
+      "renderer/editor/layout-editor-timer.test.tsx",
+      "renderer/editor/layout-editor-tree-edits.test.tsx",
+      "renderer/lib/drawer-drag-lifecycle.test.tsx",
+      "renderer/lib/use-photo-size.test.tsx",
+      "renderer/main/controls-send-only-when-live.test.tsx",
+      "renderer/main/display-presence-wiring.test.tsx",
+      "renderer/main/expand-overlay.test.tsx",
+      "renderer/main/fit-to-box.test.tsx",
+      "renderer/main/layout-letterbox-photo.test.tsx",
+      "renderer/main/layout-photo-follows-scale.test.tsx",
+      "renderer/main/lyrics-live-data.test.tsx",
+      "renderer/main/no-resize-observer.test.tsx",
+      "renderer/main/patch-view.test.tsx",
+      "renderer/main/quiet-states.test.ts",
+      "renderer/main/readout-observer-once.test.tsx",
+      "renderer/main/rundown-keeps-live-row-centred.test.tsx",
+      "renderer/main/rundown-text-scale.test.tsx",
+      "renderer/main/stageplots/use-pan-zoom-gestures.test.ts",
+      "renderer/main/status-tile-size.test.tsx",
+      "renderer/main/timer-live-data.test.tsx",
+      "renderer/main/timer-render.test.tsx",
+      "renderer/main/timer-saved-layouts.test.tsx",
+      "renderer/main/transcript-feed-follow.test.tsx",
+      "renderer/main/video/video-object.test.tsx",
+      "renderer/main/wall-status-unknown.test.tsx",
+      "renderer/settings/sections/baptisms/history-session-chart-hover.test.tsx",
+      "renderer/settings/sections/baptisms/session-chart.test.tsx",
+      "renderer/settings/sections/history-chart/history-chart-live.test.tsx",
+      "renderer/settings/sections/history-chart/history-chart.test.tsx",
+      "renderer/settings/sections/history-chart/open-record-axis.test.tsx",
+      "renderer/settings/sections/history-trends/trends-card.test.tsx",
+      "renderer/settings/sections/history-trends/trends-touch-menu.test.tsx",
+      "renderer/settings/sections/servicecue-layouts-page.test.tsx",
+      "renderer/settings/sections/spl-lane-planned.test.tsx",
+      "renderer/settings/sections/stageplots-edit.test.tsx",
+      "renderer/settings/sections/view-preview.test.tsx",
+      "renderer/test-dom.ts",
+    ],
+    exceptions: {
+      "renderer/test-fixtures/element-size.ts": "the base itself",
+    },
+  },
+  {
+    name: "the page's ResizeObserver",
+    use: "FakeResizeObserver in renderer/test-fixtures/fake-resize-observer.ts",
+    word: "ResizeObserver",
+    byHandIn: standsInForObserver,
+    byHand: [
+      "renderer/app/bar-fit-observer.test.tsx",
+      "renderer/components/attendance-trend-chart.test.tsx",
+      "renderer/editor/editor-canvas-photo-scale.test.tsx",
+      "renderer/lib/observe-resize.test.tsx",
+      "renderer/lib/use-photo-size.test.tsx",
+      "renderer/main/fit-to-box.test.tsx",
+      "renderer/main/layout-photo-follows-scale.test.tsx",
+      "renderer/main/no-resize-observer.test.tsx",
+      "renderer/main/patch-view.test.tsx",
+      "renderer/main/readout-observer-once.test.tsx",
+      "renderer/main/rundown-footer-colspan.test.tsx",
+      "renderer/main/rundown-keeps-live-row-centred.test.tsx",
+      "renderer/main/rundown-row-tint.test.tsx",
+      "renderer/main/rundown-text-scale.test.tsx",
+      "renderer/main/servicecue-readability.test.tsx",
+      "renderer/main/transcript-feed-follow.test.tsx",
+      "renderer/main/transcript-feed.test.tsx",
+      "renderer/settings/sections/baptisms/history-session-chart.test.tsx",
+      "renderer/settings/sections/baptisms/session-chart.test.tsx",
+      "renderer/settings/sections/history-chart/history-chart.test.tsx",
+      "renderer/settings/sections/servicecue-section-preview.test.tsx",
+      "renderer/settings/sections/view-preview.test.tsx",
     ],
     exceptions: {},
   },
@@ -672,5 +805,66 @@ describe("giving the page a stream by hand", () => {
     "holder.EventSource = Quiet;",
   ]) {
     it(`is not: ${text}`, () => assert.ok(!stands(text)));
+  }
+});
+
+describe("giving the page a ResizeObserver by hand", () => {
+  const stands = (text: string) => standsInForObserver("x.test.tsx", text);
+  const BASE_IMPORT = 'import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";';
+
+  for (const text of [
+    "(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class { observe() {} };",
+    "const g = globalThis as unknown as Record<string, unknown>; g.ResizeObserver = FakeResizeObserver;",
+    'import { FakeResizeObserver } from "./my-own.js"; globalThis.ResizeObserver = FakeResizeObserver;',
+    "window.ResizeObserver = class {};",
+    "const g = globalThis as unknown as Record<string, unknown>; delete g.ResizeObserver;",
+    'Object.defineProperty(globalThis, "ResizeObserver", { value: Spy, configurable: true });',
+    't.mock.property(globalThis, "ResizeObserver", Spy);',
+  ]) {
+    it(`is: ${text}`, () => assert.ok(stands(text)));
+  }
+
+  for (const text of [
+    `${BASE_IMPORT} globalThis.ResizeObserver = FakeResizeObserver;`,
+    "const g = globalThis as unknown as Record<string, unknown>; const real = g.ResizeObserver; g.ResizeObserver = real;",
+    'const had = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver"); Object.defineProperty(globalThis, "ResizeObserver", had);',
+    "// globalThis.ResizeObserver = class {};",
+    "const doc = 'globalThis.ResizeObserver = class {};';",
+    "const ro = new ResizeObserver(cb); if (globalThis.ResizeObserver === real) {}",
+    "holder.ResizeObserver = Spy;",
+    "const RO = FakeResizeObserver.install(t); RO.fire({ width: 1 });",
+  ]) {
+    it(`is not: ${text}`, () => assert.ok(!stands(text)));
+  }
+});
+
+describe("giving elements a size by hand", () => {
+  const sizes = (text: string) => sizesByHand("x.test.tsx", text);
+
+  for (const text of [
+    'Object.defineProperty(Element.prototype, "getBoundingClientRect", { value: () => rect });',
+    'Object.defineProperty(HTMLElement.prototype, "clientHeight", { get: () => 270, configurable: true });',
+    "Element.prototype.getBoundingClientRect = function () { return rect; };",
+    "svg.getBoundingClientRect = () => rect;",
+    'Object.defineProperty(el, "offsetHeight", { get: () => px });',
+    't.mock.method(Element.prototype, "getBoundingClientRect", () => rect);',
+    't.mock.property(el, "scrollWidth", 5);',
+    'for (const [prop, px] of [["offsetHeight", 240], ["offsetWidth", 520]] as const) { Object.defineProperty(proto, prop, { get: () => px }); }',
+    "const props = { clientWidth: () => w }; for (const [n, get] of Object.entries(props)) Object.defineProperty(proto, n, { get });",
+  ]) {
+    it(`is: ${text}`, () => assert.ok(sizes(text)));
+  }
+
+  for (const text of [
+    "const w = el.clientWidth; const r = el.getBoundingClientRect(); if (box.scrollHeight > 3) {}",
+    'stubSizes({ clientWidth: 400, rect: { width: 1 } }, t); boxOf(svg, { clientHeight: 7 });',
+    'Object.defineProperty(drop, "dataTransfer", { value: dataTransfer });',
+    "Object.defineProperty(el, name, { value: 1 }); const w = el.clientWidth;",
+    "const frame = { getBoundingClientRect: () => ({ width: 320 }), offsetWidth: 1280 };",
+    "// Element.prototype.getBoundingClientRect = function () {};",
+    `const doc = 'el.clientWidth = 4; Object.defineProperty(el, "clientWidth", {})';`,
+    'mock.method(client, "get", stub);',
+  ]) {
+    it(`is not: ${text}`, () => assert.ok(!sizes(text)));
   }
 });
