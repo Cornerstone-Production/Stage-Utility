@@ -9,6 +9,7 @@
 // and persisted to disk, so a mid-service restart resumes the same record.
 
 import type { ServiceSplHistory, SplItemHistory, SplMetricsDTO } from "../types/stage.js";
+import { serviceDirName } from "./archive/archive-paths.js";
 import { rebuildSplRecord } from "./archive/rebuild.js";
 import { sampleArchive } from "./archive/sample-archive.js";
 import { addLeqSample, foldReading } from "./spl-leq.js";
@@ -30,6 +31,7 @@ import {
   type NewRecordContext,
   type RecorderStore,
 } from "./service-recorder.js";
+import { KeyedQueue } from "./write-queue.js";
 
 /** Max cadence for pushing the live record to viewers between item changes. */
 const LIVE_BROADCAST_MS = 5_000;
@@ -65,8 +67,8 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
   protected readonly persistDebounceMs = 60_000;
 
   private lastBroadcastAt = 0;
-  /** Every close's archive work so far, in order (see closeArchive). */
-  private archiveClosing: Promise<void> = Promise.resolve();
+  /** Each close's archive work, in order within one service's folder (see closeArchive). */
+  private readonly archiveClosing = new KeyedQueue();
 
   protected createRecord(ctx: NewRecordContext): ServiceSplHistory {
     return { ...ctx, meterId: null, metricKey: null, endedAt: null, items: [] };
@@ -256,9 +258,10 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
     if (!open) return;
     super.finalizeRecord(iso);
     const ctx = { serviceKey: open.serviceKey, serviceDate: open.serviceDate };
-    // Not awaited: this runs on the live tick. Chained, so a close, reopen and
-    // close again cannot land an older manifest over a newer one.
-    this.archiveClosing = this.archiveClosing.then(() => this.closeArchive(ctx)).catch((err: unknown) => {
+    // Not awaited: this runs on the live tick. In order within a folder, so a close,
+    // reopen and close again cannot land an older manifest over a newer one; apart from
+    // every other folder, so one whose write never answers holds up no other service.
+    this.archiveClosing.enqueue(serviceDirName(ctx.serviceKey, ctx.serviceDate), () => this.closeArchive(ctx)).catch((err: unknown) => {
       console.error(
         `[spl-recorder] could not write the archive manifest for ${scrub(ctx.serviceKey)} (${scrubCause(errorMessage(err))}); its rows are on disk and are read without it`,
       );

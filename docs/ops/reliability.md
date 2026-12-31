@@ -539,6 +539,13 @@ is never written over, and recording carries on beside it:
   failed. A failure of the machine rather than the file (out of file handles,
   memory or space) passes nothing over: that row is lost, and the next one
   tries the same file again.
+- **A raw CSV whose write never answers** holds up its own service and no
+  other: every other service is recorded and closed as usual. Its own later rows
+  for that file wait in memory. The server never opens the file a second time or
+  gives up on the write, so two writes cannot mix in it. The rows land once the
+  write answers; a stop or restart keeps them for the next start ([Stopping and
+  restarting](#stopping-and-restarting)). A disk that answers no write at all
+  holds up every service on it.
 - **Nothing is decided from the gap.** While any service record cannot be read,
   the data archive's export, inspect and import refuse (an import took that
   service for new and replaced it), and so does the History workbook; a
