@@ -870,7 +870,7 @@ for one here and in the table above before writing setup.
 | What the code wrote to the console, or a quiet one | `recordConsole` (`main/services/fixtures/console-record.ts`) |
 | A DOM, with or without React | `installDom`, `installRenderDom`, and `settle` to wait (`renderer/test-dom.ts`) |
 | What the app wraps a page in, and Testing Library | `appProviders` (`renderer/test-fixtures/app-providers.tsx`) |
-| The live stream, with pushes | `FakeEventSource` (`renderer/test-fixtures/fake-event-source.ts`) |
+| The live stream: pushes, and what was opened, listened to and closed, in order (`.last`, `.instances`, `.events`; a closed stream delivers nothing) | `FakeEventSource` (`renderer/test-fixtures/fake-event-source.ts`) |
 | A custom view with a layout object for each config given | `layoutView` (`renderer/test-fixtures/layout-view.ts`) |
 | What a ProVideoPlayer widget is handed, live or stale | `pvpView` (`renderer/test-fixtures/pvp-view.ts`) |
 

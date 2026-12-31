@@ -6,7 +6,9 @@
 // wrong or missing route could not turn them red. Eighty-two wrote out a History record's
 // identity, many of them cast past the type that would have named a missing field. About
 // four hundred took the console over at the levels each had thought of, and a line at any
-// other was seen by nobody. Thirty moved Date.now by hand, and some never put it back.
+// other was seen by nobody. Thirty moved Date.now by hand, and some never put it back. A
+// hundred and thirty gave the page an EventSource of their own, most of them one that
+// delivers nothing, and two did not have the CLOSED that api.ts reads off the real one.
 // BASES below is one entry per base: what doing its job by hand looks like, the module to
 // use instead, and the files that still do. A file not on the list fails, and so does a
 // line no longer needed.
@@ -63,7 +65,7 @@ const gives = (given: ts.Expression, name: string): boolean => ts.isObjectLitera
 /** Does the file replace the global `name`: an assignment to it, `mock.method` or `property`,
  *  `Object.defineProperty` or `Object.assign`, on the global or a name declared as it?
  *  With `anyMember`, does it replace a member of the global, whichever, instead? */
-function replacesGlobal(name: string, file: string, text: string, anyMember = false): boolean {
+function replacesGlobal(name: string, file: string, text: string, anyMember = false, isBase: (given: ts.Expression) => boolean = () => false): boolean {
   const owners = new Set(anyMember ? [name] : GLOBALS);
   const isOwner = (e: ts.Expression | undefined): boolean => {
     const b = e && bare(e);
@@ -84,16 +86,52 @@ function replacesGlobal(name: string, file: string, text: string, anyMember = fa
       file,
       (node) => {
         if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && isOwner(node.initializer)) owners.add(node.name.text);
-        if (ts.isBinaryExpression(node)) return node.operatorToken.kind === ts.SyntaxKind.EqualsToken && isTarget(node.left);
+        if (ts.isBinaryExpression(node)) return node.operatorToken.kind === ts.SyntaxKind.EqualsToken && isTarget(node.left) && !isBase(node.right);
         if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression) || !isOwner(node.arguments[0])) return false;
         const given = node.arguments[1];
-        if (["defineProperty", "method", "property"].includes(node.expression.name.text)) return isName(given);
+        if (["defineProperty", "method", "property"].includes(node.expression.name.text)) return isName(given) && !(node.arguments[2] && isBase(node.arguments[2]));
         if (node.expression.name.text !== "assign" || given === undefined) return false;
         return anyMember || gives(given, name);
       },
       text,
     ).length > 0
   );
+}
+
+const EVENT_SOURCE_BASE = /(^|\/)fake-event-source(\.js)?$/;
+
+/** Is this what a test hands the global EventSource without writing a stand-in: the
+ *  FakeEventSource it imported from the base, a descriptor or value read back off the
+ *  global to put it back after, or a descriptor whose `value` is one of those? */
+function isSharedStream(given: ts.Expression): boolean {
+  const e = bare(given);
+  if (ts.isObjectLiteralExpression(e)) {
+    const value = e.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "value");
+    return value !== undefined && isSharedStream(value.initializer);
+  }
+  if (!ts.isIdentifier(e)) return false;
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (ts.isImportSpecifier(n) && n.name.text === e.text) {
+      found ||= (n.propertyName ?? n.name).text === "FakeEventSource" && EVENT_SOURCE_BASE.test((n.parent.parent.parent.moduleSpecifier as ts.StringLiteral).text);
+    } else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === e.text && n.initializer) {
+      // `const real = g.EventSource` and `getOwnPropertyDescriptor(g, "EventSource")`: put back after.
+      const init = bare(n.initializer);
+      found ||= nameOf(init) === "EventSource" || (ts.isCallExpression(init) && lastName(init.expression) === "getOwnPropertyDescriptor");
+    } else if (ts.isBindingElement(n) && ts.isIdentifier(n.name) && n.name.text === e.text && (n.propertyName ?? n.name).getText() === "FakeEventSource") {
+      const imported = n.parent.parent.kind === ts.SyntaxKind.VariableDeclaration ? (n.parent.parent as ts.VariableDeclaration).initializer : undefined;
+      const call = imported && bare(ts.isAwaitExpression(imported) ? imported.expression : imported);
+      found ||= !!call && ts.isCallExpression(call) && call.expression.kind === ts.SyntaxKind.ImportKeyword && ts.isStringLiteralLike(call.arguments[0]) && EVENT_SOURCE_BASE.test(call.arguments[0].text);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(e.getSourceFile());
+  return found;
+}
+
+/** Does the file give the page an EventSource of its own, not the shared one? */
+function standsInForStream(file: string, text: string): boolean {
+  return replacesGlobal("EventSource", file, text, false, isSharedStream);
 }
 
 /** Does the file replace the console, or a method of it? */
@@ -268,6 +306,107 @@ const BASES: Base[] = [
       "renderer/test-dom.test.ts": "the test of installDom's own watcher: its stand-in keeps an act warning from the file's own watcher, and the recorder passes every line on",
       "renderer/test-dom.ts": "watches for React's act warnings and passes every line on",
     },
+  },
+  {
+    name: "the live stream",
+    use: "FakeEventSource in renderer/test-fixtures/fake-event-source.ts",
+    word: "EventSource",
+    byHandIn: standsInForStream,
+    byHand: [
+      "renderer/app/bar-editor.test.tsx",
+      "renderer/app/console-null-object.test.tsx",
+      "renderer/app/console-route.test.tsx",
+      "renderer/app/console-sidebar-list.test.tsx",
+      "renderer/app/home/button-press-sheet.test.tsx",
+      "renderer/app/home/card-frame-containing-block.test.tsx",
+      "renderer/app/home/home-card-ink.test.tsx",
+      "renderer/app/home/home-grid-rows.test.tsx",
+      "renderer/app/home/home-near-start.test.tsx",
+      "renderer/app/home/home-route-drag.test.tsx",
+      "renderer/app/home/home-route-press.test.tsx",
+      "renderer/app/home/home-route-saves.test.tsx",
+      "renderer/app/home/readiness-card-budget.test.tsx",
+      "renderer/app/home/recent-services-hover.test.tsx",
+      "renderer/app/mic-slots/mic-slots-page.test.tsx",
+      "renderer/app/shared-history-readonly.test.ts",
+      "renderer/app/shell-update-notices.test.tsx",
+      "renderer/app/sidebar-rail.test.tsx",
+      "renderer/app/update-notice-dismiss.test.tsx",
+      "renderer/app/update-notice-omissions.test.tsx",
+      "renderer/components/caption-colors-panel.test.tsx",
+      "renderer/components/editable-icon.test.tsx",
+      "renderer/components/integration-dialog-dismiss.test.tsx",
+      "renderer/components/integration-repeater-panels.test.tsx",
+      "renderer/components/integrations-panel-refresh.test.tsx",
+      "renderer/components/resi-devices-panel.test.tsx",
+      "renderer/components/sensource-zone-toggle.test.tsx",
+      "renderer/components/ui/color-field-in-dialog.test.tsx",
+      "renderer/components/ui/color-field-opacity-aria.test.tsx",
+      "renderer/components/ui/color-field-placement.test.tsx",
+      "renderer/components/ui/color-field-single.test.tsx",
+      "renderer/editor/editor-canvas-contrast.test.tsx",
+      "renderer/editor/inspector-live-label.test.tsx",
+      "renderer/editor/layout-editor-button-save.test.tsx",
+      "renderer/editor/layout-editor-group-write-fails.test.tsx",
+      "renderer/editor/layout-editor-late-history.test.tsx",
+      "renderer/editor/layout-editor-names.test.tsx",
+      "renderer/editor/layout-editor-save-undo.test.tsx",
+      "renderer/editor/layout-editor-shelf.test.tsx",
+      "renderer/editor/layout-editor-timer.test.tsx",
+      "renderer/editor/layout-editor-tree-edits.test.tsx",
+      "renderer/editor/unread-lists.test.tsx",
+      "renderer/lib/api-subscribe-order.test.ts",
+      "renderer/lib/poll-transport.test.ts",
+      "renderer/lib/public-mode-api.test.ts",
+      "renderer/lib/sse-fallback.test.ts",
+      "renderer/lib/sse-shared-worker.test.ts",
+      "renderer/lib/sse-subscribe.test.ts",
+      "renderer/lib/sse-worker-recovery.test.ts",
+      "renderer/main/baptism-timer-armed.test.tsx",
+      "renderer/main/baptism-timer-fields.test.tsx",
+      "renderer/main/button-label.test.tsx",
+      "renderer/main/calendar-clock.test.tsx",
+      "renderer/main/calendar-view.test.tsx",
+      "renderer/main/card-toggle-parity.test.tsx",
+      "renderer/main/charger-battery-object.test.tsx",
+      "renderer/main/controls-send-only-when-live.test.tsx",
+      "renderer/main/cue-button.test.tsx",
+      "renderer/main/display-clock.test.tsx",
+      "renderer/main/display-presence-wiring.test.tsx",
+      "renderer/main/home-card-clickable.test.tsx",
+      "renderer/main/home-scores-pin.test.tsx",
+      "renderer/main/layout-letterbox-photo.test.tsx",
+      "renderer/main/layout-photo-follows-scale.test.tsx",
+      "renderer/main/lyrics-live-data.test.tsx",
+      "renderer/main/lyrics-render.test.tsx",
+      "renderer/main/no-resize-observer.test.tsx",
+      "renderer/main/people-panel-fit.test.tsx",
+      "renderer/main/stage-view-preview-live.test.tsx",
+      "renderer/main/streaming-widget-surface.test.tsx",
+      "renderer/main/timer-live-data.test.tsx",
+      "renderer/main/timer-render.test.tsx",
+      "renderer/main/timer-saved-layouts.test.tsx",
+      "renderer/main/unconverted-button.test.tsx",
+      "renderer/main/use-plan-checklist.test.tsx",
+      "renderer/main/use-stage-state.test.tsx",
+      "renderer/main/wall-clock-hour-cycle.test.tsx",
+      "renderer/main/wall-status-unknown.test.tsx",
+      "renderer/main/wireless-mute-surface.test.tsx",
+      "renderer/settings/sections/branding-colour-page-leave.test.tsx",
+      "renderer/settings/sections/branding-section.test.tsx",
+      "renderer/settings/sections/companion-cue-access.test.tsx",
+      "renderer/settings/sections/companion-token-guards.test.tsx",
+      "renderer/settings/sections/history-list-rows.test.tsx",
+      "renderer/settings/sections/history-rebuild-from-raw.test.tsx",
+      "renderer/settings/sections/history-service-url.test.tsx",
+      "renderer/settings/sections/icon-key.test.tsx",
+      "renderer/settings/sections/update-lock-affordance.test.tsx",
+      "renderer/settings/sections/whats-new.test.tsx",
+      "renderer/test-dom.test.ts",
+      "renderer/test-dom.ts",
+      "renderer/test-fixtures/integrations-harness.tsx",
+    ],
+    exceptions: {},
   },
   {
     name: "a temporary folder",
@@ -587,5 +726,39 @@ describe("writing out a history record by hand", () => {
     `interface R { serviceKey: string; serviceTypeId: string; planId: string; planTitle: string; serviceDate: string }`,
   ]) {
     it(`is not: ${text}`, () => assert.ok(!writesRecord("x.test.ts", text)));
+  }
+});
+
+describe("giving the page a stream by hand", () => {
+  const stands = (text: string) => standsInForStream("x.test.tsx", text);
+  const BASE_IMPORT = 'import { FakeEventSource } from "../test-fixtures/fake-event-source.js";';
+
+  for (const text of [
+    "(globalThis as unknown as { EventSource: unknown }).EventSource = class {};",
+    "class StubEventSource {} (globalThis as { EventSource?: unknown }).EventSource = StubEventSource;",
+    "const g = globalThis as unknown as Record<string, unknown>; g.EventSource = class { close() {} };",
+    'import { NoStream } from "../test-fixtures/no-stream.js"; globalThis.EventSource = NoStream;',
+    "class FakeEventSource {} globalThis.EventSource = FakeEventSource;",
+    'import { FakeEventSource } from "./my-own-stream.js"; globalThis.EventSource = FakeEventSource;',
+    'Object.defineProperty(globalThis, "EventSource", { value: Sentinel, configurable: true });',
+    't.mock.property(globalThis, "EventSource", Quiet);',
+    "const g = globalThis; const h = g!; test('x', () => { h.EventSource = Quiet; });",
+  ]) {
+    it(`is: ${text}`, () => assert.ok(stands(text)));
+  }
+
+  for (const text of [
+    `${BASE_IMPORT} (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;`,
+    'import { FakeEventSource as Stream } from "../../test-fixtures/fake-event-source.js"; globalThis.EventSource = Stream;',
+    'const { FakeEventSource } = await import("../test-fixtures/fake-event-source.js"); globalThis.EventSource = FakeEventSource;',
+    `${BASE_IMPORT} Object.defineProperty(globalThis, "EventSource", { value: FakeEventSource, configurable: true });`,
+    "const g = globalThis as unknown as Record<string, unknown>; const real = g.EventSource; g.EventSource = real;",
+    'const g = globalThis; const had = Object.getOwnPropertyDescriptor(g, "EventSource"); Object.defineProperty(g, "EventSource", had);',
+    "// globalThis.EventSource = class {};",
+    "const doc = 'globalThis.EventSource = class {};';",
+    "const es = new EventSource(url); if (globalThis.EventSource === real) {}",
+    "holder.EventSource = Quiet;",
+  ]) {
+    it(`is not: ${text}`, () => assert.ok(!stands(text)));
   }
 });
