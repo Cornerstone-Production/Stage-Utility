@@ -223,7 +223,7 @@ export class MergeRun {
     readonly names?: readonly [string, string],
   ) {}
 
-  /** The kinds this run moved whole, and those with a file still to move. */
+  /** The kinds with no file left to move once this run had moved its own, and those with one left, though others of theirs may have moved. */
   kinds(): { moved: string[]; notMoved: string[] } {
     const kinds = (files: FileMove[]) => [...new Set(files.map((f) => f.base))];
     const notMoved = kinds(this.plan.filter((f) => !f.moved));

@@ -23,8 +23,9 @@ export function alreadyInSentence(from: string, into: string, kinds: readonly st
 
 /**
  * What a merge of `from` into `into` that stopped part-way says about where each
- * kind is, without its cause. `moved` is what the run that stopped moved: a run
- * after an earlier stop does not know what that one had. Null when a list names a
+ * kind is, without its cause. `moved` is each kind whose last file that run moved: a
+ * run after an earlier stop does not know what that one had. A kind in `notMoved` has
+ * a file left, and may have most of its rows in `into`. Null when a list names a
  * kind this does not know: the caller says something else rather than a sentence
  * with a hole in it.
  */
@@ -37,6 +38,6 @@ export function mergeStoppedSentence(from: string, into: string, { moved, notMov
   return (
     `The merge of "${from}" into "${into}" stopped part-way. ` +
     (moved.length > 0 ? `Moved to "${into}": ${names(moved)}. ` : "") +
-    `Not moved yet: ${names(notMoved)}. Press Merge again to finish it.`
+    `Not all moved yet: ${names(notMoved)}. Press Merge again to finish it.`
   );
 }

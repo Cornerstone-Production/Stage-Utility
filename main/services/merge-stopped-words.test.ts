@@ -9,7 +9,7 @@ import { alreadyInSentence, mergeStoppedSentence } from "./merge-stopped-words.j
 test("some kinds moved and a retry is clean", () => {
   assert.equal(
     mergeStoppedSentence("A", "T", { moved: ["spl", "attendance"], notMoved: ["events", "baptism"] }),
-    'The merge of "A" into "T" stopped part-way. Moved to "T": the sound levels and the attendance counts. Not moved yet: the item timings and the baptism timings. Press Merge again to finish it.',
+    'The merge of "A" into "T" stopped part-way. Moved to "T": the sound levels and the attendance counts. Not all moved yet: the item timings and the baptism timings. Press Merge again to finish it.',
   );
 });
 
@@ -20,10 +20,10 @@ test("every kind moved and only the folder is left", () => {
   );
 });
 
-test("nothing had moved whole: it says only what is left", () => {
+test("no kind had moved whole: it says which are not all moved, and never that none of one moved", () => {
   assert.equal(
     mergeStoppedSentence("A", "T", { moved: [], notMoved: ["spl", "attendance"] }),
-    'The merge of "A" into "T" stopped part-way. Not moved yet: the sound levels and the attendance counts. Press Merge again to finish it.',
+    'The merge of "A" into "T" stopped part-way. Not all moved yet: the sound levels and the attendance counts. Press Merge again to finish it.',
   );
 });
 

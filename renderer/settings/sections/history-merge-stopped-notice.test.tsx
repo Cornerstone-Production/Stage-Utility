@@ -1,5 +1,5 @@
 // A History merge that stopped part-way answers 500 with the code
-// "merge-stopped-part-way", the kinds moved and not moved, and
+// "merge-stopped-part-way", the kinds all moved and not all moved, and
 // the cause. The page says it in the names it shows for the two recordings (the
 // merge picker's, a time added when both share one), in the server's own words
 // (mergeStoppedSentence), and keeps it up until it is dismissed: it is read
@@ -38,7 +38,7 @@ const CAUSE = "The server is not allowed to use its data folder. The log page ha
 /** The server's sentence for case A, keys and all, as the reply's `error` carries it. */
 const SERVER_A =
   `The merge of "${SOURCE}" into "${TARGET}" stopped part-way. Moved to "${TARGET}": the sound levels. ` +
-  `Not moved yet: the attendance counts, the item timings and the baptism timings. Press Merge again to finish it. ${CAUSE}`;
+  `Not all moved yet: the attendance counts, the item timings and the baptism timings. Press Merge again to finish it. ${CAUSE}`;
 const replyA = { error: SERVER_A, code: "merge-stopped-part-way", moved: ["spl"], inBoth: [], notMoved: ["attendance", "events", "baptism"], cause: CAUSE };
 
 let outcome: { status: number; body: unknown };
@@ -127,7 +127,7 @@ describe("what the History page shows when a merge fails", () => {
     assert.equal(
       notice(),
       'The merge of "Early Service" into "Evening" stopped part-way. Moved to "Evening": the sound levels. ' +
-        `Not moved yet: the attendance counts, the item timings and the baptism timings. Press Merge again to finish it. ${CAUSE}`,
+        `Not all moved yet: the attendance counts, the item timings and the baptism timings. Press Merge again to finish it. ${CAUSE}`,
     );
     assert.ok(!notice().includes(SOURCE) && !notice().includes(TARGET), "the notice names a recording by its key");
     advance(60_000);
@@ -146,7 +146,7 @@ describe("what the History page shows when a merge fails", () => {
     assert.equal(
       notice(),
       'The merge of "Early Service" into "Evening" stopped part-way. Moved to "Evening": the sound levels and the attendance counts. ' +
-        "Not moved yet: the item timings and the baptism timings. Press Merge again to finish it. " +
+        "Not all moved yet: the item timings and the baptism timings. Press Merge again to finish it. " +
         CAUSE,
     );
   });

@@ -514,9 +514,9 @@ listed until all of it has moved. A merge can stop anywhere on the way: a file t
 will not move, a full disk, a restart, a power cut. Each row is then in one folder or
 the other, and **pressing Merge again, on the same recording into the same one,
 finishes it**, with every row once, however often it stopped. The reply and a
-`[history]` line say which kinds had moved and which had not; the History page keeps
-that notice up until it is dismissed. If not even the first file could be moved,
-nothing has changed and nothing is left to finish.
+`[history]` line say which kinds have all moved and which have a file still to move;
+the History page keeps that notice up until it is dismissed. If not even the first
+file could be moved, nothing has changed and nothing is left to finish.
 
 `history-merges.json` in the data directory remembers which merges began and which
 finished. While one is part-way, both its recordings are locked to everything that

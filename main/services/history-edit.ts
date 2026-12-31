@@ -1728,7 +1728,7 @@ async function mergeStopped(sourceKey: string, targetKey: string, run: MergeRun,
   if (told instanceof MergeStoppedPartWay) {
     console.error(
       `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)} stopped part-way through the raw samples: ` +
-        `moved [${scrub(told.moved.join(", ") || "none")}], not moved [${scrub(told.notMoved.join(", ") || "none")}]: ${scrubCause(errorMessage(err))}`,
+        `moved [${scrub(told.moved.join(", ") || "none")}], not all moved [${scrub(told.notMoved.join(", ") || "none")}]: ${scrubCause(errorMessage(err))}`,
     );
   }
   // Not after a stop by the hold: the disk was not answering, and this would wait for it.

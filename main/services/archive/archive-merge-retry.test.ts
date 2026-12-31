@@ -109,14 +109,14 @@ const STOPS: Stop[] = [
   {
     name: "A's second sound file cannot be moved",
     first: failing("rename A/spl.2.csv -> T/spl.102.csv", "EIO"),
-    says: `The merge of "A" into "T" stopped part-way. Not moved yet: the sound levels, the attendance counts, the item timings and the baptism timings. Press Merge again to finish it. spl.2.csv ${FOLDER} (EIO).`,
+    says: `The merge of "A" into "T" stopped part-way. Not all moved yet: the sound levels, the attendance counts, the item timings and the baptism timings. Press Merge again to finish it. spl.2.csv ${FOLDER} (EIO).`,
     kinds: { moved: [], notMoved: ALL },
     aLeft: ["attendance.csv", "baptism.csv", "events.csv", "spl.2.csv"], recordsLeft: RECORDS,
   },
   {
     name: "A's item timings cannot be moved",
     first: failing("rename A/events.csv -> T/events.101.csv", "EBUSY"),
-    says: `The merge of "A" into "T" stopped part-way. Moved to "T": the sound levels and the attendance counts. Not moved yet: the item timings and the baptism timings. Press Merge again to finish it. events.csv ${FOLDER} (EBUSY).`,
+    says: `The merge of "A" into "T" stopped part-way. Moved to "T": the sound levels and the attendance counts. Not all moved yet: the item timings and the baptism timings. Press Merge again to finish it. events.csv ${FOLDER} (EBUSY).`,
     kinds: { moved: ["spl", "attendance"], notMoved: ["events", "baptism"] },
     aLeft: ["baptism.csv", "events.csv"], recordsLeft: RECORDS,
   },
@@ -162,7 +162,9 @@ for (const [i, stop] of STOPS.entries()) {
     assert.deepEqual([first.status, first.message], [500, says]);
     // `inBoth` stays in the reply, always empty, for a page loaded before the update.
     assert.deepEqual([first.moved, first.inBoth, first.notMoved], stop.kinds ? [stop.kinds.moved, [], stop.kinds.notMoved] : [undefined, undefined, undefined]);
-    assert.equal(said.matching(`[history] merge of ${a} into ${into} stopped part-way through the raw samples: moved [`).length, stop.kinds ? 1 : 0, said.text().join("\n"));
+    const { moved = [], notMoved = [] } = stop.kinds ?? {};
+    const logged = `[history] merge of ${a} into ${into} stopped part-way through the raw samples: moved [${moved.join(", ") || "none"}], not all moved [${notMoved.join(", ") || "none"}]: `;
+    assert.equal(said.matching(logged).length, stop.kinds ? 1 : 0, said.text().join("\n"));
     assert.deepEqual([await names(a), await recordsOf(a), await marksOnDisk().then((m) => m.at(-1))], [stop.aLeft, stop.recordsLeft, `${a} into ${into}: started`]);
     assert.deepEqual(await rowsIn(a, into), want, "after the stop");
     await assert.rejects(fsp.access(exitRowsFile()), "a failed merge left rows for the next start");
@@ -176,6 +178,31 @@ for (const [i, stop] of STOPS.entries()) {
     assert.deepEqual([(await serviceTimelineStore.get(into))?.items.length, (await splHistoryStore.get(into))?.items.length, (await attendanceStore.get(into))?.samples.length], [2, 2, 2]);
   });
 }
+
+// Two sound files, one in each folder after the first stop: a press after it plans only
+// what is left, and what it says of the sound has to be true of both files.
+test("a kind with one file moved and one not is said as not all moved by every press, and as moved once its last file has", async (t) => {
+  const said = recordConsole(t);
+  await recorded("ka", 20);
+  await recorded("kt", 0);
+  const want = await rowsIn("ka", "kt");
+  const told = async (file: string, to: string) => {
+    const { message, moved, notMoved } = await failing(`rename A/${file} -> T/${to}`, "EBUSY")("ka", "kt");
+    return [message!.replace(/ Press Merge again.*/, ""), moved, notMoved];
+  };
+  const split = ['The merge of "ka" into "kt" stopped part-way. Not all moved yet: the sound levels, the attendance counts, the item timings and the baptism timings.', [], ALL];
+  assert.deepEqual(await told("spl.2.csv", "spl.102.csv"), split, "the first press");
+  assert.deepEqual([(await names("ka")).filter((n) => n.startsWith("spl")), (await names("kt")).includes("spl.101.csv")], [["spl.2.csv"], true], "setup: one sound file in each folder");
+  assert.deepEqual(await told("spl.2.csv", "spl.102.csv"), split, "a press that moved nothing");
+  assert.deepEqual(await told("attendance.csv", "attendance.101.csv"), [
+    'The merge of "ka" into "kt" stopped part-way. Moved to "kt": the sound levels. Not all moved yet: the attendance counts, the item timings and the baptism timings.',
+    ["spl"],
+    ["attendance", "events", "baptism"],
+  ], "a press that moved the last sound file");
+  assert.equal(said.matching("moved [none], not all moved [spl, attendance, events, baptism]").length, 2);
+  assert.equal((await merge("ka", "kt")).status, 200);
+  assert.deepEqual(await rowsIn("kt"), want);
+});
 
 // Every call the merge makes to the two folders and to its marks file, failing once each,
 // before it acts and after. The calls are listed, so one added to the merge is a line here
