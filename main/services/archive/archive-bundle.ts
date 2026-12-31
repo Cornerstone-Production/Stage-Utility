@@ -317,6 +317,22 @@ export async function buildArchive(): Promise<Uint8Array> {
  * rather than on the day they restore from it.
  */
 export async function exportArchive(): Promise<{ zip: Uint8Array; findings: string[] }> {
+  const files = await oneArchiveWriteAtATime(readForExport);
+  // zipSync takes an object: one with no prototype, since entry names come from disk.
+  const entries: Record<string, Uint8Array> = Object.create(null);
+  for (const [name, bytes] of files) entries[name] = bytes;
+  const zip = zipSync(entries, { level: 6 });
+  const findings = exportFindings(files);
+  for (const f of findings) console.warn(`[archive] export: ${scrub(f, 600)}`);
+  return { zip, findings };
+}
+
+/**
+ * Every file of an export. In turn with the History changes: beside a merge, the
+ * rows it was moving were in neither folder as this read them, or a file it had
+ * listed was gone. Its turn is the reads alone: packing touches no record.
+ */
+async function readForExport(): Promise<Map<string, Uint8Array>> {
   // A Map: entry names come from file names on disk, which an import wrote.
   const files = new Map<string, Uint8Array>();
   await readDirInto(archiveRoot(), "archive/", files);
@@ -355,14 +371,7 @@ export async function exportArchive(): Promise<{ zip: Uint8Array; findings: stri
     services,
   };
   files.set("manifest.json", strToU8(JSON.stringify(manifest, null, 2)));
-
-  // zipSync takes an object: one with no prototype, for the same reason.
-  const entries: Record<string, Uint8Array> = Object.create(null);
-  for (const [name, bytes] of files) entries[name] = bytes;
-  const zip = zipSync(entries, { level: 6 });
-  const findings = exportFindings(files);
-  for (const f of findings) console.warn(`[archive] export: ${scrub(f, 600)}`);
-  return { zip, findings };
+  return files;
 }
 
 /**

@@ -231,7 +231,9 @@ import runs is left out the same way, unless the import had already begun
 writing it: its rows then wait for its raw files and are written after them
 (above).
 
-An import waits for a History edit or merge already in progress.
+An import or an export waits for a History edit or merge already in progress, and
+one started while an export reads waits for it, so an archive never misses rows a
+merge was moving.
 While it runs, from the upload to the end, a History edit or merge, a Baptisms
 **Rebuild from raw**, or a second import, is refused at once with `409` "An archive import is running. Try again
 when it finishes." rather than waiting behind it.
