@@ -14,6 +14,7 @@ const teardown = installRenderDom();
 
 const { render, screen, fireEvent, within } = await appProviders();
 const { DataArchivePanel } = await import("./data-archive-panel.js");
+const { toast } = await import("../../components/ui/toast.js");
 
 after(teardown);
 
@@ -592,3 +593,26 @@ for (const [what, outcome, said] of [
     assert.ok(bodyText().includes(said), bodyText());
   });
 }
+
+// Up to a dozen lines, and some of it said nowhere else on the page: a toast that runs out in
+// four seconds was gone before it was read.
+test("an import that left something to do or to look for says so until it is dismissed", async (t) => {
+  const said: (boolean | undefined)[] = [];
+  const show = toast.error;
+  t.mock.method(toast, "error", (message: string, opts?: { sticky?: boolean }) => {
+    said.push(opts?.sticky);
+    show(message, opts);
+  });
+  const outcomes = [
+    { rawFilesFailed: [{ file: "a/spl.csv", reason: "ENOSPC" }] },
+    { stoppedServices: ["t"] },
+    { gapRepairFailed: "ENOSPC" },
+    { recordsFlagged: [{ key: "a", reason: "odd" }] },
+    { leftoversSetAside: [leftover("Morning", 2)] },
+  ];
+  for (const outcome of outcomes) {
+    stubWith(PLAN, { ...DONE, ...outcome });
+    await mergeAll();
+  }
+  assert.deepEqual(said, outcomes.map(() => true));
+});

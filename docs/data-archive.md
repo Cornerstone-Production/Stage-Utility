@@ -390,6 +390,9 @@ arrives with sound-level readings and neither is kept but does not appear there.
 import says how many, in its result, and on an `[archive]` line; it says nothing when
 there are none.
 
+When an import left something undone, left a service out or put a file aside, what it says
+stays on screen until it is dismissed.
+
 Importing the same archive twice changes nothing. Every file is read and validated
 before anything is written, so a corrupt archive cannot leave a half-imported year.
 

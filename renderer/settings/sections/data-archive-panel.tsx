@@ -204,6 +204,9 @@ function serviceNames(services: Pick<ServiceMeta, "serviceKey" | "label">[]): st
   return [...new Set(services.map((s) => `"${s.label ?? s.serviceKey}"`))].join(" and ");
 }
 
+/** What an import left undone, or put where someone has to look: too long for a toast that runs out, so it stays until dismissed. */
+const keepOnScreen = (message: string) => toast.error(message, { sticky: true });
+
 export function DataArchivePanel() {
   const fileRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<{ file: File; plan: ImportPlan } | null>(null);
@@ -328,7 +331,7 @@ export function DataArchivePanel() {
         (leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "") +
         (mergedLeft.length > 0 ? ` Left ${plural(mergedLeft.length, "file")} of readings from an earlier merge in ${serviceNames(mergedLeft)}${twice > 0 ? `; ${plural(twice, "reading")} may show twice` : ""}.` : "");
       if (failed.length > 0) {
-        toast.error(
+        keepOnScreen(
           `Import finished, but ${plural(failed.length, "raw sample file")} could not be written ` +
             `(${failed[0].reason}). The services are here; their samples are not. Check disk space, ` +
             `then import again — keep the file.` +
@@ -351,7 +354,7 @@ export function DataArchivePanel() {
             checkNote,
         );
       } else if (stopNote) {
-        toast.error(
+        keepOnScreen(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but` +
             stopNote +
             (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : "") +
@@ -363,19 +366,19 @@ export function DataArchivePanel() {
         );
       } else if (body.gapRepairFailed) {
         // The records landed; filling a length a crash left out in them did not.
-        toast.error(
+        keepOnScreen(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but a length a crash left out in them ` +
             `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote,
         );
       } else if (body.recordsFlagged?.length) {
-        toast.error(
+        keepOnScreen(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}. ${plural(body.recordsFlagged.length, "record")} ` +
             `in the file ${body.recordsFlagged.length === 1 ? "holds" : "hold"} a value this app does not expect and ` +
             `${body.recordsFlagged.length === 1 ? "was" : "were"} stored as ${body.recordsFlagged.length === 1 ? "it" : "they"} came ` +
             `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote,
         );
       } else if (leftOutNote || notToldNote || checkNote) {
-        toast.error(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote);
+        keepOnScreen(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote);
       } else if (correctionsNote) {
         toast.info(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + splNote + correctionsNote);
       } else {
