@@ -188,7 +188,7 @@ test("a backup that fails halfway leaves no short file named like a good one", a
   assert.deepEqual(await fs.readdir(dir).catch(() => [] as string[]), before, "a torn file or its scratch was left");
 });
 
-test("a backup whose archive fails partway through packing writes nothing and removes nothing", async (t) => {
+test("a backup whose archive fails partway through packing writes nothing and removes nothing, and the next one is made", { timeout: 20_000 }, async (t) => {
   const { backupScheduler } = await import("./backup-scheduler.js");
   recordConsole(t);
   const dir = scratchDir(t);
@@ -206,6 +206,10 @@ test("a backup whose archive fails partway through packing writes nothing and re
   assert.equal(packed, 3, "the packing was not reached, or went on past its failure");
   assert.match(after.lastError ?? "", /Z_MEM_ERROR/);
   assert.deepEqual(await fs.readdir(dir), before);
+
+  // The next one waits for the last packing to be over, and a failed one is.
+  packingFails = () => false;
+  assert.equal((await backupScheduler.runNow()).lastError, null);
 });
 
 // ── What a failed run leaves for the Settings page ─────────────────────────
@@ -220,12 +224,14 @@ test("a failed run stores a sentence in lastError, not the error's own text nami
   await backupScheduler.setSchedule({ enabled: false, destination });
   backupScheduler.stop();
 
+  const { lastRunAt } = await backupScheduler.getSchedule();
+
   const after = await backupScheduler.runNow();
 
   assert.ok(after.lastError, "the failed run left no lastError");
   assert.ok(!after.lastError.includes(destination), `lastError names the destination: ${after.lastError}`);
   assert.ok(!after.lastError.includes(dataDir), `lastError names the data folder: ${after.lastError}`);
-  assert.equal(after.lastRunAt, null, "a failed run must not advance lastRunAt");
+  assert.equal(after.lastRunAt, lastRunAt, "a failed run must not advance lastRunAt");
 });
 
 // ── A run and the schedule beside it ───────────────────────────────────────
