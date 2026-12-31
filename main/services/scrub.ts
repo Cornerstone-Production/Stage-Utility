@@ -356,13 +356,15 @@ const bareReach = (plain: string): "none" | "word" | "line" => (LINE_NAME.test(p
 const VALUE_START = /(?:(\\*["'`])?[ \t]*:[ \t]*|(=|[ \t]+=(?![=>])[ \t]*|%(?:25)*3D)|(\\*["'`])[ \t]*,[ \t]*(?=\\*["'`]))(?:(\\*)(["'`]))?((?:(?:x-)?bearer|basic)[ \t]+)?/iy;
 /** An SRT stream id's `publish:<path>:<user>:` or `read:`, before the password. */
 const STREAMID_LOGIN = /=(?:publish|read)(?:(?::|%3A)[^:&;\s'"%]*){2}(?::|%3A)/iy;
+/** The next item of a JSON list: one in quotes, on this line or the next, or a bare one on this. */
+const LIST_ITEM = /[\s,]*(\\*)(["'`])|[ \t,]*[^\s,\]]+/y;
 const LINE = /[^\r\n]*/y;
 /** To a space, `&`, or a quote that closes the text the word is in; any other quote is the value's. */
 const WORD = /(?:[^ \t\r\n\f\v&"'`]+|["'`](?![ \t\r\n\f\v,;:.)\]}>"'`\\]|$))*/y;
 /** The same after a percent-encoded `=`, where `%26` is the `&`. */
 const ENCODED_WORD = /(?:%(?!(?:25)*26)|[^ \t\r\n\f\v&"'`%]+|["'`](?![ \t\r\n\f\v,;:.)\]}>"'`\\]|$))*/y;
-/** A JSON value with no quotes: a list whole; `null`, `true`, `false` and an object stay. */
-const BARE_JSON = /\[[^\]\r\n]*|(?!null\b|true\b|false\b|\{)[^\s,}\]]+|/y;
+/** A JSON value with no quotes that is no list; `null`, `true`, `false` and an object stay. */
+const BARE_JSON = /(?!null\b|true\b|false\b|\{)[^\s,}\]]+|/y;
 
 /** Longer than any credential's name. */
 const MAX_NAME = 64;
@@ -377,6 +379,21 @@ function closingQuote(text: string, from: number, quote: string, depth: number):
     run = text[i] === "\\" ? run + 1 : 0;
   }
   return i;
+}
+
+/** Where the JSON list that opens at `from` closes, read item by item: a `]` or a line break in
+ *  or between quoted items is not its end. */
+function listEnd(text: string, from: number): number {
+  let to = from + 1;
+  for (;;) {
+    LIST_ITEM.lastIndex = to;
+    const item = LIST_ITEM.exec(text);
+    if (!item) return to;
+    to = LIST_ITEM.lastIndex;
+    if (!item[2]) continue;
+    to = closingQuote(text, to, item[2], item[1]!.length);
+    if (text[to] === "\\" || text[to] === item[2]) to += item[1]!.length + 1;
+  }
 }
 
 /** Where a value with no quotes ends: its WORD, less the punctuation that closes it. A git
@@ -427,6 +444,7 @@ function namedCuts(text: string): Cut[] {
     const plain = plainName(name);
     const bare = bareReach(plain);
     if (quote) to = closingQuote(text, from, quote, slashes.length);
+    else if (nameQuote && text[from] === "[") to = listEnd(text, from);
     else if (nameQuote) {
       if (from >= inJson) to = inJson = endOf(BARE_JSON, text, from);
     } else if (!scheme && bare === "line" && !equals) to = endOf(LINE, text, from);

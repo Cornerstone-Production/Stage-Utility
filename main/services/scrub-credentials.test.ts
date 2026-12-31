@@ -52,6 +52,9 @@ const ROWS: Row[] = [
   { name: "JSON header", input: `{"status":401,"authorization":"Bearer ${SECRET}","host":"example.com"}`, expected: '{"status":401,"authorization":"Bearer <redacted>","host":"example.com"}', secrets: [SECRET] },
   { name: "JSON key", input: `{"access_token": "${SECRET}", "expires_in": 3600}`, expected: '{"access_token": "<redacted>", "expires_in": 3600}', secrets: [SECRET] },
   { name: "JSON key, a list", input: `{"set-cookie":["a=${SECRET}1","b=${SECRET}2"],"status":200}`, expected: '{"set-cookie":<redacted>],"status":200}', secrets: [SECRET] },
+  { name: "JSON key, a list over several lines", input: `{\n  "set-cookie": [\n    "a=${SECRET}1",\n    "b=${SECRET}2"\n  ],\n  "status": 200\n}`, expected: '{\n  "set-cookie": <redacted>\n  ],\n  "status": 200\n}', secrets: [SECRET] },
+  { name: "JSON key, a list that never closes", input: `{"set-cookie":["a=${SECRET}\nnext line ] here`, expected: '{"set-cookie":<redacted>\nnext line ] here', secrets: [SECRET] },
+  { name: "JSON key, a list with a ] in a value", input: `{"set-cookie":["a=[1]${SECRET}1","b=${SECRET}2"],"status":200}`, expected: '{"set-cookie":<redacted>],"status":200}', secrets: [SECRET] },
   { name: "JSON key, a number", input: '{"password":90210,"port":4455}', expected: '{"password":<redacted>,"port":4455}', secrets: ["90210"] },
   { name: "JSON key, a quote and a backslash in the value", input: '{"password":"S3\\"CRET\\\\","port":4455}', expected: '{"password":"<redacted>","port":4455}', secrets: ["S3", "CRET"] },
   { name: "JSON key, as Node prints an object", input: `{ clientSecret: '${SECRET}', port: 4455 }`, expected: "{ clientSecret: '<redacted>', port: 4455 }", secrets: [SECRET] },
@@ -63,6 +66,7 @@ const ROWS: Row[] = [
   { name: "JSON string holding a header", input: `{"sent":"GET / HTTP/1.1\\r\\nAuthorization: Bearer ${SECRET}"}`, expected: '{"sent":"GET / HTTP/1.1\\r\\nAuthorization: Bearer <redacted>"}', secrets: [SECRET] },
   { name: "JSON string holding a query, & escaped", input: `{"url":"https://example.com/x?a=1\\u0026token=${SECRET}"}`, expected: '{"url":"https://example.com/x?a=1\\u0026token=<redacted>"}', secrets: [SECRET] },
   { name: "JSON string holding JSON", input: `{"body":"{\\"token\\":\\"${SECRET}\\",\\"port\\":1}"}`, expected: '{"body":"{\\"token\\":\\"<redacted>\\",\\"port\\":1}"}', secrets: [SECRET] },
+  { name: "JSON string holding JSON, a list with a ] in a value", input: `{"body":"{\\"set-cookie\\":[\\"a=[1]${SECRET}1\\",\\"b=${SECRET}2\\"],\\"port\\":1}"}`, expected: '{"body":"{\\"set-cookie\\":<redacted>],\\"port\\":1}"}', secrets: [SECRET] },
   { name: "JSON-escaped URL", input: `{"remote":"https:\\/\\/user:${SECRET}@example.com\\/o\\/r.git","status":403}`, expected: '{"remote":"https:\\/\\/example.com\\/o\\/r.git","status":403}', secrets: [SECRET] },
   { name: "JSON-escaped URL, escaped twice", input: `https:\\\\/\\\\/user:${SECRET}@example.com\\\\/x`, expected: 'https:\\\\/\\\\/example.com\\\\/x', secrets: [SECRET] },
   { name: "JSON-escaped URL, no credential", input: '{"remote":"https:\\/\\/example.com\\/o\\/r.git"}', expected: '{"remote":"https:\\/\\/example.com\\/o\\/r.git"}', secrets: [] },
@@ -342,6 +346,7 @@ test("withoutCredentials, scrub: 1 MB of adversarial text in well under 500 ms e
     "token".repeat(MB / 5), "token ".repeat(MB / 6), "token=".repeat(MB / 6), "token= ".repeat(MB / 7), '"token":'.repeat(MB / 8), "token:Bearer ".repeat(MB / 13), "token" + " ".repeat(MB), "token=" + "a".repeat(MB), "token=" + "'a".repeat(MB / 2), "token=" + ";".repeat(MB), 'token="' + "a".repeat(MB), 'token="a\n'.repeat(MB / 9), '"cookie":['.repeat(MB / 10), "cookie:\n".repeat(MB / 8), "x-access-token:@&".repeat(MB / 17), "x-access-token:" + "@".repeat(MB),
     "GITHUB_TOKEN=".repeat(MB / 13), '"cookie":a'.repeat(MB / 10), 
     "token%3Da%26".repeat(MB / 12), "token%3D".repeat(MB / 8), "token = ".repeat(MB / 8), "token" + " ".repeat(MB) + "=", "streamid=publish:a:b:".repeat(MB / 21), '"cookie","'.repeat(MB / 10), 
+    '"cookie":[\n"a",'.repeat(MB / 15), '"cookie":["' + '",\n"'.repeat(MB / 5), 
     "\\".repeat(MB), "/" + "\\".repeat(MB), "\\/".repeat(MB / 2), "\\/\\/a@b".repeat(MB / 7), "https:/".repeat(MB / 7), "https:\\/\\/h" + "\\".repeat(MB), "a@b\\".repeat(MB / 4), "token" + "\\".repeat(MB)];
   for (const text of inputs) {
     for (const [fn, f] of [["withoutCredentials", withoutCredentials], ["scrub", (x: string) => scrub(x, 100_000)]] as const) {
