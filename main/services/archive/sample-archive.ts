@@ -26,7 +26,7 @@ import { atomicWrite, isWriteTempName, syncDirectory } from "../write-queue.js";
 import { archiveRoot, exitRowsFile, serviceDirName, serviceDirPath } from "./archive-paths.js";
 import { ARCHIVE_SOURCES, filesAlreadyIn, readArchiveRows, rolledFiles, rollIndex, type ArchiveRow } from "./archive-rows.js";
 import { CsvAppender, MAX_ROLL } from "./csv-appender.js";
-import { markOf, setMark, type MergeMark } from "./merge-marks.js";
+import { markOf, mergedInto, setMark, type MergeMark } from "./merge-marks.js";
 import { canonicalJson } from "../canonical-json.js";
 import { cellsUnder, encodeRow, parseRows } from "../csv.js";
 
@@ -1041,7 +1041,8 @@ class SampleArchive {
    * have landed after it, and a start cut short in the middle of this leaves the
    * file to run again). A row leaves the file only once its raw file is synced;
    * one that cannot be written stays in it for the next start, without those that
-   * were, as a merge may move them first. Lines that do not read, and rows for a
+   * were, as a merge may move them first. Rows of a recording merged away since go
+   * into the one it was merged into. Lines that do not read, and other rows for a
    * folder that is gone, stay with it, or go to a file set aside beside it, never
    * deleted, before it is removed. Says what it did on [archive] lines and returns it.
    */
@@ -1064,6 +1065,8 @@ class SampleArchive {
     const aside: string[] = [];
     const lineOf = new Map<KeptRow, number>();
     const done = new Set<number>();
+    // Where each merged-away recording's rows go; "unknown" when that could not be read.
+    const into = new Map<string, ServiceCtx | null | "unknown">();
     const lines = text.split("\n");
     const whole = lines.length - 1;
     // A last line with no newline is one the last process did not finish writing. Ended here, so no row kept later runs on from it.
@@ -1073,12 +1076,28 @@ class SampleArchive {
       lines.push("");
     }
     for (const [i, line] of lines.slice(0, whole).entries()) {
-      const kept = keptRow(line);
+      let kept = keptRow(line);
       if (!kept) {
         out.unreadable++;
         aside.push(line + "\n");
         continue;
       }
+      const { serviceKey } = kept;
+      if (!into.has(serviceKey)) {
+        into.set(serviceKey, await mergedInto(serviceKey).catch((err: unknown) => {
+          console.error(`[archive] ${scrub(serviceKey)}: whether it was merged away could not be read, so its rows left from the last shutdown are not written yet: ${scrubCause(errorMessage(err))}`);
+          return "unknown" as const;
+        }));
+        const target = into.get(serviceKey);
+        if (target && target !== "unknown") console.log(`[archive] ${scrub(serviceKey)} was merged into ${scrub(target.serviceKey)}, so its rows left from the last shutdown go there.`);
+      }
+      const target = into.get(serviceKey);
+      if (target === "unknown") {
+        out.failed++;
+        continue;
+      }
+      // One group with the target's own: their copies are counted against the same files.
+      if (target) kept = { ...kept, serviceKey: target.serviceKey, serviceDate: target.serviceDate, folderExisted: false };
       lineOf.set(kept, i);
       const key = `${serviceDirName(kept.serviceKey, kept.serviceDate)}\n${kept.base}`;
       const group = groups.get(key);

@@ -96,6 +96,24 @@ async function settled(m: MergeMark): Promise<boolean> {
   }
 }
 
+/**
+ * The recording this one was merged away into: no record of it is here, and its
+ * finished marks, one after another when its target was merged on, reach one that
+ * has a record. Null when they reach none, as after its target was deleted.
+ */
+export async function mergedInto(serviceKey: string, has: (key: string) => boolean | Promise<boolean> = hasRecord): Promise<ServiceCtx | null> {
+  const targets = new Map((await mergeMarks()).filter((m) => m.state === "finished").map((m) => [m.source.serviceKey, m.target]));
+  let at = targets.get(serviceKey);
+  if (!at || (await has(serviceKey))) return null;
+  // Each mark followed once: a damaged file can hold a loop.
+  while (at && !(await has(at.serviceKey))) {
+    const next = targets.get(at.serviceKey);
+    targets.delete(at.serviceKey);
+    at = next;
+  }
+  return at ?? null;
+}
+
 async function hasRecord(serviceKey: string): Promise<boolean> {
   for (const records of [serviceTimelineStore, attendanceStore, splHistoryStore]) {
     if (await records.get(serviceKey)) return true;
