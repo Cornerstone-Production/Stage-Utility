@@ -15,6 +15,8 @@ tempDataDir("archive-merge-between-", { home: true });
 
 const { dirOf, errno, filesIn, marksOnDisk, merge, onFsCall, recorded, recordsOf, rowsIn } = await import("../fixtures/merge-pair.js");
 const { exportArchive, importArchive, inspectArchive } = await import("./archive-bundle.js");
+const { exitRowsFile } = await import("./archive-paths.js");
+const { sampleArchive } = await import("./sample-archive.js");
 const history = await import("../history-edit.js");
 const { parseRows } = await import("../csv.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
@@ -64,6 +66,29 @@ test("every other change to either recording is refused in words, and changes no
   assert.equal(await answerOf(history.rebuildServiceBaptisms("B")), "done");
   assert.equal((await merge("A", "T")).status, 200);
   assert.equal((await merge("B", "T")).status, 200);
+});
+
+// The rows a stop kept are matched with their own service's folder. Those a start wrote for
+// A, still in the file as another service's could not be written, were written to A again by
+// the start after A's sound had moved, and moved again by the retry.
+test("a row kept by a stop, written by the next start and moved by a merge that stopped, is not written again by the start after", async (t) => {
+  recordConsole(t);
+  await recorded("pt", 0);
+  await recorded("pa", 20);
+  await fsp.writeFile(dirOf("pbad"), ""); // a file where a service's folder would be: its rows cannot be written
+  const kept = (serviceKey: string, item: string) => JSON.stringify({ serviceKey, serviceDate: "2026-09-20", base: "spl", headers: ["at", "itemId", "item", "dbA"], row: ["2026-09-20T14:22:00.000Z", "i", item, "77"], folderExisted: true }) + "\n";
+  await fsp.writeFile(exitRowsFile(), kept("pa", "kept") + kept("pbad", "waits"));
+  const before = await rowsIn("pa", "pt");
+  const first = await sampleArchive.recoverExitRows();
+  assert.deepEqual([first.recovered, first.failed], [1, 1]);
+  const want = await rowsIn("pa", "pt");
+  assert.equal(want.length, before.length + 1);
+  await stopped("pa", "pt");
+  const next = await sampleArchive.recoverExitRows();
+  assert.deepEqual([next.recovered, next.failed], [0, 1]);
+  assert.equal((await merge("pa", "pt")).status, 200);
+  assert.deepEqual(await rowsIn("pt"), want);
+  assert.equal(await fsp.readFile(exitRowsFile(), "utf8"), kept("pbad", "waits"));
 });
 
 test("an import leaves both out in every mode and takes the rest; an export holds each row once and says so", async (t) => {

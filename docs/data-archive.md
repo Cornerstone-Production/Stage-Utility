@@ -155,7 +155,9 @@ holds each cell as the archive file would, so the check compares like with like.
 It counts copies, so it cannot tell a row that landed after all from a second,
 identical row recorded in the same millisecond: of two such rows, one on disk
 and one kept, the kept one is not written. A row that
-cannot be written yet leaves the file for the start after. A line that does not
+cannot be written yet stays in the file for the start after, and the rows that were
+written leave it once their raw files are synced to disk. If the file cannot be
+rewritten it stays whole, and an `[archive]` line says so. A line that does not
 read (a write the exit cut off) is not written, and neither is a row for a
 service whose folder was there when the row was kept and is gone by the next
 start (merged away or deleted since), so the folder is not made again; a
@@ -553,11 +555,12 @@ Two rare cases need a hand before the lock comes off:
 #### Rows doubled after a stopped merge
 
 Rows in `archive-exit-rows.jsonl` ([What it keeps](#what-it-keeps)) are matched against
-their own service's folder, not the one a merge moved its files to. The file stays when
-a start could write only some of its rows. If a merge of a service whose rows it did
-write then stops part-way before the next start, that start writes those rows a second
-time, and they are in the target twice once the merge is finished. Finish a merge
-before restarting while the log says the file is kept.
+their own service's folder, not the one a merge moved its files to. A row leaves the
+file once it is on disk, so this matters only when it could not leave: the log says the
+file `could not be rewritten, set aside or removed`, or that the service's files could
+not be read or synced. If a merge then moves that service's files and stops part-way,
+the next start can write such a row again, and it is in the target twice once the merge
+is finished. While the log says so, restart with the disk working before you merge.
 
 ### Rows already in both
 

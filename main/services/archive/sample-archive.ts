@@ -1039,10 +1039,11 @@ class SampleArchive {
    * Safe to run again on the same file: a row already on disk is not written
    * again, counting copies (a write the last process did not see finish may
    * have landed after it, and a start cut short in the middle of this leaves the
-   * file to run again). A row that cannot be written now leaves the file for
-   * the next start. Lines that do not read, and rows for a folder that is
-   * gone, are written to a file set aside beside it, never deleted, before the
-   * file is removed. Says what it did on [archive] lines and returns it.
+   * file to run again). A row leaves the file only once its raw file is synced;
+   * one that cannot be written stays in it for the next start, without those that
+   * were, as a merge may move them first. Lines that do not read, and rows for a
+   * folder that is gone, stay with it, or go to a file set aside beside it, never
+   * deleted, before it is removed. Says what it did on [archive] lines and returns it.
    */
   async recoverExitRows(): Promise<ExitRowsRecovery> {
     const out: ExitRowsRecovery = { recovered: 0, alreadyOnDisk: 0, failed: 0, folderGone: 0, unreadable: 0, keptAs: null, readError: null };
@@ -1061,27 +1062,29 @@ class SampleArchive {
     const groups = new Map<string, KeptRow[]>();
     // The lines not written (unreadable, or for a folder that is gone), set aside as they were.
     const aside: string[] = [];
-    const lineOf = new Map<KeptRow, string>();
+    const lineOf = new Map<KeptRow, number>();
+    const done = new Set<number>();
     const lines = text.split("\n");
-    // A last line with no newline is one the last process did not finish writing.
-    if (lines.at(-1) !== "") {
+    const whole = lines.length - 1;
+    // A last line with no newline is one the last process did not finish writing. Ended here, so no row kept later runs on from it.
+    if (lines[whole] !== "") {
       out.unreadable++;
-      aside.push(lines.at(-1)! + "\n");
+      aside.push(lines[whole]! + "\n");
+      lines.push("");
     }
-    for (const line of lines.slice(0, -1)) {
+    for (const [i, line] of lines.slice(0, whole).entries()) {
       const kept = keptRow(line);
       if (!kept) {
         out.unreadable++;
         aside.push(line + "\n");
         continue;
       }
-      lineOf.set(kept, line);
+      lineOf.set(kept, i);
       const key = `${serviceDirName(kept.serviceKey, kept.serviceDate)}\n${kept.base}`;
       const group = groups.get(key);
       if (group) group.push(kept);
       else groups.set(key, [kept]);
     }
-    const writes: Promise<boolean>[] = [];
     for (const group of groups.values()) {
       const { serviceKey, serviceDate, base } = group[0]!;
       const folder = serviceDirName(serviceKey, serviceDate);
@@ -1093,7 +1096,7 @@ class SampleArchive {
         if (group.some((k) => k.folderExisted) && !(await fileExists(serviceDirPath(serviceKey, serviceDate)))) {
           const gone = group.filter((k) => k.folderExisted);
           out.folderGone += gone.length;
-          for (const k of gone) aside.push(lineOf.get(k)! + "\n");
+          for (const k of gone) aside.push(lines[lineOf.get(k)!]! + "\n");
           console.error(
             `[archive] ${scrub(folder)}: ${scrub(gone.length)} row(s) left from the last shutdown were not written: the folder was there when they were kept and is gone now (merged away or deleted since).`,
           );
@@ -1113,20 +1116,23 @@ class SampleArchive {
         unmatched.set(k, (unmatched.get(k) ?? 0) + 1);
       }
       const appender = this.appender(this.entry({ serviceKey, serviceDate })!, base);
-      for (const kept of group) {
+      const results = await Promise.all(group.map(async (kept) => {
         // Keyed as a record, as the row read back is: canonicalJson does not
         // depend on column order, which a column named like a number upsets.
         const k = canonicalJson(Object.fromEntries(kept.headers.map((h, i) => [h, kept.row[i] ?? ""])));
         const n = unmatched.get(k) ?? 0;
-        if (n > 0) {
-          unmatched.set(k, n - 1);
-          out.alreadyOnDisk++;
-        } else writes.push(appender.append(kept.headers, kept.row));
+        if (n > 0) unmatched.set(k, n - 1);
+        return n > 0 ? "alreadyOnDisk" : (await appender.append(kept.headers, kept.row)) ? "recovered" : "failed";
+      }));
+      const synced = await syncRows(serviceDirPath(serviceKey, serviceDate), base).then(() => true, (err: unknown) => {
+        console.error(`[archive] ${scrub(folder)}: its ${base} files could not be synced to disk, so its rows stay in ${scrub(name)}: ${scrubCause(errorMessage(err))}`);
+        return false;
+      });
+      for (const [i, kept] of group.entries()) {
+        const result = synced ? results[i]! : "failed";
+        out[result]++;
+        if (result !== "failed") done.add(lineOf.get(kept)!);
       }
-    }
-    for (const landed of await Promise.all(writes)) {
-      if (landed) out.recovered++;
-      else out.failed++;
     }
     if (out.recovered + out.alreadyOnDisk > 0) {
       console.log(
@@ -1138,6 +1144,8 @@ class SampleArchive {
     try {
       if (out.failed > 0) {
         console.error(`[archive] ${scrub(out.failed)} row(s) left from the last shutdown could not be written; ${scrub(name)} is kept and tried again on the next start.`);
+        const rest = lines.filter((_, i) => !done.has(i)).join("\n");
+        if (rest !== text) await atomicWrite(file, rest);
       } else if (out.unreadable > 0 || out.folderGone > 0) {
         // Only the lines not written, so nothing in it is on disk already;
         // written and synced before the file they came from is removed.
@@ -1153,7 +1161,7 @@ class SampleArchive {
       } else await fs.rm(file);
     } catch (err) {
       console.error(
-        `[archive] ${scrub(name)} could not be set aside or removed after its rows were written; the next start reads it again and writes none twice: ${scrubCause(errorMessage(err))}`,
+        `[archive] ${scrub(name)} could not be rewritten, set aside or removed after its rows were written; the next start reads it again and writes none twice that is still in its own folder: ${scrubCause(errorMessage(err))}`,
       );
     }
     return out;
@@ -1292,6 +1300,15 @@ class SampleArchive {
     this.services.delete(serviceKey);
     return true;
   }
+}
+
+/** Every raw file of `base` in `dir` on disk to stay, and the names that lead to it. */
+async function syncRows(dir: string, base: string): Promise<void> {
+  for (const file of await rolledFiles(dir, base)) {
+    const fh = await fs.open(path.join(dir, file), process.platform === "win32" ? "r+" : "r"); // Windows syncs only what it may write
+    await fh.sync().finally(() => fh.close());
+  }
+  for (const d of [dir, archiveRoot(), path.dirname(archiveRoot())]) await syncDirectory(d);
 }
 
 /** One line of exitRowsFile, or null when it is not one. */

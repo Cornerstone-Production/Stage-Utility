@@ -756,10 +756,10 @@ test("a cell with a comma, a quote and a line break is written once from a kept 
   assert.deepEqual(rows.map((row) => row[3]), [detail]);
 });
 
-// A row that cannot be written now and one for a gone folder in one file: the
-// whole file stays for the next start, which tries the first again; the gone
-// folder's row is said, and set aside once nothing else is left to try.
-test("a kept file with a row that cannot be written and one for a gone folder is kept whole", async (t) => {
+// A row that cannot be written now and one for a gone folder in one file, with
+// nothing written: the file is not rewritten, and the next start tries the first
+// again; the gone folder's row is said, and set aside once nothing else is left to try.
+test("a kept file none of whose rows could be written, one of them for a gone folder, is left as it was", async (t) => {
   const heard = recordConsole(t);
   const lines = () => heard.text("log", "warn", "error");
   const FAIL = "kept-both-fail";
@@ -789,6 +789,149 @@ test("a kept file with a row that cannot be written and one for a gone folder is
   assert.equal(await fsp.readFile(path.join(process.env.STAGE_UTILITY_DATA!, next.keptAs!), "utf8"), line(GONE, 2));
   await fsp.rm(path.join(process.env.STAGE_UTILITY_DATA!, next.keptAs!));
 });
+
+/** `fn` with fs[name] answered by `hook`, which makes the real call with `act`. */
+async function whileFs<T>(name: "rename" | "open" | "rm" | "appendFile", hook: (args: unknown[], act: () => Promise<unknown>) => Promise<unknown>, fn: () => Promise<T>): Promise<T> {
+  const real = (fsp as any)[name];
+  (fsp as any)[name] = (...args: unknown[]) => hook(args, () => real(...args));
+  syncBuiltinESMExports();
+  try {
+    return await fn();
+  } finally {
+    (fsp as any)[name] = real;
+    syncBuiltinESMExports();
+  }
+}
+const eio = () => Object.assign(new Error("i/o error"), { code: "EIO" });
+/** A service whose raw files cannot be read: a file is where its folder would be. */
+async function seedUnreadable(key: string) {
+  await fsp.mkdir(path.dirname(serviceDirPath(key, DATE)), { recursive: true });
+  await fsp.writeFile(serviceDirPath(key, DATE), "");
+}
+
+// The rows a start wrote leave the file though others stay: kept, they would be written
+// again by a start after a merge had moved them. What stays is what it was, to the byte,
+// but for the newline a cut last line lacks, without which the next row kept runs on from it.
+test("a start that writes some of the kept rows leaves the others in the file as they were, and every start after it does the same", async (t) => {
+  const heard = recordConsole(t);
+  const [OK, BAD, LATER] = ["part-ok", "part-bad", "part-later"];
+  await seed(OK, [`${DATE}T15:00:03.000Z,3,3,3`]);
+  await seedUnreadable(BAD);
+  const torn = keptLine(BAD, 9).slice(0, 30);
+  await fsp.writeFile(keptFile(), keptLine(OK, 1) + "{not a row \u00e9}\n" + keptLine(BAD, 5) + keptLine(OK, 3) + keptLine(OK, 2) + keptLine(BAD, 6) + torn);
+  const rest = "{not a row \u00e9}\n" + keptLine(BAD, 5) + keptLine(BAD, 6) + torn + "\n";
+  const first = await sampleArchive.recoverExitRows();
+  assert.deepEqual([first.recovered, first.alreadyOnDisk, first.failed, first.unreadable, first.keptAs], [2, 1, 2, 2, null], heard.text().join("\n"));
+  assert.equal(await fsp.readFile(keptFile(), "utf8"), rest);
+  const second = await sampleArchive.recoverExitRows();
+  assert.deepEqual([second.recovered, second.alreadyOnDisk, second.failed], [0, 0, 2]);
+  assert.equal(await fsp.readFile(keptFile(), "utf8"), rest);
+  assert.deepEqual(await values(OK), ["3", "1", "2"]);
+
+  // The next stop keeps a row of its own in the file, after them.
+  await seed(LATER, []);
+  await whileFs("appendFile", () => Promise.reject(eio()), async () => {
+    att(LATER, 7);
+    await sampleArchive.settleForExit();
+    assert.deepEqual(sampleArchive.keepUnwritten(), { rows: 1, kept: true });
+  });
+  await fsp.rm(serviceDirPath(BAD, DATE));
+  const third = await sampleArchive.recoverExitRows();
+  assert.deepEqual([third.recovered, third.failed, third.unreadable], [3, 0, 2], heard.text().join("\n"));
+  assert.deepEqual([await values(BAD), await values(LATER), await values(OK)], [["5", "6"], ["7"], ["3", "1", "2"]]);
+  assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
+  const aside = path.join(process.env.STAGE_UTILITY_DATA!, third.keptAs!);
+  assert.equal(await fsp.readFile(aside, "utf8"), "{not a row \u00e9}\n" + torn + "\n");
+  await fsp.rm(aside);
+});
+
+// The file is the only copy a power cut leaves of a row not yet synced, so the row's raw
+// file, its folder and the folders above are synced before the row leaves it: by a rewrite,
+// or with the file itself.
+for (const partly of [true, false]) {
+  test(`a kept row's raw file and folders are synced before the file is ${partly ? "rewritten without it" : "removed"}`, async (t) => {
+    recordConsole(t);
+    const K = `synced-${partly}`;
+    if (partly) await seedUnreadable(`${K}-bad`);
+    await fsp.writeFile(keptFile(), keptLine(K, 1) + (partly ? keptLine(`${K}-bad`, 2) : ""));
+    const calls: string[] = [];
+    const said = (p: unknown) => path.relative(process.env.STAGE_UTILITY_DATA!, String(p)).replace(folderOf(K), "K").replace(/\.\d+\.\d+\.tmp$/, ".tmp") || "data";
+    const noted = (name: string) => (args: unknown[], act: () => Promise<unknown>) => (calls.push(`${name} ${said(args.at(name === "rename" ? 1 : 0))}`), act());
+    await whileFs("rename", noted("rename"), () => whileFs("rm", noted("rm"), () => whileFs("appendFile", noted("append"), () => whileFs("open", async ([file], act) => {
+      const fh = (await act()) as fsp.FileHandle;
+      const sync = fh.sync.bind(fh);
+      fh.sync = () => (calls.push(`sync ${said(file)}`), sync());
+      return fh;
+    }, () => sampleArchive.recoverExitRows()))));
+    assert.deepEqual(calls, [
+      "append archive/K/attendance.csv", "append archive/K/attendance.csv", // the header, then the row
+      "sync archive/K/attendance.csv", "sync archive/K", "sync archive", "sync data",
+      ...(partly ? ["sync .archive-exit-rows.jsonl.tmp", "rename archive-exit-rows.jsonl", "sync data"] : ["rm archive-exit-rows.jsonl"]),
+    ]);
+    assert.deepEqual(await values(K), ["1"]);
+    await fsp.rm(keptFile(), { force: true });
+  });
+}
+
+test("a raw file that cannot be synced keeps its rows in the file, and the next start writes none of them twice", async (t) => {
+  const heard = recordConsole(t);
+  const K = "unsynced";
+  const text = keptLine(K, 1) + keptLine(K, 2);
+  await fsp.writeFile(keptFile(), text);
+  const r = await whileFs("open", async ([file], act) => {
+    const fh = (await act()) as fsp.FileHandle;
+    if (String(file).endsWith("attendance.csv")) fh.sync = () => Promise.reject(eio());
+    return fh;
+  }, () => sampleArchive.recoverExitRows());
+  assert.deepEqual([r.recovered, r.failed], [0, 2]);
+  assert.equal(await fsp.readFile(keptFile(), "utf8"), text);
+  assert.equal(heard.matching("[archive] 2026-09-13_unsynced: its attendance files could not be synced to disk, so its rows stay in archive-exit-rows.jsonl").length, 1, heard.text().join("\n"));
+  const next = await sampleArchive.recoverExitRows();
+  assert.deepEqual([next.recovered, next.alreadyOnDisk, next.failed], [0, 2, 0]);
+  assert.deepEqual(await values(K), ["1", "2"]);
+  assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
+});
+
+// A call never answered is what a kill leaves on disk: made, or not.
+for (const [i, c] of ([
+  { at: "open", how: "fail", whole: true },
+  { at: "rename", how: "fail", whole: true },
+  { at: "open", how: "hang", whole: true },
+  { at: "rename", how: "hang", whole: true },
+  { at: "rename", how: "acted", whole: false },
+] as const).entries()) {
+  test(`the rewrite's ${c.at} ${c.how === "fail" ? "failing" : `${c.how === "acted" ? "made" : "not made"} as the server is killed`}: no row is lost, and the next start writes none twice`, async (t) => {
+    const heard = recordConsole(t);
+    const [OK, BAD] = [`rewrite-ok-${i}`, `rewrite-bad-${i}`];
+    await seedUnreadable(BAD);
+    const text = keptLine(OK, 1) + keptLine(BAD, 2) + keptLine(OK, 3);
+    await fsp.writeFile(keptFile(), text);
+    let reached!: () => void;
+    const at = new Promise<void>((resolve) => (reached = resolve));
+    const r = await whileFs(c.at, async (args, act) => {
+      if (!String(args[0]).includes("archive-exit-rows.jsonl.")) return act();
+      if (c.how === "acted") await act();
+      reached();
+      if (c.how === "fail") throw eio();
+      return new Promise(() => {});
+    }, async () => {
+      const start = sampleArchive.recoverExitRows();
+      await at;
+      return c.how === "fail" ? start : null;
+    });
+    if (c.how === "fail") {
+      assert.deepEqual([r!.recovered, r!.failed], [2, 1], "the start did not go on");
+      assert.equal(heard.matching("archive-exit-rows.jsonl could not be rewritten, set aside or removed").length, 1, heard.text().join("\n"));
+    }
+    assert.equal(await fsp.readFile(keptFile(), "utf8"), c.whole ? text : keptLine(BAD, 2));
+    assert.deepEqual(await values(OK), ["1", "3"]);
+    await fsp.rm(serviceDirPath(BAD, DATE));
+    const next = await sampleArchive.recoverExitRows();
+    assert.deepEqual([next.recovered, next.alreadyOnDisk, next.failed], [1, c.whole ? 2 : 0, 0]);
+    assert.deepEqual([await values(OK), await values(BAD)], [["1", "3"], ["2"]]);
+    assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
+  });
+}
 
 // One service's rows from two exits: kept once while its folder was there, and
 // once before it was ever made. With the folder gone now, the first is set
@@ -830,7 +973,7 @@ test("a set-aside file that cannot be written leaves the kept file as it was", a
   await sampleArchive.flush();
   assert.equal(await fsp.readFile(keptFile(), "utf8").catch(() => "(gone)"), text, lines().join("\n"));
   assert.deepEqual([r.recovered, r.unreadable, r.keptAs], [1, 1, null]);
-  assert.match(lines().join("\n"), /archive-exit-rows\.jsonl could not be set aside or removed after its rows were written/);
+  assert.match(lines().join("\n"), /archive-exit-rows\.jsonl could not be rewritten, set aside or removed after its rows were written/);
   await fsp.rm(keptFile());
 });
 
