@@ -294,20 +294,57 @@ function userinfoCuts(text: string, open: boolean): Cut[] {
 /** A stretch of a text to take out, and what to write there instead. */
 type Cut = { from: number; to: number; mark: string };
 
-/**
- * The names whose value is a credential, in lower case without `_` and `-` (`accessToken`,
- * `access_token`), matched whole (`page_token` is not one): what this app's integrations are
- * configured with (SECRET_KEYS in integration-manager.ts), what they send and are sent, and
- * a video feed's address, an `/enroll` link and a signed download link. Each says how far a
- * bare `name: value` runs: "none" (prose reads so: `could not read the token: ENOENT`), a
- * header's "word", or the "line" (a cookie or a Digest login is several words).
- */
-const SECRET_NAMES = new Map<string, "none" | "word" | "line">([
-  ..."accesstoken apikey apipassword apitoken authtoken clientsecret devicecode idtoken jwt pass passphrase passwd password pwd refreshtoken safespaceid secret sig signature token".split(" ").map((n) => [n, "none"] as const),
-  ..."xaccesstoken xapikey xdevicetoken xgoogapikey xstageupdatetoken".split(" ").map((n) => [n, "word"] as const),
-  ..."authorization cookie proxyauthorization setcookie".split(" ").map((n) => [n, "line"] as const),
-]);
+/** A name that has one of these words says its value is a credential ... */
+const CREDENTIAL_WORDS = "apikey authorization jwt passphrase passwd password pwd secret sig signature token".split(" ");
+const FEED_WORDS = "credential credentials hdnea hdntl hdnts hmac loginpas".split(" ");
+const ANY_WORD = new Set([...CREDENTIAL_WORDS, ...FEED_WORDS]);
+/** ... or ends with one of these: `streamKey`, `user_pass`, but not `auth_mode`, whose last word
+ *  says what the value is. Whole words, so not bypass, keyframe, passive or tokens. */
+const LAST_WORD = new Set("auth key pass pw sign".split(" "));
+/** What a word of LAST_WORD follows when it is a credential in text. After any other it is this
+ *  app's own: `serviceKey` names a service in its requests, `highPass` a filter. */
+const BEFORE_LAST = new Set("access account api auth db encryption login master pass private secret session signing stream user wms".split(" "));
+/** Only in text: names run together, and those that are no feed address's. */
+const TEXT_NAMES = "accesstoken apipassword apitoken authtoken clientsecret cookie devicecode idtoken pass proxyauthorization pw refreshtoken safespaceid setcookie xaccesstoken xapikey xdevicetoken xgoogapikey xstageupdatetoken".split(" ");
+const TEXT_NAME = new Set([...ANY_WORD, ...TEXT_NAMES]);
+/** How a credential's name can end, so any other is passed over without being split. */
+const LAST_LETTERS = new Set([...TEXT_NAME, ...LAST_WORD].map((word) => word.slice(-3)));
+/** A page's place in a list, and a song's time or key signature. */
+const NOT_CREDENTIAL = /(?:(?:next|page|sync)token|(?:key|time)sig(?:nature)?)$/;
+
+/** `name` in lower case without `_` and `-`; and split on those, `.`, a space and a lowercase-to-uppercase step. */
 const plainName = (name: string): string => name.toLowerCase().replace(/[_-]/g, "");
+const wordsOf = (name: string): string[] => name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[\s_.-]+/).filter(Boolean);
+
+/**
+ * THE rule for whether a name says its value is a credential. In an "address" (a feed's, what
+ * redact-url.ts cleans) any word of the name may say so, and a `key` or an `auth` alone does.
+ * In "text" the last word must, since `tokenExpiresAt=9` and `auth: ok` are what an operator
+ * reads; in a "query" found in text, `key` and the like count alone too (`?key=...`).
+ */
+export function isCredentialName(name: string, where: "address" | "query" | "text"): boolean {
+  if (where === "address") {
+    let decoded = name;
+    try {
+      decoded = decodeURIComponent(name);
+    } catch {
+      // A malformed escape: match the name as written.
+    }
+    const words = wordsOf(decoded);
+    return words.some((w) => ANY_WORD.has(w)) || ANY_WORD.has(words.join("")) || LAST_WORD.has(words[words.length - 1] ?? "");
+  }
+  const plain = plainName(name);
+  if (!LAST_LETTERS.has(plain.slice(-3))) return false; // nearly every name in a log line
+  if (TEXT_NAME.has(plain)) return true;
+  const words = wordsOf(name);
+  const last = words[words.length - 1] ?? "";
+  if (LAST_WORD.has(last)) return words.length === 1 ? where === "query" : BEFORE_LAST.has(words[words.length - 2]!);
+  return ANY_WORD.has(last) && !NOT_CREDENTIAL.test(plain);
+}
+
+/** How far a bare `name: value` runs: a header's "word", or the "line" (a cookie or a Digest login
+ *  is several words), or "none", since prose reads so (`could not read the token: ENOENT`). */
+const bareReach = (plain: string): "none" | "word" | "line" => (/^(?:proxy|set)?(?:authorization|cookie)$/.test(plain) ? "line" : plain[0] === "x" ? "word" : "none");
 
 /** What stands before a value: `:` after the name's closing quote (1), or `=` (2); an opening
  *  quote (4) and its backslashes (3); a login scheme (5), kept, the one word after it is not. */
@@ -340,30 +377,39 @@ function wordEnd(text: string, from: number, gitLogin: boolean): number {
   return to;
 }
 
-/** The value of every SECRET_NAMES name, in a query, a form, JSON or a header. One forward
- *  pass: a value found is stepped over, and each pattern is tried at one place. */
+/** The value of every name that says credential (isCredentialName), in a query, a form, JSON or
+ *  a header. One forward pass: a value is stepped over, but for one that is a word, read on for
+ *  names whose value ends past it (`token={"password":"two words"}`), never for another word. */
 function namedCuts(text: string): Cut[] {
   const cuts: Cut[] = [];
+  let inWord = 0; // where the word taken last ends
   const names = /[A-Za-z0-9_-]+/g;
   for (let m = names.exec(text); m; m = names.exec(text)) {
-    if (m[0].length > 24) continue; // longer than any name here
-    let name = plainName(m[0]);
+    if (m[0].length > 64) continue; // longer than any credential's name
+    let name = m[0];
     // In a JSON string a name can follow an escape: `\r\nAuthorization`, `\u0026token`.
-    if (!SECRET_NAMES.has(name) && text[m.index - 1] === "\\") name = plainName(m[0].replace(/^(?:u[0-9a-f]{4}|[nrt])/i, ""));
-    const bare = SECRET_NAMES.get(name);
+    if (text[m.index - 1] === "\\" && !TEXT_NAME.has(plainName(name))) name = name.replace(/^(?:u[0-9a-f]{4}|[nrt])/i, "");
+    if (!isCredentialName(name, text[m.index - 1] === "?" || text[m.index - 1] === "&" ? "query" : "text")) continue;
     VALUE_START.lastIndex = names.lastIndex;
-    const found = bare && VALUE_START.exec(text);
+    const found = VALUE_START.exec(text);
     if (!found) continue;
-    const [, nameQuote, equals, slashes = "", quote, scheme] = found;
     const from = VALUE_START.lastIndex;
+    const [, nameQuote, equals, slashes = "", quote, scheme] = found;
     let to = from;
+    let word = false;
+    const plain = plainName(name);
+    const bare = bareReach(plain);
     if (quote) to = closingQuote(text, from, quote, slashes.length);
     else if (nameQuote) to = endOf(BARE_JSON, text, from);
     else if (!equals && bare === "line" && !scheme) to = endOf(LINE, text, from);
-    else if (equals || bare !== "none") to = wordEnd(text, from, name === "xaccesstoken");
+    else if (from >= inWord && (equals || bare !== "none")) {
+      to = inWord = wordEnd(text, from, plain === "xaccesstoken");
+      if (equals && /^(?:true|false|null)$/.test(text.slice(from, to))) continue; // `needsPassword=true`
+      word = true;
+    }
     if (to === from) continue;
     cuts.push({ from, to, mark: "<redacted>" });
-    names.lastIndex = to;
+    names.lastIndex = word ? from : to;
   }
   return cuts;
 }
@@ -381,8 +427,8 @@ function cutOut(text: string, cuts: Cut[]): string {
 }
 
 /**
- * THE credential scrub, the one every path calls whatever its text: scrub() (the
- * console), the /log buffer (log-buffer.ts) and every reply and result-log tail
+ * THE credential scrub, the one every log line and every reply goes through whatever its text:
+ * scrub() (the console), the /log buffer (log-buffer.ts) and every reply and result-log tail
  * (replyText): a URL's user and password (userinfoCuts) and the value of a name that says
  * credential (namedCuts) go. At most `keep` characters of `text`, never run on unbounded
  * input and never cut first, which could sever a credential from the `@` that marks it; a
@@ -399,7 +445,7 @@ function startsInValue(line: string): boolean {
   const word = /^\S*/.exec(line)![0];
   if (word.length >= 8 && /[0-9]/.test(word) && /[A-Za-z]/.test(word) && !/^\d{4}-\d\d-\d\dT/.test(word)) return true;
   const name = /^([A-Za-z_-]*)(?:\\*["'`])?[ \t]*[:=]/.exec(line);
-  if (name && [...SECRET_NAMES.keys()].some((n) => n.endsWith(plainName(name[1]!)))) return true;
+  if (name && [...CREDENTIAL_WORDS, ...TEXT_NAMES].some((n) => n.endsWith(plainName(name[1]!)))) return true;
   const scheme = /^([A-Za-z-]+)[ \t]/.exec(line)?.[1]?.toLowerCase();
   return scheme !== undefined && ["x-bearer", "basic"].some((s) => s.endsWith(scheme));
 }

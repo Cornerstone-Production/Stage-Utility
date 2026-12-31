@@ -6,34 +6,13 @@
 // (the relay's stdout/stderr, which the supervisor turns into its exit
 // reason). A real v1.21.1 binary given a malformed pull source echoed the
 // whole credentialed URL back, garbled by its own Go formatting, in both.
+//
+// Which names are credentials is scrub.ts's rule (isCredentialName). Apart from its scrub
+// because a value here may hold spaces, so it takes the rest of the line, and a host that
+// does not parse stays: it is what the relay's error is about.
 
 import { hasUserinfo } from "../http-origin.js";
-
-/** A query parameter's name is split into words (on `_`, `-`, `.` and a
- *  lowercase-to-uppercase step, after percent-decoding), and its value is a
- *  credential when any word is one of these (or the name run together is one,
- *  as `PassWord` is) ... */
-const ANY_WORD = new Set([
-  "password", "passwd", "pwd", "passphrase", "secret", "token", "signature", "sig", "apikey", "authorization",
-  "credential", "credentials", "hdnea", "hdntl", "hdnts", "hmac", "jwt", "loginpas",
-]);
-/** ... or when the LAST word is one of these: `streamKey`, `wmsAuthSign`,
- *  `user_pass`, but not `auth_mode` or `key_frame`, whose last word says what
- *  the value is. Whole words only, so bypass, keyframe, author, passive,
- *  sigma and tokens are left alone. */
-const LAST_WORD = new Set(["key", "auth", "pass", "pw", "sign"]);
-
-function isCredentialName(raw: string): boolean {
-  let name = raw;
-  try {
-    name = decodeURIComponent(raw);
-  } catch {
-    // A malformed escape: match the name as written.
-  }
-  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[\s_.-]+/).filter(Boolean).map((w) => w.toLowerCase());
-  const last = words[words.length - 1];
-  return words.some((w) => ANY_WORD.has(w)) || ANY_WORD.has(words.join("")) || (last !== undefined && LAST_WORD.has(last));
-}
+import { isCredentialName } from "../scrub.js";
 
 /** How far a credential's value runs: to the next `&`, `;`, `#`, or, in free
  *  text, a quote or the end of the line. Not to the next space, since a value
@@ -74,7 +53,7 @@ const FREE_TEXT = patterns(FREE_TEXT_VALUE, FREE_TEXT_USERINFO);
 const WHOLE_URL = patterns(WHOLE_URL_VALUE, WHOLE_URL_USERINFO);
 
 const strip = (text: string, p: Patterns): string =>
-  text.replace(p.userinfo, "://").replace(p.query, (m, sep: string, name: string) => (isCredentialName(name) ? `${sep}${name}=<redacted>` : m)).replace(p.streamid, "$1<redacted>");
+  text.replace(p.userinfo, "://").replace(p.query, (m, sep: string, name: string) => (isCredentialName(name, "address") ? `${sep}${name}=<redacted>` : m)).replace(p.streamid, "$1<redacted>");
 
 /** Strips every credential a relay URL can carry out of `text`: a
  *  `://user:pass@` userinfo segment is removed outright, and a query value
@@ -114,7 +93,7 @@ function withoutCredentialPairs(part: string, whole: boolean): string {
   let rest = part;
   for (let pair = FIRST_PAIR.exec(rest) ?? NEXT_PAIR.exec(rest); pair; pair = NEXT_PAIR.exec(rest)) {
     const after = rest.slice(pair.index + pair[0].length);
-    if (!isCredentialName(pair[2]!)) {
+    if (!isCredentialName(pair[2]!, "address")) {
       out += rest.slice(0, rest.length - after.length);
       rest = after;
       continue;
