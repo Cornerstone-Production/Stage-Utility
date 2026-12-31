@@ -317,24 +317,41 @@ const edits = new WriteQueue();
 /** What has its turn on the queue now, as a log line names it. */
 let turn: string | null = null;
 
+/** How many changes and imports have had a turn. An export is not one: it changes nothing. */
+let changesMade = 0;
+
 /** What a change that waited past holdLimits.queueWaitMs for its turn is told. */
 export const HISTORY_BUSY = "History is busy with another change. Try again in a moment.";
 
 /** What is told while a write to a raw file is stuck. Never to restart: a restart waits on the same file. */
-export const WRITE_STUCK =
-  "The disk has not finished a write to a recording in 30 seconds. Nothing was changed; check the disk, and try again once it answers.";
+const notWritten = (what: string) => new Refused(`The disk has not finished writing ${what} in 30 seconds. Nothing was changed; check the disk, and try again once it answers.`, 409);
 
-/** Wait for `p`, or say and throw what `refusal` answers: given how long it has waited: asked now, every second, and once `p` is there. */
-async function waitUnless(what: string, p: Promise<unknown>, refusal: (waitedMs: number) => Refused | null): Promise<void> {
-  const since = Date.now();
+/** That refusal naming the stuck file and its service, or null when none is. The title comes from the recorders' memory: a read could wait on the same disk. */
+function writeStuck(): Refused | null {
+  const stuck = sampleArchive.writeStuck();
+  if (!stuck) return null;
+  const { serviceKey, serviceDate } = stuck.ctx;
+  const title = RECORDERS.map((r) => r.getCurrent()).find((c) => c?.serviceKey === serviceKey && c.planTitle)?.planTitle;
+  const service = title ? `"${scrub(title, 60)}" (${scrub(serviceDate)})` : serviceDirName(serviceKey, serviceDate);
+  return notWritten(`${stuck.file} of ${service}${stuck.more ? ` and ${plural(stuck.more, "more file", "more files")}` : ""}`);
+}
+
+/**
+ * Wait for `p`, and answer how many ms that took. `refusal` is asked at the start,
+ * every second, and once more when `p` is there, each time with the ms waited so
+ * far. The first refusal it gives is logged and thrown. Not timed by the wall
+ * clock: one set back would let a change apply after the browser gave up.
+ */
+async function waitUnless(what: string, p: Promise<unknown>, refusal: (waitedMs: number) => Refused | null): Promise<number> {
+  const since = performance.now();
   for (let there = false; ; there = await settles(p, 1_000)) {
-    const waitedMs = Date.now() - since;
+    const waitedMs = performance.now() - since;
     const refused = refusal(waitedMs);
     if (refused) {
       console.warn(`[history] ${scrub(what)} was refused after waiting ${scrub(Math.round(waitedMs / 1000))} s: ${scrub(refused.message)}`);
       throw refused;
     }
-    if (there) return;
+    if (there) return waitedMs;
   }
 }
 
@@ -344,21 +361,24 @@ async function waitUnless(what: string, p: Promise<unknown>, refusal: (waitedMs:
  * folders. One still waiting when a write is stuck, or after
  * holdLimits.queueWaitMs, is refused and never runs, so nothing is applied
  * after its caller was told it was not. `what` names it on the log.
+ * `readsOnly` for an export: it changes nothing and waits for no write, so a
+ * stuck one does not refuse it. That is when a copy is needed most.
  */
-export async function inTurn<R>(what: string, run: () => Promise<R>): Promise<R> {
-  const asked = Date.now();
+export async function inTurn<R>(what: string, run: () => Promise<R>, readsOnly = false): Promise<R> {
   const behind = turn ?? "another History change";
   let end!: () => void;
   const ended = new Promise<void>((resolve) => (end = resolve));
   const front = new Promise<void>((resolve) => void edits.enqueue(() => (resolve(), ended)));
   try {
-    await waitUnless(what, front, (waitedMs) =>
-      sampleArchive.writeStuck() ? new Refused(WRITE_STUCK, 409) : waitedMs > holdLimits.queueWaitMs ? new Refused(HISTORY_BUSY, 409) : null,
+    const waitedMs = await waitUnless(what, front, (waitedMs) =>
+      (readsOnly ? null : writeStuck()) ?? (waitedMs > holdLimits.queueWaitMs ? new Refused(HISTORY_BUSY, 409) : null),
     );
-    const waitedSec = Math.round((Date.now() - asked) / 1000);
-    if (waitedSec >= 5) console.log(`[history] ${scrub(what)} waited ${scrub(waitedSec)} s behind ${scrub(behind)}`);
+    if (waitedMs >= 5_000) console.log(`[history] ${scrub(what)} waited ${scrub(Math.round(waitedMs / 1000))} s behind ${scrub(behind)}`);
     turn = what;
-    return await run().finally(() => (turn = null));
+    return await run().finally(() => {
+      turn = null;
+      if (!readsOnly) changesMade++;
+    });
   } finally {
     end();
   }
@@ -517,14 +537,26 @@ export class InvalidWindowError extends Error {
  * re-derives attendance from these same stored samples, so a dropped sample
  * does not come back. So an edit that would drop anything is
  * REFUSED unless `trim` says it is meant, and the refusal names what would go.
+ * `trim` answers that refusal, so it counts only while nothing has changed since:
+ * an import between the two can leave more outside the window than was asked about.
  *
  * Everything is derived first and written only once the edit is allowed; the
  * records come from get(), which hands out copies, so a refusal changes nothing.
  */
-export const editServiceWindow = oneEditAtATime("a window edit", async function editServiceWindow(
-  serviceKey: string,
-  opts: { startedAt?: string; endedAt?: string; trim?: boolean },
-): Promise<WindowTrim> {
+export function editServiceWindow(serviceKey: string, opts: WindowEdit): Promise<WindowTrim & TaperNote> {
+  return windowInTurn(serviceKey, opts, trimAskedAt.get(serviceKey) ?? changesMade);
+}
+
+interface WindowEdit {
+  startedAt?: string;
+  endedAt?: string;
+  trim?: boolean;
+}
+
+/** changesMade as each service's last window refused for what it would delete left it. */
+const trimAskedAt = new Map<string, number>();
+
+const windowInTurn = oneEditAtATime("a window edit", async function editServiceWindow(serviceKey: string, opts: WindowEdit, askedAt: number): Promise<WindowTrim> {
   // Stored as toISOString spells it, so the records compare and sort as instants.
   const stamp = (name: string, iso: string | undefined): string | undefined => {
     if (iso === undefined) return undefined;
@@ -585,9 +617,10 @@ export const editServiceWindow = oneEditAtATime("a window edit", async function 
   }
 
   if (trimTotal(trim) > 0) {
-    if (!opts.trim) {
+    if (!opts.trim || changesMade !== askedAt) {
+      trimAskedAt.set(serviceKey, changesMade + 1); // this turn counts too, once it ends
       console.warn(
-        `[history] ${scrub(serviceKey)}: refused a window edit that would delete ${scrub(describeTrim(trim))} — not sent as a trim.`,
+        `[history] ${scrub(serviceKey)}: refused a window edit that would delete ${scrub(describeTrim(trim))} — ${scrub(opts.trim ? "another change came after it was confirmed" : "not sent as a trim")}.`,
       );
       throw new WindowTrimsDataError(trim);
     }
@@ -596,6 +629,7 @@ export const editServiceWindow = oneEditAtATime("a window edit", async function 
 
   // After every refusal, before the first write (see forgetAll).
   forgetForEdit("re-windowed", serviceKey);
+  trimAskedAt.delete(serviceKey);
   // After forgetAll's check too: a record a recorder holds unsaved is not in the stores yet.
   if (!tl && !att && !spl) throw noRecord(serviceKey);
 
@@ -1226,7 +1260,7 @@ function baptismSessionsWritten(plan: BaptismRebuildPlan, updated: number, added
 async function planBaptismRebuild(serviceKey: string, serviceDate: string): Promise<BaptismRebuildPlan> {
   // Nothing is written yet, so writes that do not all land in 30 s refuse the
   // rebuild here. With queueWaitMs before it, still inside the browser's limit.
-  await waitUnless(`a rebuild of ${serviceKey}`, sampleArchive.flush(serviceDirName(serviceKey, serviceDate)), (waitedMs) => (waitedMs >= 30_000 ? new Refused(WRITE_STUCK, 409) : null));
+  await waitUnless(`a rebuild of ${serviceKey}`, sampleArchive.flush(serviceDirName(serviceKey, serviceDate)), (waitedMs) => (waitedMs >= 30_000 ? (writeStuck() ?? notWritten("this recording's rows")) : null));
   const rows = await readBaptismRows(serviceKey, serviceDate);
   const allStored = await baptismStore.listSessions();
   const storedForService = () => allStored.filter((s) => s.serviceKey === serviceKey);

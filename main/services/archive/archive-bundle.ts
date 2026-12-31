@@ -12,7 +12,6 @@
 import { errorMessage, isNotFound } from "../errors.js";
 import { replyText } from "../reply-error.js";
 import { canonicalJson } from "../canonical-json.js";
-import { WriteQueue } from "../serial-queue.js";
 import { scrub, scrubCause, scrubError } from "../scrub.js";
 import { describeRemoved, NOT_APPLIED_BECAUSE, REMOVED_LINE_MAX, removedCorrections, type RemovedCorrection } from "../history-item-times.js";
 import type { Dirent } from "node:fs";
@@ -318,17 +317,33 @@ export async function buildArchive(): Promise<Uint8Array> {
  * still the best copy there is, and the operator hears about the record now
  * rather than on the day they restore from it.
  */
-export function exportArchive(): Promise<{ zip: Uint8Array; findings: string[] }> {
-  return exporting.enqueue(async () => {
-    const files = await inTurn("an archive export", readForExport);
+export async function exportArchive(): Promise<{ zip: Uint8Array; findings: string[] }> {
+  let packed!: () => void;
+  const files = await inTurn(
+    "an archive export",
+    async () => {
+      await packing;
+      const read = await readForExport();
+      packing = new Promise((resolve) => (packed = resolve));
+      return read;
+    },
+    true,
+  );
+  try {
     const findings = await exportFindings(files);
     for (const f of findings) console.warn(`[archive] export: ${scrub(f, 600)}`);
     return { zip: await packZip(files), findings };
-  });
+  } finally {
+    packed();
+  }
 }
 
-/** One export at a time, its packing included: each holds every file it read until it has packed it. */
-const exporting = new WriteQueue();
+/**
+ * The export being packed. It holds every file it read, so the next reads nothing
+ * until it is done, and waits for that in its turn: one behind a read that never
+ * returns is then refused by the turn's own limit.
+ */
+let packing: Promise<void> = Promise.resolve();
 
 /**
  * Every file of an export. In turn with the History changes: beside a merge, the

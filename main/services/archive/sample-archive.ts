@@ -708,9 +708,10 @@ class SampleArchive {
     return notTold;
   }
 
-  /** Whether a write to any raw file has been out so long that it is taken as stuck (CsvAppender.unanswered). */
-  writeStuck(): boolean {
-    return [...this.services.values()].some((e) => [...e.appenders.values()].some((a) => a.unanswered !== null));
+  /** The first raw file with a write out so long that it is taken as stuck (CsvAppender.unanswered), and how many more there are. */
+  writeStuck(): { ctx: ServiceCtx; file: string; more: number } | null {
+    const stuck = [...this.services.values()].flatMap((e) => [...e.appenders.values()].flatMap((a) => (a.unanswered === null ? [] : [{ ctx: e.ctx, file: a.unanswered }])));
+    return stuck[0] ? { ...stuck[0], more: stuck.length - 1 } : null;
   }
 
   /** Whether a merge or an import is working on this service's folder now. */

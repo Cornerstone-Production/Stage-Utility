@@ -545,8 +545,9 @@ is never written over, and recording carries on beside it:
   gives up on the write, so two writes cannot mix in it. After 30 seconds an
   `[archive]` line names the service's folder and the file, and another says how
   long the write took once it answers, and the rows land then. Until it does,
-  History changes and the data archive's export and import are refused, for every
-  service ([Export and import](../data-archive.md#export-and-import)). Leave the
+  History changes and the data archive's import are refused, for every service
+  ([Export and import](../data-archive.md#export-and-import)); an export and a
+  backup are still written, without the rows in memory. Leave the
   server running meanwhile: the rows are kept over a restart ([Stopping and
   restarting](#stopping-and-restarting)), but the old server can fail to exit and
   the new one reads the same file before it opens its pages, so neither may be
