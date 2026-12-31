@@ -30,11 +30,12 @@ const NINE = "weekend:plan-1:0900";
 const ELEVEN = "weekend:plan-1:1100";
 
 interface Service {
-  timeline: ServiceTimeline;
+  /** Null while people are only arriving: no item has gone live. */
+  timeline: ServiceTimeline | null;
   attendance: ServiceAttendance;
   spl: ServiceSplHistory;
 }
-function service(key: string, planTitle: string, start: string, end: string, peakDb: number, inRoom: number): Service {
+function service(key: string, planTitle: string, start: string, end: string, peakDb: number, inRoom: number) {
   const when = { serviceKey: key, planTitle, serviceDate: DAY, serviceTimeId: key, serviceTimeStartsAt: iso(start), startedAt: iso(start), endedAt: iso(end) };
   return {
     timeline: timelineRecord({ ...when, items: [timelineItem({ itemId: "a", title: "Welcome", startedAt: iso(start), endedAt: iso(end) })] }),
@@ -75,7 +76,7 @@ const net = fakeNetwork({
     return sessions;
   },
   "GET /api/baptism/lane?serviceKey": { spans: [] },
-  "GET /api/service-timeline": () => [...held.values()].map((s) => s.timeline),
+  "GET /api/service-timeline": () => [...held.values()].flatMap((s) => s.timeline ?? []),
   "GET /api/attendance/history?summary": () => [...held.values()].map((s) => without(s.attendance, "samples")),
   "GET /api/service-timeline/:key": one("record", (s) => s.timeline),
   "GET /api/attendance/history/:key": one("attendance", (s) => s.attendance),
@@ -198,6 +199,21 @@ test("a service deleted elsewhere goes back to the list", async () => {
   assert.match(rowText(ELEVEN), /92 dB/);
   // Left, not only undrawn: the service starting again must not open it unasked.
   await push("service-timeline:history", service(NINE, "Morning", "09:00:00", "10:20:00", 91, 410).timeline);
+  assert.equal(onServicePage(), false, "the next push opened the service again");
+});
+
+test("a service still arriving, removed elsewhere, goes back to the list", async () => {
+  const arriving = service(NINE, "Morning", "09:00:00", "10:20:00", 91, 410);
+  arriving.attendance.endedAt = null;
+  held.set(NINE, { ...arriving, timeline: null });
+  await openPage();
+  await click(() => [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("Morning")), "the arriving row");
+  assert.match(text(), /Item timings appear here when the first item goes live/, "sanity: it is open");
+  await lose();
+  held.delete(NINE);
+  await comeBack();
+  assert.match(text(), /Recorded services/);
+  await push("service-timeline:history", arriving.timeline);
   assert.equal(onServicePage(), false, "the next push opened the service again");
 });
 

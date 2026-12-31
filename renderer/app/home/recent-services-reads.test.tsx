@@ -154,3 +154,18 @@ test("an opened panel says it is loading, not that nothing is recorded, until Hi
     answer();
   }
 });
+
+test("the card asks the server for sound records only while it draws the sound line", async () => {
+  attendance = attendanceSummaries;
+  // The page reports the channels it wants 200 ms after they change.
+  const wanted = async () => {
+    await settle();
+    await new Promise((r) => setTimeout(r, 400));
+    const report = net.sent("POST /api/events/subscribe").at(-1)?.body as { channels: string[] } | undefined;
+    return ["attendance:history", "spl:history"].filter((c) => report?.channels.includes(c));
+  };
+  const view = await mount(false);
+  assert.deepEqual(await wanted(), ["attendance:history"]);
+  view.rerender(card(true));
+  assert.deepEqual(await wanted(), ["attendance:history", "spl:history"]);
+});
