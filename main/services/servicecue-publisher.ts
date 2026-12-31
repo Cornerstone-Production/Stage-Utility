@@ -968,7 +968,8 @@ export class ServiceCuePublisher {
         throw err;
       });
       const r = await this.pcoRead(run, key, `the rundown for plan ${plan.planId}`, rundown);
-      run.nextDue.set(key, Date.now() + (r.ok ? this.slowEveryMs() : this.timings.failRetryMs));
+      // No copy was sent for a type that has gone: it is read again at the failure retry, so one that comes back is not waited for at the slow one.
+      run.nextDue.set(key, Date.now() + (r.ok && r.value !== null ? this.slowEveryMs() : this.timings.failRetryMs));
       // The list can change during the read: a plan it no longer offers is not sent.
       if (r.ok && r.value !== null && this.publishes(run, plan.serviceTypeId, plan.planId)) await this.put(run, key, JSON.stringify(r.value));
       await this.pause(run, this.timings.staggerMs);

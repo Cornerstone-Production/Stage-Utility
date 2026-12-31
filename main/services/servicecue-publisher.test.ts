@@ -6,7 +6,7 @@
 // branches adding a document touch different lines and a count cannot hide an add plus a remove.
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 
 import { FIXED_DOC_KEYS } from "../types/servicecue-publish.js";
 import { recordConsole } from "./fixtures/console-record.js";
@@ -14,7 +14,7 @@ import { FakeReceiver, waitFor } from "./fixtures/publish-receiver.js";
 import { fixtureSource, fixtureState, PLANS, TYPES } from "./fixtures/publish-source.js";
 import { framesOf, freezeClock, harness, installPublisherHooks, lastPut, MANUAL, passTime, publishAll, sleep, TOKEN, type Harness } from "./fixtures/publisher-harness.js";
 import { PcoNotFoundError } from "./pco-http.js";
-import { ServiceCuePublisher } from "./servicecue-publisher.js";
+import { ServiceCuePublisher, type PublisherTimings } from "./servicecue-publisher.js";
 import { backoffMs } from "./timers.js";
 import type { ServiceCueConfig, ServiceCueLayout } from "../types/stage.js";
 import type { CategoryRole } from "../types/servicecue-roles.js";
@@ -459,43 +459,72 @@ describe("a ticked type that has gone from Planning Center", () => {
   });
 
   // A plan read the trickle has begun when its type is found gone ends in its own 404 after that: the card must not
-  // say "Can't read Planning Center" for it. A refusal that is not a 404 still must.
+  // say "Can't read Planning Center" for it. A refusal that is not a 404, or a 404 for another type, still must.
+  const NOT_FOUND = () => new PcoNotFoundError("PCO API error 404: Not Found");
+  /** The trickle reading plan `inFlight`, type `goneId` found gone while it is out, then the read answering `answer`. */
+  async function flight(t: TestContext, inFlight: string, goneId: string, answer: () => Error, timings: Partial<PublisherTimings> = {}) {
+    const said = recordConsole(t);
+    const h = await harness(timings);
+    h.source.data.plans = [...PLANS, { ...PLANS.find((p) => p.planId === "2001")!, planId: "2002" }, { ...PLANS.find((p) => p.planId === "1002")!, planId: "1003" }];
+    await h.pub.start();
+    await h.pub.runCycle();
+    const read = h.source.rundown;
+    let answerNow: () => void = () => {};
+    let began = false;
+    h.source.rundown = async (typeId, planId) => {
+      if (planId !== inFlight) return read(typeId, planId);
+      began = true;
+      await new Promise<void>((resolve) => (answerNow = resolve));
+      throw answer();
+    };
+    const trickling = h.pub.trickle();
+    await waitFor(() => began, "the plan read to begin");
+    h.source.data.types = TYPES.filter((x) => x.id !== goneId);
+    h.source.rundown = async (typeId, planId) => {
+      if (typeId === goneId && planId === null) throw NOT_FOUND();
+      return planId === inFlight ? new Promise<never>(() => {}) : read(typeId, planId);
+    };
+    await h.pub.runCycle();
+    assert.equal(said.text().filter((l) => new RegExp(`service type ${goneId} is ticked on the landing page and is no longer in Planning Center`).test(l)).length, 1, JSON.stringify(said.text()));
+    const finish = async () => {
+      answerNow();
+      await trickling;
+    };
+    return { h, said, read, finish };
+  }
+
   for (const [what, answer, shown] of [
-    ["404", () => new PcoNotFoundError("PCO API error 404: Not Found"), null],
+    ["404", NOT_FOUND, null],
     ["503", () => new Error("PCO API error 503"), { message: "PCO API error 503" }],
     ["401", () => new Error("PCO auth failed"), { message: "PCO auth failed" }],
   ] as const) {
     it(`whose plan read is in flight and then answers ${what}: ${shown === null ? "no source problem" : "still a failed read"}`, async (t) => {
-      const said = recordConsole(t);
-      const h = await harness();
-      h.source.data.plans = [...PLANS, { ...PLANS.find((p) => p.planId === "2001")!, planId: "2002" }];
-      await h.pub.start();
-      await h.pub.runCycle();
-      const read = h.source.rundown;
-      let answerNow: () => void = () => {};
-      let began = false;
-      h.source.rundown = async (typeId, planId) => {
-        if (planId !== "2002") return read(typeId, planId);
-        began = true;
-        await new Promise<void>((resolve) => (answerNow = resolve));
-        throw answer();
-      };
-      const trickling = h.pub.trickle();
-      await waitFor(() => began, "the plan read to begin");
-      // The type goes while that read is out: the cycle finds it gone.
-      h.source.data.types = TYPES.filter((x) => x.id !== "200");
-      h.source.rundown = async (typeId, planId) => {
-        if (typeId === "200" && planId === null) throw new PcoNotFoundError("PCO API error 404: Not Found");
-        return planId === "2002" ? new Promise<never>(() => {}) : read(typeId, planId);
-      };
-      await h.pub.runCycle();
-      assert.equal(said.text().filter((l) => /service type 200 is ticked on the landing page and is no longer in Planning Center/.test(l)).length, 1, JSON.stringify(said.text()));
-      answerNow();
-      await trickling;
+      const { h, said, finish } = await flight(t, "2002", "200", answer);
+      await finish();
       assert.deepEqual(h.pub.status().sourceProblem, shown);
       assert.equal(said.text().some((l) => /could not read the rundown for plan 2002/.test(l)), shown !== null, JSON.stringify(said.text()));
+      // Nothing is published for it, not even the text of an answer that was none.
+      assert.equal(h.page.docs.has("rundown-200-2002"), false);
+      assert.equal([...h.page.docs.values()].includes("null"), false);
     });
   }
+
+  it("whose plan read is in flight answers 404 for another type than the one gone: still a failed read", async (t) => {
+    const { h, finish } = await flight(t, "1003", "200", NOT_FOUND);
+    await finish();
+    assert.deepEqual(h.pub.status().sourceProblem, { message: "PCO API error 404: Not Found" });
+  });
+
+  it("whose type comes back after its plan read ended in that 404 reads the plan again at the failure retry, not the slow one", async (t) => {
+    const { h, read, finish } = await flight(t, "2002", "200", NOT_FOUND, { failRetryMs: 0 });
+    await finish();
+    h.source.rundown = read;
+    h.source.data.types = TYPES;
+    await h.pub.runCycle();
+    await h.pub.trickle();
+    await h.pub.flush();
+    assert.ok(h.page.docs.has("rundown-200-2002"), "the plan waited out the slow interval for a copy it never sent");
+  });
 
   it("is read again once Planning Center lists it", async () => {
     const h = await harness();
