@@ -716,16 +716,33 @@ describe("the restart decision, once the script reports", () => {
   });
 
   // A crash, a reboot or an installer run by hand makes the restart the marker waits for.
-  it("a server that starts with a restart waiting is that restart, and says so once", (t: TestContext) => {
+  it("a restart that waited when the server started is over once it serves, and that is said once", (t: TestContext) => {
     const marker = path.join(TMP, "update-restart-pending");
     fs.writeFileSync(marker, "now");
     const heard = recordConsole(t);
     const u = updaterFor(false, { version: "1.10.0-beta.31" });
     u.recoverApplyRecord();
+    assert.equal(u.getStatus().restartPending, true, "a start that has no port yet took the restart from the server that has it");
+    u.nowServing();
     assert.equal(u.getStatus().restartPending, false, "the new server still offers the restart that started it");
-    assert.equal(fs.existsSync(marker), false);
-    updaterFor(false, { version: "1.10.0-beta.31" }).recoverApplyRecord();
-    assert.equal(heard.text("log", "warn").filter((l) => /waited for a restart/.test(l)).length, 1);
+    const next = updaterFor(false, { version: "1.10.0-beta.31" });
+    next.recoverApplyRecord();
+    next.nowServing();
+    assert.deepEqual(heard.text("log", "warn").filter((l) => /waiting for a restart/.test(l)), ["[updater] an update was waiting for a restart, and this start ends the wait: running v1.10.0-beta.31"]);
+  });
+
+  it("a restart an update leaves waiting while the server starts stays waiting", () => {
+    const marker = path.join(TMP, "update-restart-pending");
+    const none = updaterFor(false);
+    none.recoverApplyRecord();
+    fs.writeFileSync(marker, "now");
+    none.nowServing();
+    assert.equal(none.getStatus().restartPending, true);
+    const older = updaterFor(false);
+    older.recoverApplyRecord();
+    fs.utimesSync(marker, new Date(), new Date(Date.now() + 5000));
+    older.nowServing();
+    assert.equal(older.getStatus().restartPending, true);
   });
 
   it("an update that fails over a waiting restart leaves that restart waiting", async (t: TestContext) => {

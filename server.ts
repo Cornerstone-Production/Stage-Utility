@@ -215,6 +215,7 @@ if (stageController.getState().pcoConfigured) await stageController.firstRefresh
 // A stop that arrived meanwhile is under way: nothing it stopped is started again.
 if (leaving) await new Promise(() => {});
 await remoteServer.start();
+updater.nowServing();
 await deviceManager.start();
 
 // Start the PCO Services Live poller (dashboard countdown). Self-idles when no

@@ -829,6 +829,29 @@ export class Updater {
     this.removeRestartPending();
   }
 
+  /** When the marker was written, or null for none. */
+  private restartPendingSince(): number | null {
+    try {
+      return fs.statSync(this.restartPendingFile()).mtimeMs;
+    } catch {
+      return null;
+    }
+  }
+  /** The marker found at boot (recoverApplyRecord). */
+  private pendingAtStart: number | null = null;
+
+  /**
+   * Once this server has its port: a restart that waited when it started has now been made,
+   * by whatever restarted it (a crash, a reboot, an installer run by hand), since a script
+   * writes the marker once its build is in place. Not before the port: the server that still
+   * holds it may be the old build. A marker written since is a later update's, and stays.
+   */
+  nowServing(): void {
+    if (this.pendingAtStart === null || this.restartPendingSince() !== this.pendingAtStart || !this.removeRestartPending()) return;
+    logUpdateEvent(`an update was waiting for a restart, and this start ends the wait: running v${this.version()}`);
+    this.broadcast();
+  }
+
   /** Whether the marker is gone. */
   private removeRestartPending(): boolean {
     try {
@@ -1320,11 +1343,7 @@ export class Updater {
    */
   recoverApplyRecord(): void {
     this.monitor.recoverApplyRecord();
-    // A script writes the marker once its build is in place, so a process that starts after
-    // it runs that build, whatever restarted it: a crash, a reboot, an installer run by hand.
-    if (this.isRestartPending() && this.removeRestartPending()) {
-      logUpdateEvent(`the last update waited for a restart, and this start was it: running v${this.version()}`);
-    }
+    this.pendingAtStart = this.restartPendingSince();
     // What is local is read at boot too, so the status before the first check already
     // knows the update record and the build record (and says so when it cannot).
     void this.readLocal().catch((err: unknown) => logUpdateEvent(`could not read this install's update and build records at start: ${scrubError(err)}`));
