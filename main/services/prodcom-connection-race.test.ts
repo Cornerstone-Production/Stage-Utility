@@ -20,9 +20,9 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 
 import { ProdComService } from "./prodcom-service.js";
-import { recordConsole } from "./fixtures/console-record.js";
-import { eventually, startProdComStub, type StubEntry } from "./fixtures/prodcom-stub.js";
 import { sleep } from "./fixtures/within.js";
+import { recordConsole } from "./fixtures/console-record.js";
+import { eventually, startProdComStub, type ProdComStub, type StubEntry } from "./fixtures/prodcom-stub.js";
 
 const NOW = Date.parse("2026-09-24T12:00:00Z");
 
@@ -56,13 +56,44 @@ const spoken = (id: string, offsetMs = 0): StubEntry => ({
 
 const CHANNELS_B = [{ id: "CH-A", name: "Box B Channel", color: "#00F900" }];
 
+// How long box A holds the answer. Long enough that the reconfigure to box B (a few
+// milliseconds) lands inside it, and checked to have: see `stillHeld`.
+const HOLD_MS = 300;
+
+/** The window every case here depends on: box A has not yet let its answer go. A hold that
+ *  ran out first would leave nothing for the connection to be replaced during, and the case
+ *  would pass whatever the service does with a late answer. */
+function stillHeld(stubA: ProdComStub): void {
+  assert.deepEqual(stubA.released, [], "box A let its answer go before the connection was replaced; HOLD_MS is too short for this machine");
+}
+
+/** Box A's held answer has been let go, and the service has had its turn with it. Waits for
+ *  the release itself; then sends box A one request of the test's own, so anything the
+ *  service sent box A because of that answer went out first and is in `requests`; then
+ *  gives the service a moment to apply a reply it already holds. That last step is the only
+ *  one that is time, not an event: nothing says a late answer was applied when it was
+ *  not. It is short because the reply is already in the process, and a case that passes
+ *  on the bug is the cost of making it shorter (each guard was removed to see it fail). */
+async function afterRelease(stubA: ProdComStub, what: string): Promise<void> {
+  await eventually(() => stubA.released.length > 0, `box A to let go of its held ${what}`);
+  await (await fetch(`http://127.0.0.1:${stubA.port}${CANARY}`)).arrayBuffer();
+  await sleep(SETTLE_MS);
+}
+const SETTLE_MS = 40;
+const CANARY = "/api/v1/status?after-release";
+
+/** Wait until the service has logged that it dropped a late answer (`what`: "a backfill"...). It
+ *  logs that when the answer arrives, so this is the answer having arrived and been looked at. */
+const droppedLate = (said: { text(...levels: ("log" | "warn" | "debug")[]): string[] }, what: string) => (): boolean =>
+  said.text("log", "warn", "debug").some((l) => l.includes(`dropped ${what}`) && l.includes("after this connection was replaced"));
+
 describe("a REST read started for one connection must not apply to whatever replaced it", () => {
   it("drops a backfill that lands after the connection was reconfigured to a different box", async (t: TestContext) => {
     const stubA = await startProdComStub({
       channels: [{ id: "CH-OLD", name: "Old Box Channel" }],
       entries: [spoken("from-box-a")],
       // Backfill is the only /api/v1/transcript read with limit=200.
-      delayTranscriptMs: (url) => (url.searchParams.get("limit") === "200" ? 700 : 0),
+      delayTranscriptMs: (url) => (url.searchParams.get("limit") === "200" ? HOLD_MS : 0),
     });
     const stubB = await startProdComStub({ channels: CHANNELS_B });
     const svc = new TestProdCom();
@@ -81,7 +112,8 @@ describe("a REST read started for one connection must not apply to whatever repl
 
     svc.configure("127.0.0.1", stubB.port, null); // reconfigure mid-flight
     await eventually(() => svc.sseUpNow, "the new SSE stream (box B) to come up");
-    await sleep(900); // past box A's held backfill answer
+    stillHeld(stubA);
+    await eventually(droppedLate(said, "a backfill"), "the service to drop box A's held backfill answer, which it logs");
     const lines = said.text("log", "warn", "debug");
 
     assert.equal(
@@ -98,7 +130,7 @@ describe("a REST read started for one connection must not apply to whatever repl
   it("drops a channel list that lands after the connection was reconfigured to a different box", async (t: TestContext) => {
     const stubA = await startProdComStub({
       channels: [{ id: "CH-OLD", name: "Old Box Channel", color: "#FF0000" }],
-      delayRequestMs: (url) => (url.pathname === "/api/v1/channels" ? 700 : 0),
+      delayRequestMs: (url) => (url.pathname === "/api/v1/channels" ? HOLD_MS : 0),
     });
     const stubB = await startProdComStub({ channels: CHANNELS_B });
     const svc = new TestProdCom();
@@ -119,7 +151,8 @@ describe("a REST read started for one connection must not apply to whatever repl
     await eventually(() => svc.sseUpNow, "the new SSE stream (box B) to come up");
     // Box B's own (undelayed) channel read lands well before this.
     await eventually(() => svc.channelNames().includes("Box B Channel"), "box B's channel list to land");
-    await sleep(900); // past box A's held channel-list answer
+    stillHeld(stubA);
+    await eventually(droppedLate(said, "a channel list read"), "the service to drop box A's held channel-list answer, which it logs");
     const lines = said.text("log", "warn", "debug");
 
     assert.deepEqual(
@@ -137,7 +170,7 @@ describe("a REST read started for one connection must not apply to whatever repl
     const stubA = await startProdComStub({
       channels: [{ id: "CH-OLD", name: "Old Box Channel" }],
       keywords: [{ id: "kw-1", text: "secret", isSensitive: true }],
-      delayRequestMs: (url) => (url.pathname === "/api/v1/keywords" ? 700 : 0),
+      delayRequestMs: (url) => (url.pathname === "/api/v1/keywords" ? HOLD_MS : 0),
     });
     const stubB = await startProdComStub({ channels: CHANNELS_B }); // no keywords at all
     const svc = new TestProdCom();
@@ -156,7 +189,8 @@ describe("a REST read started for one connection must not apply to whatever repl
 
     svc.configure("127.0.0.1", stubB.port, null); // reconfigure mid-flight
     await eventually(() => svc.sseUpNow, "the new SSE stream (box B) to come up");
-    await sleep(900); // past box A's held keyword-list answer
+    stillHeld(stubA);
+    await eventually(droppedLate(said, "a keyword read"), "the service to drop box A's held keyword-list answer, which it logs");
 
     stubB.sseSend(spoken("this-is-a-secret-message"));
     await eventually(() => svc.texts().length > 0, "the line from box B to land");
@@ -190,7 +224,7 @@ describe("the rest of a replaced connection's REST chain does not run either", (
     stub.requests
       .slice(from)
       .map((r) => r.url)
-      .filter((u) => !u.startsWith("/api/v1/ws"));
+      .filter((u) => !u.startsWith("/api/v1/ws") && u !== CANARY);
 
   it("a reconfigure during box A's channel read sends box A no keyword or backfill read", async (t: TestContext) => {
     const stubA = await startProdComStub({
@@ -198,7 +232,7 @@ describe("the rest of a replaced connection's REST chain does not run either", (
       refuseWebSocket: true,
       keywords: [{ id: "kw-1", text: "secret", isSensitive: true }],
       entries: [spoken("from-box-a")],
-      delayRequestMs: (url) => (url.pathname === "/api/v1/channels" ? 700 : 0),
+      delayRequestMs: (url) => (url.pathname === "/api/v1/channels" ? HOLD_MS : 0),
     });
     const stubB = await startProdComStub({ channels: CHANNELS_B }); // no keywords, no history
     const svc = new TestProdCom();
@@ -213,7 +247,8 @@ describe("the rest of a replaced connection's REST chain does not run either", (
     const mark = stubA.requests.length;
     svc.configure("127.0.0.1", stubB.port, null);
     await eventually(() => svc.sseUpNow, "box B's SSE stream to come up");
-    await sleep(1000); // past box A's held channel answer, and anything it would have chained
+    stillHeld(stubA);
+    await afterRelease(stubA, "channel answer"); // and anything it would have chained
 
     stubB.sseSend(spoken("this-is-a-secret-message"));
     await eventually(() => svc.texts().some((l) => l.startsWith("this-is-a-")), "box B's line to land");
@@ -230,7 +265,7 @@ describe("the rest of a replaced connection's REST chain does not run either", (
       channels: [{ id: "CH-OLD", name: "Old Box Channel" }],
       refuseWebSocket: true,
       entries: [spoken("from-box-a")],
-      delayRequestMs: (url) => (url.pathname === "/api/v1/keywords" ? 700 : 0),
+      delayRequestMs: (url) => (url.pathname === "/api/v1/keywords" ? HOLD_MS : 0),
     });
     const stubB = await startProdComStub({ channels: CHANNELS_B });
     const svc = new TestProdCom();
@@ -245,7 +280,8 @@ describe("the rest of a replaced connection's REST chain does not run either", (
     const mark = stubA.requests.length;
     svc.configure("127.0.0.1", stubB.port, null);
     await eventually(() => svc.sseUpNow, "box B's SSE stream to come up");
-    await sleep(1000);
+    stillHeld(stubA);
+    await afterRelease(stubA, "keyword answer");
 
     assert.deepEqual(
       restAfter(stubA, mark).filter((u) => u.startsWith("/api/v1/transcript")),
@@ -261,7 +297,7 @@ describe("the rest of a replaced connection's REST chain does not run either", (
     const stubA = await startProdComStub({
       channels: [{ id: "CH-OLD", name: "Old Box Channel" }],
       refuseWebSocket: true,
-      delayRequestMs: (url) => (url.pathname === "/api/v1/channels" ? 500 : 0),
+      delayRequestMs: (url) => (url.pathname === "/api/v1/channels" ? HOLD_MS : 0),
     });
     const stubB = await startProdComStub({
       channels: CHANNELS_B,
@@ -286,7 +322,8 @@ describe("the rest of a replaced connection's REST chain does not run either", (
       "precondition: box B's keyword list to load and redact the line",
     );
 
-    await sleep(900); // past box A's held channel answer
+    stillHeld(stubA);
+    await afterRelease(stubA, "channel answer");
     assert.equal(svc.texts()[0], "before-a-lands-******", "box A's empty keyword list un-redacted box B's sensitive word");
   });
 
@@ -295,7 +332,7 @@ describe("the rest of a replaced connection's REST chain does not run either", (
       channels: [{ id: "CH-OLD", name: "Old Box Channel" }],
       refuseWebSocket: true,
       entries: [spoken("from-box-a")],
-      delayRequestMs: (url) => (url.pathname === "/api/v1/channels" ? 500 : 0),
+      delayRequestMs: (url) => (url.pathname === "/api/v1/channels" ? HOLD_MS : 0),
     });
     const svc = new TestProdCom();
     t.after(async () => {
@@ -307,7 +344,8 @@ describe("the rest of a replaced connection's REST chain does not run either", (
     await eventually(() => stubA.requests.some((r) => r.url === "/api/v1/channels"), "box A's channel read in flight");
     svc.stop();
     const mark = stubA.requests.length;
-    await sleep(900);
+    stillHeld(stubA);
+    await afterRelease(stubA, "channel answer");
     assert.deepEqual(restAfter(stubA, mark), [], "requests went to the box after stop()");
     assert.equal(svc.texts().includes("from-box-a"), false, "a backfill landed after stop()");
   });
@@ -320,7 +358,7 @@ describe("the rest of a replaced connection's REST chain does not run either", (
     const stubA = await startProdComStub({
       channels: [{ id: "CH-OLD", name: "Old Box Channel" }],
       entries: Array.from({ length: 150 }, (_, i) => spoken(`row-${i}`, -3 * 60 * 60_000)),
-      delayTranscriptMs: (url) => (hold && !url.searchParams.has("since") ? 500 : 0),
+      delayTranscriptMs: (url) => (hold && !url.searchParams.has("since") ? HOLD_MS : 0),
     });
     const svc = new TestProdCom();
     t.after(async () => {
@@ -334,7 +372,8 @@ describe("the rest of a replaced connection's REST chain does not run either", (
     await eventually(() => pageReads().length === 1, "the socket's first page read in flight");
     svc.stop();
     hold = false;
-    await sleep(800);
+    stillHeld(stubA);
+    await afterRelease(stubA, "first page read");
     assert.deepEqual(pageReads().slice(1), [], "the second page read went to the box after stop()");
   });
 });

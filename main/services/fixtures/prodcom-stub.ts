@@ -205,6 +205,9 @@ export type ProdComStub = {
   port: number;
   /** Every request the stub saw, in order, including WebSocket upgrades. */
   requests: StubRequest[];
+  /** The url of each held answer (see `delayRequestMs`, `delayTranscriptMs`) at the moment the stub
+   *  let it go, in order. A request held and released is in `requests` once, when it arrived. */
+  released: string[];
   /** Text frames the client sent over the WebSocket, in order. */
   wsReceived: string[];
   /** How many WebSocket upgrades have been accepted. */
@@ -383,6 +386,7 @@ export async function startProdComStub(options: StubOptions = {}): Promise<ProdC
   /** ProdCom's clock, which is not this process's — see StubOptions.now. */
   const peerNow = (): string => new Date(options.now ? options.now() : Date.now()).toISOString();
   const requests: StubRequest[] = [];
+  const released: string[] = [];
   const wsReceived: string[] = [];
   const sockets = new Set<Duplex>();
   /** Sockets that have sent a subscribe frame — see `subscribeFilterBroken`. */
@@ -416,6 +420,8 @@ export async function startProdComStub(options: StubOptions = {}): Promise<ProdC
     if (!alreadyHeld) {
       requests.push({ method: req.method ?? "GET", url: req.url ?? "", headers: req.headers });
       notify();
+    } else {
+      released.push(req.url ?? "");
     }
     const url = new URL(req.url ?? "/", "http://stub");
 
@@ -661,6 +667,7 @@ export async function startProdComStub(options: StubOptions = {}): Promise<ProdC
   return {
     port,
     requests,
+    released,
     wsReceived,
     get wsUpgrades() {
       return state.wsUpgrades;
