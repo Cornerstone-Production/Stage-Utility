@@ -19,9 +19,10 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("archive-merge-marks-", { home: true });
 
-const { MARKS, dirOf, errno, filesIn, marksOnDisk, merge, onFsCall, recorded, recordsOf, rowsIn } = await import("../fixtures/merge-pair.js");
-const { partWayServices, sayPartWayMerges } = await import("./merge-marks.js");
-const { holdLimits } = await import("./sample-archive.js");
+const { DATE, MARKS, at, ctx, dirOf, errno, filesIn, marksOnDisk, merge, onFsCall, recorded, recordsOf, rowsIn } = await import("../fixtures/merge-pair.js");
+const { markOf, mergedInto, partWayServices, sayPartWayMerges, setMark } = await import("./merge-marks.js");
+const { holdLimits, sampleArchive } = await import("./sample-archive.js");
+const { exitRowsFile } = await import("./archive-paths.js");
 const { deleteServiceRecords, rebuildServiceBaptisms } = await import("../history-edit.js");
 const { attendanceStore } = await import("../attendance-store.js");
 const { serviceTimelineStore } = await import("../service-timeline-store.js");
@@ -272,4 +273,88 @@ test("the reason kept with a mark holds no path of this server and no credential
   const { stopped: kept } = (JSON.parse(await fsp.readFile(MARKS, "utf8")) as { source: { serviceKey: string }; stopped?: string }[]).at(-1)!;
   assert.match(kept ?? "", /^could not write /);
   assert.doesNotMatch(kept!, new RegExp(`${secret}|${path.sep}archive${path.sep}|${process.env.STAGE_UTILITY_DATA}`));
+});
+
+// The rows a stop kept for A are written by the next start. With A merged away since, they
+// belong where its files went: its own folder is gone, and nothing reads a new one.
+const KEPT_COLUMNS = ["at", "itemId", "item", "dbA"];
+const keptFor = (serviceKey: string, min: number, folderExisted = true) =>
+  JSON.stringify({ serviceKey, serviceDate: DATE, base: "spl", headers: KEPT_COLUMNS, row: [at(min), "i", "kept", "7"], folderExisted }) + "\n";
+const keptRowAt = (min: number) => `spl {"at":"${at(min)}","dbA":"7","item":"kept","itemId":"i"}`;
+const setAside = () => fs.readdirSync(process.env.STAGE_UTILITY_DATA!).filter((n) => /^archive-exit-rows\.(?!jsonl$)/.test(n));
+
+test("rows kept for a recording merged away since go into the one its merges reach, matched by count against that one's rows", async (t) => {
+  const said = recordConsole(t);
+  await recorded("kt2", 0);
+  await recorded("kt", 20);
+  await recorded("ka", 40);
+  // One of A's rows landed after all, and went with its file.
+  await fsp.appendFile(path.join(dirOf("ka"), "spl.csv"), `${at(50)},i,kept,7\n`);
+  assert.equal((await merge("ka", "kt")).status, 200);
+  assert.equal((await merge("kt", "kt2")).status, 200);
+  const before = await rowsIn("kt2");
+  // The row at 50 was kept three times, twice for A and once for T2 itself; one is on disk.
+  await fsp.writeFile(exitRowsFile(), keptFor("ka", 50) + keptFor("kt2", 50) + keptFor("ka", 50) + keptFor("ka", 51) + keptFor("kt", 52, false));
+  const r = await sampleArchive.recoverExitRows();
+  assert.deepEqual([r.recovered, r.alreadyOnDisk, r.folderGone, r.failed, r.keptAs], [4, 1, 0, 0, null], said.text().join("\n"));
+  const want = [...before, ...[50, 50, 51, 52].map(keptRowAt)].sort();
+  assert.deepEqual(await rowsIn("kt2"), want);
+  assert.deepEqual(await filesIn("ka", "kt"), {}, "a merged-away folder was made again");
+  assert.deepEqual([fs.existsSync(exitRowsFile()), setAside()], [false, []]);
+  assert.equal(said.matching("[archive] ka was merged into kt2, so its rows left from the last shutdown go there.").length, 1);
+});
+
+test("rows kept for a recording whose merges reach no record are set aside as before: its target was deleted, or the marks go round", async (t) => {
+  recordConsole(t);
+  await recorded("gt", 0);
+  await recorded("ga", 20);
+  assert.equal((await merge("ga", "gt")).status, 200);
+  await deleteServiceRecords("gt");
+  for (const [a, b] of [["loop1", "loop2"], ["loop2", "loop1"], ["own", "own"]] as const) await setMark(a, () => markOf(ctx(a), ctx(b), "finished"));
+  assert.deepEqual(await Promise.all(["ga", "loop1", "loop2", "own", "never"].map((k) => mergedInto(k))), [null, null, null, null, null]);
+  // Neither has it been merged away while it has a record, or while its merge is only begun.
+  await recorded("here", 0);
+  await setMark("here", () => markOf(ctx("here"), ctx("here2"), "finished"));
+  await setMark("begun", () => markOf(ctx("begun"), ctx("here"), "started"));
+  await recorded("here2", 20);
+  assert.deepEqual([await mergedInto("here"), await mergedInto("begun")], [null, null]);
+  await setMark("begun", () => undefined);
+  const files = await filesIn("gt");
+  const kept = keptFor("ga", 50) + keptFor("loop1", 51) + keptFor("own", 52);
+  await fsp.writeFile(exitRowsFile(), kept);
+  const r = await sampleArchive.recoverExitRows();
+  assert.deepEqual([r.recovered, r.folderGone, r.failed], [0, 3, 0]);
+  assert.deepEqual(await filesIn("gt", "ga", "loop1", "own"), files);
+  assert.equal(await fsp.readFile(path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!), "utf8"), kept);
+  await fsp.rm(path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!));
+});
+
+test("rows kept for a recording that may have been merged away, as a record cannot be read, stay in the file", async (t) => {
+  const said = recordConsole(t);
+  await recorded("nt", 0);
+  await recorded("na", 20);
+  assert.equal((await merge("na", "nt")).status, 200);
+  const before = await rowsIn("nt");
+  await fsp.writeFile(exitRowsFile(), keptFor("na", 50) + keptFor("nt", 51));
+  const failed = t.mock.method(splHistoryStore, "unreadable", () => errno("EIO"));
+  const r = await sampleArchive.recoverExitRows();
+  assert.deepEqual([r.recovered, r.failed, r.folderGone], [1, 1, 0], said.text().join("\n"));
+  assert.deepEqual([await fsp.readFile(exitRowsFile(), "utf8"), setAside()], [keptFor("na", 50), []]);
+  assert.equal(said.matching("[archive] na: whether it was merged away could not be read").length, 1);
+  failed.mock.restore();
+  assert.equal((await sampleArchive.recoverExitRows()).recovered, 1);
+  assert.deepEqual(await rowsIn("nt"), [...before, keptRowAt(50), keptRowAt(51)].sort());
+  assert.equal(fs.existsSync(exitRowsFile()), false);
+});
+
+test("rows kept for a recording whose merge ended before its mark said so go to its target too", async (t) => {
+  recordConsole(t);
+  await stopped("ea", "et", false);
+  await drop("ea");
+  assert.ok((await marksOnDisk()).includes("ea into et: started"), "setup: the mark was to be left as begun");
+  const before = await rowsIn("et");
+  await fsp.writeFile(exitRowsFile(), keptFor("ea", 50));
+  const r = await sampleArchive.recoverExitRows();
+  assert.deepEqual([r.recovered, r.folderGone], [1, 0]);
+  assert.deepEqual(await rowsIn("et"), [...before, keptRowAt(50)].sort());
 });

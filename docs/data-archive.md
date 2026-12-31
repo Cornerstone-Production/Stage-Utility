@@ -158,9 +158,12 @@ and one kept, the kept one is not written. A row that
 cannot be written yet stays in the file for the start after, and the rows that were
 written leave it once their raw files are synced to disk. If the file cannot be
 rewritten it stays whole, and an `[archive]` line says so. A line that does not
-read (a write the exit cut off) is not written, and neither is a row for a
+read (a write the exit cut off) is not written. A row for a service merged away
+since is written into the service it was merged into, or the one that went into, and
+its copies are counted against the rows there. If the server cannot tell, because a
+history file does not read, the row stays in the file. Any other row for a
 service whose folder was there when the row was kept and is gone by the next
-start (merged away or deleted since), so the folder is not made again; a
+start is not written, so the folder is not made again; a
 service whose folder was never made, because its first rows were the ones kept,
 has it made. Lines not written for either reason are set aside, and only those,
 in `archive-exit-rows.unreadable-<time>.jsonl` (when any line did not read) or
@@ -554,8 +557,9 @@ Two rare cases need a hand before the lock comes off:
 
 #### Rows doubled after a stopped merge
 
-Rows in `archive-exit-rows.jsonl` ([What it keeps](#what-it-keeps)) are matched against
-their own service's folder, not the one a merge moved its files to. A row leaves the
+While a merge is part-way, rows in `archive-exit-rows.jsonl`
+([What it keeps](#what-it-keeps)) are matched against their own service's folder, not
+the one the merge moved some of its files to. A row leaves the
 file once it is on disk, so this matters only when it could not leave: the log says the
 file `could not be rewritten, set aside or removed`, or that the service's files could
 not be read or synced. If a merge then moves that service's files and stops part-way,
