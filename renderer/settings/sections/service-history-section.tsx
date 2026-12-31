@@ -952,14 +952,14 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     setItemTimeDraft({});
   });
 
-  const readOpen = useLatestRef((key: string) => {
+  const readOpen = useLatestRef((key: string, afterReturn: boolean) => {
     // A failed read is not a service with nothing recorded: it is named, on a
     // [history] line and on the card it starved. A read again that fails leaves
     // what the last one drew, and only /log says it. `closes`: a record on screen
     // that this read no longer finds was deleted or merged away elsewhere, unheard,
     // and the page goes back to the list as it does on the removal push.
     const read = <T extends { serviceKey: string }>(live: LiveList<T>, which: DetailRead, what: string, channel: "serviceTimeline:get" | "attendance:getHistory" | "spl:getHistory", closes: boolean) => {
-      const n = live.beginAfterReturn();
+      const n = afterReturn ? live.beginAfterReturn() : live.begin();
       invoke<T | null>(channel, { serviceKey: key })
         .then((rec) => {
           const rows = live.answer(n, rec ? [rec] : []);
@@ -976,14 +976,22 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     read(openAttendance, "attendance", "the attendance", "attendance:getHistory", attendance !== null);
     read(openSpl, "spl", "the sound", "spl:getHistory", false);
   });
+  /** Set when the reload is the stream's return, whose read keeps the pushes heard since
+   *  the drop. Any other read is newer than every push already heard. */
+  const returned = useRef(false);
   useEffect(() => {
-    if (selectedKey) readOpen.current(selectedKey);
+    const afterReturn = returned.current;
+    returned.current = false;
+    if (selectedKey) readOpen.current(selectedKey, afterReturn);
   }, [selectedKey, reloadKey, readOpen]);
 
   // The rows' sound, the open service and the baptisms are read again when the
   // stream returns from a drop; the lists are, inside useHistoryLists.
   const anyFailed = useLatestRef(detailFailed.size > 0 || baptismsFailed.size > 0 || [...splByKey.values()].includes("error"));
-  useStreamReturn(true, anyFailed, () => setReloadKey((k) => k + 1));
+  useStreamReturn(true, anyFailed, () => {
+    returned.current = true;
+    setReloadKey((k) => k + 1);
+  });
 
   // Baptism sessions — loaded for the whole page, not scoped to one
   // selection: the All-services LIST needs them too, to say how many were

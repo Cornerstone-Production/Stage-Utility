@@ -275,6 +275,34 @@ test("a push that lands while the read is out wins, over the row and the open se
   assert.match(rowText(NINE), /99 dB/);
 });
 
+test("a service opened after an older push shows what the server holds now, and a push while that read is out", async () => {
+  await openPage();
+  const pushAll = async (r: Service) => {
+    await push("service-timeline:history", r.timeline);
+    await push("attendance:history", r.attendance);
+    await push("spl:history", r.spl);
+  };
+  await pushAll(service(NINE, "Morning, pushed", "09:00:00", "10:20:00", 91, 422));
+  // An archive import saves without a broadcast.
+  held.set(NINE, service(NINE, "Morning, imported", "09:00:00", "10:20:00", 97, 433));
+  await openService(NINE);
+  assert.match(text(), /Morning, imported/);
+  assert.match(text(), /433/);
+  assert.match(text(), /97 dB/);
+  assert.doesNotMatch(text(), /422|91 dB/);
+
+  await click(button("← All services"), "All services");
+  let release!: () => void;
+  gate = { key: NINE, until: new Promise<void>((r) => { release = r; }) };
+  await openService(NINE);
+  await pushAll(service(NINE, "Morning, newest", "09:00:00", "10:20:00", 99, 444));
+  release();
+  await settle();
+  assert.match(text(), /Morning, newest/);
+  assert.match(text(), /444/);
+  assert.match(text(), /99 dB/);
+});
+
 test("a push from before the drop, kept for a read still out, does not undo what changed during it", async () => {
   await openPage();
   gate = { key: NINE, until: new Promise<never>(() => {}) };
