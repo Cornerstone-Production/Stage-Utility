@@ -2,23 +2,12 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
-// jsdom ships no EventSource, so stand one up before api.ts is evaluated. It
-// only has to record wiring - nothing here asserts on delivered events.
-class FakeEventSource {
-  static CLOSED = 2;
-  readyState = 1;
-  listeners: Array<[string, unknown]> = [];
-  constructor(public url: string) {}
-  addEventListener(type: string, fn: unknown) { this.listeners.push([type, fn]); }
-  removeEventListener(type: string, fn: unknown) {
-    const i = this.listeners.findIndex(([t, f]) => t === type && f === fn);
-    if (i >= 0) this.listeners.splice(i, 1);
-  }
-  close() { this.readyState = FakeEventSource.CLOSED; }
-}
+// jsdom ships no EventSource, so stand one up before api.ts is evaluated. Nothing here
+// asserts on delivered events.
 (globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 // No SharedWorker in jsdom, which is exactly the state this code handles.

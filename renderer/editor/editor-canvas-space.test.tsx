@@ -16,6 +16,7 @@ import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 
 const teardown = installDom();
 
@@ -30,14 +31,10 @@ const CANVAS = { width: 1920, height: 1080, background: null };
 // so the pane is given a size the way a browser would report one. Deliberately
 // NOT the design canvas: the whole bug was a layer that followed the pane.
 const PANE = { width: 1000, height: 600 };
-const realRect = Element.prototype.getBoundingClientRect;
-Element.prototype.getBoundingClientRect = function () {
-  return { ...PANE, top: 0, left: 0, right: PANE.width, bottom: PANE.height, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
-};
+stubSizes({ rect: PANE });
 
 after(() => {
   cleanup();
-  Element.prototype.getBoundingClientRect = realRect;
   teardown();
 });
 

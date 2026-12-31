@@ -13,6 +13,8 @@ import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
 
 import { installRenderDom, unmountAndTeardown } from "../../test-dom.js";
+import { boxOf } from "../../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../../test-fixtures/fake-resize-observer.js";
 
 const teardown = installRenderDom();
 
@@ -57,20 +59,8 @@ describe("ViewPreview's scale", () => {
     // A transform on the <iframe> never reaches the page inside as a resize; the event is the
     // only way its photos learn what size they are now drawn at (see usePhotoSize). The box's
     // size is stubbed and its observer fired by hand: jsdom lays nothing out.
-    let fire = () => {};
-    const RealRO = globalThis.ResizeObserver;
-    globalThis.ResizeObserver = class {
-      constructor(cb: ResizeObserverCallback) {
-        fire = () => cb([], this as unknown as ResizeObserver);
-      }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver;
-    t.after(() => {
-      globalThis.ResizeObserver = RealRO;
-      cleanup();
-    });
+    const RO = FakeResizeObserver.install(t);
+    t.after(() => cleanup());
 
     const { container } = render(React.createElement(ViewPreview, { viewId: "v1" }));
     const box = container.querySelector("iframe")!.parentElement!;
@@ -79,8 +69,8 @@ describe("ViewPreview's scale", () => {
     let told = 0;
     frame.addEventListener(FRAME_SCALE_EVENT, () => told++);
 
-    Object.defineProperty(box, "clientWidth", { configurable: true, value: 640 });
-    act(() => fire());
+    boxOf(box, { clientWidth: 640 });
+    act(() => RO.fire());
     assert.equal(told, 1, "the frame was scaled and the page inside was not told");
   });
 });

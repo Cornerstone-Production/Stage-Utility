@@ -47,8 +47,9 @@ import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { installDom } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { DEFAULT_VIDEO_PORTS } from "@main/types/video";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
@@ -61,15 +62,12 @@ const teardown = installDom();
 // EventSource on mount. jsdom has none, and what this measures is the colour
 // token an object inherits — fed by the cascade either way — so a stub that
 // never emits is the whole requirement.
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 // jsdom lays nothing out, and the canvas draws nothing at a zero-size wrapper —
 // so the pane is given a size the way a browser would report one.
 const PANE = { width: 1200, height: 700 };
-const realRect = Element.prototype.getBoundingClientRect;
-Element.prototype.getBoundingClientRect = function () {
-  return { ...PANE, top: 0, left: 0, right: PANE.width, bottom: PANE.height, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
-};
+stubSizes({ rect: PANE });
 
 // The REAL stylesheet. `@theme { … }` is Tailwind's spelling of a `:root` block
 // and is what carries `--color-*: var(--su-*)`; jsdom drops at-rules it does not
@@ -126,7 +124,6 @@ fakeNetwork({
 
 after(() => {
   styleEl.remove();
-  Element.prototype.getBoundingClientRect = realRect;
   teardown();
 });
 

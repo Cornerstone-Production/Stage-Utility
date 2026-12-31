@@ -17,31 +17,18 @@
 
 import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
+import type { TestContext } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
 const { DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
-
-// Recording ResizeObserver: lets the test fire exactly the observers a browser
-// would fire, and no others.
-type Rec = { cb: () => void; els: Element[] };
-const observers: Rec[] = [];
-class RecordingRO {
-  rec: Rec;
-  constructor(cb: () => void) {
-    this.rec = { cb, els: [] };
-    observers.push(this.rec);
-  }
-  observe(el: Element) { this.rec.els.push(el); }
-  unobserve() {}
-  disconnect() { const i = observers.indexOf(this.rec); if (i >= 0) observers.splice(i, 1); }
-}
-(globalThis as Record<string, unknown>).ResizeObserver = RecordingRO;
-(window as unknown as Record<string, unknown>).ResizeObserver = RecordingRO;
 
 const PHOTO = "https://avatars.planningcenteronline.com/uploads/person/100000001-1600000000/avatar.2.png?g=1000x1000";
 const STATE = {
@@ -58,7 +45,7 @@ const STATE = {
 };
 // The grid reads the live item beside its slots; this file is about neither.
 fakeNetwork({ ...idleReads("GET /api/pco/live"), "GET /api/state": () => STATE });
-(globalThis as unknown as { EventSource: unknown }).EventSource = class { addEventListener() {} removeEventListener() {} close() {} };
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -79,22 +66,25 @@ function drawnScale(el: Element): number {
 }
 const sOf = (c: HTMLElement) => new URLSearchParams((c.querySelector("img")?.getAttribute("src") ?? "").split("?")[1]).get("s");
 
-function install(t: { after: (fn: () => void) => void }) {
-  const proto = window.HTMLElement.prototype;
-  const realRect = proto.getBoundingClientRect;
-  Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => viewport.w });
-  Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => viewport.h });
-  proto.getBoundingClientRect = function (this: HTMLElement) {
-    const s = this.classList.contains("slot-photo") ? drawnScale(this) : 0;
-    const width = PHOTO_BOX.width * s, height = PHOTO_BOX.height * s;
-    return { width, height, x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, toJSON() {} } as DOMRect;
-  };
+function install(t: TestContext) {
+  stubSizes(
+    {
+      clientWidth: () => viewport.w,
+      clientHeight: () => viewport.h,
+      rect: (el) => {
+        const s = el.classList.contains("slot-photo") ? drawnScale(el) : 0;
+        return { width: PHOTO_BOX.width * s, height: PHOTO_BOX.height * s };
+      },
+    },
+    t,
+  );
+  FakeResizeObserver.install(t);
   // A loaded fit-inside PCO image of a square original is s x s.
   const ip = window.HTMLImageElement.prototype;
   const nat = function (this: HTMLImageElement) { return Number(new URLSearchParams((this.getAttribute("src") ?? "").split("?")[1]).get("s")) || 1000; };
   Object.defineProperty(ip, "naturalWidth", { configurable: true, get: nat });
   Object.defineProperty(ip, "naturalHeight", { configurable: true, get: nat });
-  t.after(() => { proto.getBoundingClientRect = realRect; cleanup(); });
+  t.after(() => cleanup());
 }
 
 const LAYOUT = {
@@ -116,7 +106,7 @@ async function mount(): Promise<HTMLElement> {
  *  elements whose LAYOUT size changed. Under scale() that is the canvas host only. */
 async function fire(pred: (el: Element) => boolean) {
   await act(async () => {
-    for (const r of [...observers]) if (r.els.some(pred)) r.cb();
+    for (const o of FakeResizeObserver.live()) if (o.observed.some(pred)) o.fire();
     await settle();
   });
 }

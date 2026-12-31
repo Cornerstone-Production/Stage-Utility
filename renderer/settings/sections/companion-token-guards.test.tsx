@@ -13,6 +13,7 @@ import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 import { installDom, settle } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
@@ -31,15 +32,6 @@ const tokenCalls = () => net.requests
   .filter((r) => r.route === "POST /api/cues/tokens" || r.route === "DELETE /api/cues/tokens/t1")
   .map((r) => r.method === "POST" ? "mint" : "revoke");
 
-class FakeEventSource {
-  static readonly CLOSED = 2;
-  readyState = 1;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {
-    this.readyState = 2;
-  }
-}
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, fireEvent, act, within } = await appProviders();

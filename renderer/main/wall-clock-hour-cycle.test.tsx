@@ -19,6 +19,7 @@ import { eventually, installRenderDom, settle } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
 
@@ -52,11 +53,7 @@ fakeNetwork({
   "GET /api/servicecue/rundown?serviceTypeId": RUNDOWN,
   "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, hourCycle, timezone: zoneSetting, hostTimezone: ZONE, pcoConfigured: true, serviceTypeId: "st1", planId: "p1" }),
 });
-(globalThis as unknown as { EventSource: unknown }).EventSource = class {
-  addEventListener() {}
-  removeEventListener() {}
-  close() {}
-};
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, act } = await appProviders();
 const React = (await import("react")).default;

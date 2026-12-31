@@ -20,10 +20,10 @@ import type { LayoutObject } from "@main/types/views.js";
 import { eventually, installDom, mountInAct } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
 import { actionPaneReads, buttonServer, owned } from "../../test-fixtures/button-server.js";
-import { NoStream } from "../../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 const { render, fireEvent, screen, act } = await appProviders();
 const React = await import("react");

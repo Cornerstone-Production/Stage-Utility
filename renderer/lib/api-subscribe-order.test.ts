@@ -13,20 +13,12 @@ import { after, test } from "node:test";
 import { ChannelReports } from "../../main/services/channel-reports.js";
 import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 after(() => teardown());
 
-class QuietEventSource {
-  static CLOSED = 2;
-  readyState = 1;
-  onopen: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  addEventListener() {}
-  removeEventListener() {}
-  close() {}
-}
-(globalThis as { EventSource?: unknown }).EventSource = QuietEventSource;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 // Every subscribe report is held until the test lets it go, so it chooses the order the
 // answers land in; `inFlight` is how many were out at once.

@@ -18,6 +18,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { eventually, installRenderDom, mountInAct, settle as sharedSettle } from "../../test-dom.js";
+import { stubSizes } from "../../test-fixtures/element-size.js";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { older, olderItem, splItem, splRecord, timelineRecord } from "@main/services/fixtures/history-records";
@@ -28,12 +29,7 @@ const teardown = installRenderDom();
 // a zero-width box, so a hover would never register. Give it one.
 const SVG_W = 640;
 const SVG_H = 217;
-Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-  configurable: true,
-  value() {
-    return { left: 0, top: 0, right: SVG_W, bottom: SVG_H, width: SVG_W, height: SVG_H, x: 0, y: 0, toJSON() {} };
-  },
-});
+stubSizes({ rect: { width: SVG_W, height: SVG_H } });
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
 const React = await import("react");

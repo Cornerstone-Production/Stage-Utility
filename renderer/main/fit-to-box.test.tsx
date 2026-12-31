@@ -10,20 +10,18 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 
 const teardown = installRenderDom();
 
 let contentHeightOf: (fontPx: number) => number = (px) => px * 2;
-const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
-Object.defineProperty(proto, "clientWidth", { get: () => 400, configurable: true });
 let boxHeight = 100;
-Object.defineProperty(proto, "clientHeight", { get: () => boxHeight, configurable: true });
-Object.defineProperty(proto, "scrollWidth", { get: () => 10, configurable: true });
-Object.defineProperty(proto, "offsetHeight", {
-  get(this: HTMLElement) {
-    return contentHeightOf(parseFloat(this.style.fontSize) || 0);
-  },
-  configurable: true,
+stubSizes({
+  clientWidth: 400,
+  clientHeight: () => boxHeight,
+  scrollWidth: 10,
+  offsetHeight: (el) => contentHeightOf(parseFloat((el as HTMLElement).style.fontSize) || 0),
 });
 
 const { render, cleanup, act } = await import("@testing-library/react");
@@ -130,42 +128,23 @@ describe("useBoxFit", () => {
 });
 
 describe("a resize", () => {
-  test("measures again when the box the observer watches changes size", async () => {
+  test("measures again when the box the observer watches changes size", async (t) => {
     // A ResizeObserver that reports only what it was told to observe, and fires on
     // demand: the stub installDom provides never calls back, so it could not tell a
     // hook that observes from one that does not.
-    const live: { cb: () => void; targets: Element[] }[] = [];
-    const g = globalThis as unknown as { ResizeObserver: unknown };
-    const real = g.ResizeObserver;
-    g.ResizeObserver = class {
-      targets: Element[] = [];
-      constructor(public cb: () => void) {
-        live.push(this);
-      }
-      observe(el: Element) {
-        this.targets.push(el);
-      }
-      disconnect() {
-        this.targets = [];
-      }
-      unobserve() {}
-    };
+    const RO = FakeResizeObserver.install(t);
     let seen = 0;
-    try {
-      await act(async () => {
-        render(<Probe keyed="a" onValue={(v) => (seen = v)} />);
-        await settle();
-      });
-      assert.ok(seen > 49.9 && seen <= 50, `fitted ${seen}`);
-      assert.ok(live.some((o) => o.targets.length > 0), "nothing was observed");
-      boxHeight = 60;
-      await act(async () => {
-        for (const o of live) if (o.targets.length) o.cb();
-        await settle();
-      });
-      assert.ok(seen > 29.9 && seen <= 30, `the box shrank and the fit did not follow: ${seen}`);
-    } finally {
-      g.ResizeObserver = real;
-    }
+    await act(async () => {
+      render(<Probe keyed="a" onValue={(v) => (seen = v)} />);
+      await settle();
+    });
+    assert.ok(seen > 49.9 && seen <= 50, `fitted ${seen}`);
+    assert.ok(RO.live().length > 0, "nothing was observed");
+    boxHeight = 60;
+    await act(async () => {
+      RO.fire();
+      await settle();
+    });
+    assert.ok(seen > 29.9 && seen <= 30, `the box shrank and the fit did not follow: ${seen}`);
   });
 });

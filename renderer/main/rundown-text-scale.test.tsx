@@ -17,25 +17,16 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { installRenderDom, unmountAndTeardown, mountInAct } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
+
 
 const teardown = installRenderDom();
 
 const WRAP_WIDTH = 1100;
-(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-  private readonly cb: (e: { contentRect: { width: number } }[]) => void;
-  constructor(cb: (e: { contentRect: { width: number } }[]) => void) {
-    this.cb = cb;
-  }
-  observe(): void {
-    this.cb([{ contentRect: { width: WRAP_WIDTH } }]);
-  }
-  unobserve(): void {}
-  disconnect(): void {}
-};
+FakeResizeObserver.install().onObserve = { width: WRAP_WIDTH };
 // The columns overflow their box by 3x, whatever the size.
-const proto = (globalThis as unknown as { HTMLElement: { prototype: object } }).HTMLElement.prototype;
-Object.defineProperty(proto, "clientWidth", { get: () => WRAP_WIDTH, configurable: true });
-Object.defineProperty(proto, "scrollWidth", { get: () => WRAP_WIDTH * 3, configurable: true });
+stubSizes({ clientWidth: WRAP_WIDTH, scrollWidth: WRAP_WIDTH * 3 });
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = await import("react");

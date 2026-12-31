@@ -25,16 +25,11 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installDom, settle } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
-class StubEventSource {
-  readyState = 0;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 // The card asks for nothing: a request from it fails the test.
 fakeNetwork({});
 

@@ -21,10 +21,10 @@ import { after, describe, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 const { render } = await appProviders();
 const { ObjectContent } = await import("./layout-renderer.js");

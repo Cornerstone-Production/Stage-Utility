@@ -15,13 +15,13 @@ import { after, describe, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
 import { baptismState } from "../test-fixtures/baptism-state.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
 // ObjectContent reaches other layout objects' hooks that open a stream on
 // branches this test does not exercise; give them a stream that does nothing.
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = await import("react");

@@ -13,13 +13,14 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { appProviders } from "../test-fixtures/app-providers.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 const { render, screen, fireEvent, within, act } = await appProviders();
@@ -200,33 +201,26 @@ describe("z order", () => {
 });
 
 describe("adding a widget", () => {
-  test("a widget dropped from the shelf nests into the container under the pointer, not onto open canvas", async () => {
+  test("a widget dropped from the shelf nests into the container under the pointer, not onto open canvas", async (t) => {
     // jsdom lays nothing out; the drop handler reads the canvas box's rect.
-    const realRect = Element.prototype.getBoundingClientRect;
-    Element.prototype.getBoundingClientRect = function () {
-      return { width: 1000, height: 600, top: 0, left: 0, right: 1000, bottom: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
-    };
+    stubSizes({ rect: { width: 1000, height: 600 } }, t);
     const { saved } = await mount([box("p", 0.2, 0.2, 0.5, 0.5, 1)]);
-    try {
-      await canvasDrawn();
-      const dataTransfer = { data: {} as Record<string, string>, setData(k: string, v: string) { this.data[k] = v; }, getData(k: string) { return this.data[k] ?? ""; }, effectAllowed: "", dropEffect: "" };
-      const canvasBox = document.querySelector("[data-editor-canvas]") as HTMLElement;
-      const dropAt = async (x: number, y: number) => {
-        fireEvent.dragStart(shelfTile(/^Messages:/), { dataTransfer });
-        // fireEvent.drop drops clientX/clientY in jsdom, which has no DragEvent: build the event.
-        const drop = new window.MouseEvent("drop", { bubbles: true, cancelable: true, clientX: x, clientY: y });
-        Object.defineProperty(drop, "dataTransfer", { value: dataTransfer });
-        fireEvent(canvasBox, drop);
-        await settle();
-      };
-      await dropAt(450, 270); // (0.45, 0.45): inside p
-      await dropAt(900, 540); // (0.9, 0.9): open canvas
-      const l = await saveAndRead(saved);
-      assert.deepEqual(l.objects.map((o) => o.config.type), ["container", "messages"], "the open-canvas drop is the only top-level addition");
-      assert.deepEqual(l.objects[0]!.children!.map((o) => o.config.type), ["messages"], "the drop over the container did not nest into it");
-    } finally {
-      Element.prototype.getBoundingClientRect = realRect;
-    }
+    await canvasDrawn();
+    const dataTransfer = { data: {} as Record<string, string>, setData(k: string, v: string) { this.data[k] = v; }, getData(k: string) { return this.data[k] ?? ""; }, effectAllowed: "", dropEffect: "" };
+    const canvasBox = document.querySelector("[data-editor-canvas]") as HTMLElement;
+    const dropAt = async (x: number, y: number) => {
+      fireEvent.dragStart(shelfTile(/^Messages:/), { dataTransfer });
+      // fireEvent.drop drops clientX/clientY in jsdom, which has no DragEvent: build the event.
+      const drop = new window.MouseEvent("drop", { bubbles: true, cancelable: true, clientX: x, clientY: y });
+      Object.defineProperty(drop, "dataTransfer", { value: dataTransfer });
+      fireEvent(canvasBox, drop);
+      await settle();
+    };
+    await dropAt(450, 270); // (0.45, 0.45): inside p
+    await dropAt(900, 540); // (0.9, 0.9): open canvas
+    const l = await saveAndRead(saved);
+    assert.deepEqual(l.objects.map((o) => o.config.type), ["container", "messages"], "the open-canvas drop is the only top-level addition");
+    assert.deepEqual(l.objects[0]!.children!.map((o) => o.config.type), ["messages"], "the drop over the container did not nest into it");
   });
 
   test("a widget added with a container selected is sized in that container's space", async () => {
@@ -265,33 +259,26 @@ describe("Snap to grid", () => {
 });
 
 describe("dragging an object on the canvas", () => {
-  test("a move lands in the layout and leaves the others where they were", async () => {
+  test("a move lands in the layout and leaves the others where they were", async (t) => {
     // jsdom lays nothing out; give every element the pane a browser would, as
     // editor-touch-lifecycle.test.tsx does, so a pixel delta means a fraction.
-    const realRect = Element.prototype.getBoundingClientRect;
-    Element.prototype.getBoundingClientRect = function () {
-      return { width: 1000, height: 600, top: 0, left: 0, right: 1000, bottom: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
-    };
+    stubSizes({ rect: { width: 1000, height: 600 } }, t);
     Element.prototype.setPointerCapture = function () {};
     Element.prototype.hasPointerCapture = function () { return false; };
     Element.prototype.releasePointerCapture = function () {};
     const { saved } = await mount([box("a", 0.1, 0.1, 0.2, 0.2, 1), box("b", 0.5, 0.5, 0.2, 0.2, 2)]);
-    try {
-      await canvasDrawn();
-      const node = document.querySelector('[data-obj-id="a"]') as HTMLElement;
-      const ptr = (type: string, x: number, y: number) =>
-        new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y });
-      act(() => { node.dispatchEvent(ptr("pointerdown", 100, 100)); });
-      act(() => { node.dispatchEvent(ptr("pointermove", 200, 100)); });
-      act(() => { node.dispatchEvent(ptr("pointerup", 200, 100)); });
-      await settle();
-      const l = await saveAndRead(saved);
-      const a = l.objects.find((o) => o.id === "a")!;
-      assert.ok(a.x > 0.1 + 0.05, `the object did not follow the pointer (x ${a.x})`);
-      assert.equal(l.objects.find((o) => o.id === "b")!.x, 0.5);
-    } finally {
-      Element.prototype.getBoundingClientRect = realRect;
-    }
+    await canvasDrawn();
+    const node = document.querySelector('[data-obj-id="a"]') as HTMLElement;
+    const ptr = (type: string, x: number, y: number) =>
+      new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y });
+    act(() => { node.dispatchEvent(ptr("pointerdown", 100, 100)); });
+    act(() => { node.dispatchEvent(ptr("pointermove", 200, 100)); });
+    act(() => { node.dispatchEvent(ptr("pointerup", 200, 100)); });
+    await settle();
+    const l = await saveAndRead(saved);
+    const a = l.objects.find((o) => o.id === "a")!;
+    assert.ok(a.x > 0.1 + 0.05, `the object did not follow the pointer (x ${a.x})`);
+    assert.equal(l.objects.find((o) => o.id === "b")!.x, 0.5);
   });
 });
 

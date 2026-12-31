@@ -15,6 +15,7 @@ import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom } from "../test-dom.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
@@ -32,15 +33,6 @@ const net = fakeNetwork({
 });
 /** Every icon write, in order — the migration is an ordering claim about two. */
 const glyphWrites = () => net.sent("POST /api/icon-glyph").map((req) => req.body as { key: string; glyph: string });
-class FakeEventSource {
-  static readonly CLOSED = 2;
-  readyState = 1;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {
-    this.readyState = 2;
-  }
-}
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { appProviders } = await import("../test-fixtures/app-providers.js");

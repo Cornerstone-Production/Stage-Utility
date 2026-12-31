@@ -19,9 +19,11 @@
 // never reaches, would look like success.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 
 const teardown = installDom();
 
@@ -67,32 +69,20 @@ const STATUS: ScoresStatusDTO = {
   error: null,
 };
 
+// jsdom lays nothing out, so 0 is the honest answer and the one it already gave.
+// Nothing here asserts a height: the stub only counts how often one was asked for.
+const sizes = stubSizes({ offsetHeight: 0 });
 /** How many times anything asked the DOM for a laid-out height. */
-let measurements = 0;
-const proto = (globalThis as unknown as { HTMLElement: { prototype: object } }).HTMLElement.prototype;
-const original = Object.getOwnPropertyDescriptor(proto, "offsetHeight");
+const measurements = (): number => sizes.reads.length;
 
-before(() => {
-  Object.defineProperty(proto, "offsetHeight", {
-    get() {
-      measurements++;
-      // jsdom lays nothing out, so 0 is the honest answer and the one it already
-      // gave. Nothing here asserts a height.
-      return 0;
-    },
-    configurable: true,
-  });
-});
 after(() => {
-  if (original) Object.defineProperty(proto, "offsetHeight", original);
-  else delete (proto as Record<string, unknown>).offsetHeight;
   scoreActivity.close();
   teardown();
 });
 
 beforeEach(() => {
   scoreActivity.close();
-  measurements = 0;
+  sizes.reads.length = 0;
 });
 afterEach(() => {
   cleanup();
@@ -108,9 +98,9 @@ describe("the scores panel measures nothing while it is closed", () => {
     for (let i = 0; i < 5; i++) rerender(React.createElement(ScoreActivityHost, { scores: STATUS }));
 
     assert.equal(
-      measurements,
+      measurements(),
       0,
-      `a closed panel measured the DOM ${measurements} times over six renders — that is a forced ` +
+      `a closed panel measured the DOM ${measurements()} times over six renders — that is a forced ` +
         `synchronous layout per render, on every operator page, for a stack nobody can see`,
     );
   });
@@ -119,48 +109,33 @@ describe("the scores panel measures nothing while it is closed", () => {
     // The layout effect has its own closed check; relayout has one of its own for the
     // callers the effect does not cover, and the resize observer is the one. A browser
     // reports a box on first observing it and on every change after, so a closed panel
-    // would measure on mount and on every resize of the bar. jsdom's stand-in never
-    // reports, which is why this takes a recording one and fires it by hand.
-    const reports = new Set<() => void>();
-    t.mock.property(
-      globalThis,
-      "ResizeObserver",
-      class {
-        constructor(private readonly report: () => void) {}
-        observe() {
-          reports.add(this.report);
-        }
-        unobserve() {}
-        disconnect() {
-          reports.delete(this.report);
-        }
-      } as unknown as typeof ResizeObserver,
-    );
-    const fire = () => act(() => reports.forEach((report) => report()));
+    // would measure on mount and on every resize of the bar.
+    const RO = FakeResizeObserver.install(t);
+    const fire = () => act(() => RO.fire());
 
     render(React.createElement(ScoreActivityHost, { scores: STATUS }));
-    assert.equal(reports.size, 1, "the panel never put an observer on its clip — nothing below would mean anything");
+    assert.equal(RO.live().length, 1, "the panel never put an observer on its clip — nothing below would mean anything");
     fire();
     fire();
-    assert.equal(measurements, 0, `a closed panel measured the DOM ${measurements} times when its clip was reported on`);
+    assert.equal(measurements(), 0, `a closed panel measured the DOM ${measurements()} times when its clip was reported on`);
 
     // The control, for this path: once open, the same report does measure.
     act(() => scoreActivity.toggle());
-    const opened = measurements;
+    const opened = measurements();
     fire();
-    assert.ok(measurements > opened, "an open panel took no measurement on a resize report — the observer is not on the path this case claims to watch");
+    assert.ok(measurements() > opened, "an open panel took no measurement on a resize report — the observer is not on the path this case claims to watch");
   });
 
   test("the control: opening it does measure, so the count above means something", () => {
     render(React.createElement(ScoreActivityHost, { scores: STATUS }));
-    assert.equal(measurements, 0);
+    assert.equal(measurements(), 0);
 
     // `act`, because opening publishes into the store and the host re-renders
     // off that subscription.
     act(() => scoreActivity.toggle());
 
     assert.ok(
-      measurements > 0,
+      measurements() > 0,
       "opening the panel took no measurement either — the getter is not on the path this test claims to watch",
     );
   });

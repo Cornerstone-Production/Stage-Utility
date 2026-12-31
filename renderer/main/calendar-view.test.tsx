@@ -27,6 +27,7 @@ import { after, afterEach, beforeEach, describe, it, mock, test } from "node:tes
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
 import type { CalendarEventDTO, CalendarGrid } from "@main/types/calendar";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
@@ -61,26 +62,12 @@ const net = fakeNetwork({
   "GET /api/pco/calendar?month&viewId": () => (failPagedMonths ? reply(502, { error: "down" }) : grid()),
 });
 
-// EventSource for the pushed calendar:grid channel. It records its listeners so
-// a test can DELIVER a frame — the server-side push has its own tests in
-// main/services/calendar-broadcaster.test.ts, but what the component does when a
-// frame lands can only be checked here.
-const sseHandlers = new Map<string, Set<(e: { data: string }) => void>>();
-(globalThis as unknown as { EventSource: unknown }).EventSource = class {
-  addEventListener(channel: string, fn: (e: { data: string }) => void) {
-    let set = sseHandlers.get(channel);
-    if (!set) sseHandlers.set(channel, (set = new Set()));
-    set.add(fn);
-  }
-  removeEventListener(channel: string, fn: (e: { data: string }) => void) {
-    sseHandlers.get(channel)?.delete(fn);
-  }
-  close() {}
-};
+// The page's stream: a test delivers a frame down it with FakeEventSource.last!.push.
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 /** Deliver one `calendar:grid` frame, exactly as the server's fan-out would. */
 function pushFrame(payload: unknown): void {
-  for (const fn of sseHandlers.get("calendar:grid") ?? []) fn({ data: JSON.stringify(payload) });
+  FakeEventSource.last!.push("calendar:grid", payload);
 }
 
 // After installDom(), never before: a static import evaluates first and React

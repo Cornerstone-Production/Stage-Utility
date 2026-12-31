@@ -25,6 +25,7 @@ import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 import type { View } from "@main/types/views";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
@@ -61,15 +62,6 @@ fakeNetwork({
     iconColors: { [CARD_KEY]: CHOSEN_COLOUR },
   },
 });
-class FakeEventSource {
-  static readonly CLOSED = 2;
-  readyState = 1;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {
-    this.readyState = 2;
-  }
-}
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, fireEvent } = await appProviders();

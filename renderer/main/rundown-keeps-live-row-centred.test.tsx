@@ -27,6 +27,8 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installRenderDom, unmountAndTeardown, mountInAct, settle } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 
 const teardown = installRenderDom();
 const g = globalThis as unknown as Record<string, unknown>;
@@ -74,18 +76,27 @@ function liveOffset(): number {
 /** Where the scroller must land to centre the live row. */
 const expectedTop = () => liveOffset() - (SC_H - ROW_H) / 2;
 
+stubSizes({
+  clientWidth: (el) => (isScroller(el) || isWrap(el) ? env.width : 0),
+  scrollWidth: (el) => (isWrap(el) ? Math.round(env.width * env.overflow) : 0),
+  clientHeight: (el) => (isScroller(el) || isOuter(el) ? SC_H : isWrap(el) ? liveOffset() + 400 : 0),
+  offsetHeight: (el) => (isScroller(el) ? env.offsetH : 0),
+  scrollHeight: (el) => (isScroller(el) ? (env.scrolls ? 5000 : 0) : isOuter(el) && env.outerScrolls ? 5000 : 0),
+  rect: (el) => {
+    const k = env.k;
+    if (isScroller(el)) return { top: SC_TOP * k, height: SC_H * k };
+    if (/\bbg-live-9\/10\b/.test(el.className)) return { top: k * (SC_TOP + liveOffset() - scrollTop), height: k * ROW_H };
+    return {};
+  },
+});
+
+// What the scroller was told to scroll to is recorded, and the box moves with it. Not sizes,
+// so these two are the file's own, and put back in its `after`.
 const proto = (g.HTMLElement as { prototype: HTMLElement }).prototype;
-const saved = new Map<string, PropertyDescriptor | undefined>();
-function stub(name: string, desc: PropertyDescriptor) {
-  if (!saved.has(name)) saved.set(name, Object.getOwnPropertyDescriptor(proto, name));
-  Object.defineProperty(proto, name, { configurable: true, ...desc });
-}
-stub("clientWidth", { get(this: HTMLElement) { return isScroller(this) || isWrap(this) ? env.width : 0; } });
-stub("scrollWidth", { get(this: HTMLElement) { return isWrap(this) ? Math.round(env.width * env.overflow) : 0; } });
-stub("clientHeight", { get(this: HTMLElement) { return isScroller(this) || isOuter(this) ? SC_H : isWrap(this) ? liveOffset() + 400 : 0; } });
-stub("offsetHeight", { get(this: HTMLElement) { return isScroller(this) ? env.offsetH : 0; } });
-stub("scrollHeight", { get(this: HTMLElement) { return isScroller(this) ? (env.scrolls ? 5000 : 0) : isOuter(this) && env.outerScrolls ? 5000 : 0; } });
-stub("scrollTop", {
+const realScrollTop = Object.getOwnPropertyDescriptor(proto, "scrollTop");
+const realScrollTo = Object.getOwnPropertyDescriptor(proto, "scrollTo");
+Object.defineProperty(proto, "scrollTop", {
+  configurable: true,
   get(this: HTMLElement) { return isScroller(this) ? scrollTop : 0; },
   set(this: HTMLElement, v: number) {
     if (!isScroller(this)) return;
@@ -93,7 +104,8 @@ stub("scrollTop", {
     scrollTop = v;
   },
 });
-stub("scrollTo", {
+Object.defineProperty(proto, "scrollTo", {
+  configurable: true,
   get(this: HTMLElement) {
     if (env.noScrollTo) return undefined;
     return (o: { top: number; behavior?: string }) => {
@@ -103,31 +115,14 @@ stub("scrollTo", {
     };
   },
 });
-stub("getBoundingClientRect", {
-  value(this: HTMLElement) {
-    const k = env.k;
-    const rect = (top: number, height: number) => ({ top, height, bottom: top + height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON() {} });
-    if (isScroller(this)) return rect(SC_TOP * k, SC_H * k);
-    if (/\bbg-live-9\/10\b/.test(this.className)) return rect(k * (SC_TOP + liveOffset() - scrollTop), k * ROW_H);
-    return rect(0, 0);
-  },
-  writable: true,
-});
 
-/** A ResizeObserver that answers when the test says the box changed, as a browser does after layout. */
-const observers = new Set<(e: unknown[]) => void>();
-class FakeResizeObserver {
-  constructor(private readonly cb: (e: unknown[]) => void) {}
-  observe(): void { observers.add(this.cb); }
-  unobserve(): void {}
-  disconnect(): void { observers.delete(this.cb); }
-}
-const hadRO = Object.getOwnPropertyDescriptor(g, "ResizeObserver");
+/** The observers the rundown made: told the box changed when the test says so, as a browser does after layout. */
+let RO: typeof FakeResizeObserver;
 
 async function resized(): Promise<void> {
   const { act } = await import("react");
   await act(async () => {
-    for (const cb of [...observers]) cb([{ contentRect: { width: env.width, height: liveOffset() + 400 } }]);
+    RO.fire({ width: env.width, height: liveOffset() + 400 });
   });
   await settle();
 }
@@ -137,20 +132,17 @@ const React = await import("react");
 const { RundownTable } = await import("./rundown-table.js");
 
 after(() => {
-  for (const [name, d] of saved) {
-    if (d) Object.defineProperty(proto, name, d);
-    else delete (proto as unknown as Record<string, unknown>)[name];
-  }
-  if (hadRO) Object.defineProperty(g, "ResizeObserver", hadRO);
-  else delete g.ResizeObserver;
+  if (realScrollTop) Object.defineProperty(proto, "scrollTop", realScrollTop);
+  else delete (proto as unknown as Record<string, unknown>).scrollTop;
+  if (realScrollTo) Object.defineProperty(proto, "scrollTo", realScrollTo);
+  else delete (proto as unknown as Record<string, unknown>).scrollTo;
   return unmountAndTeardown(cleanup, teardown);
 });
-beforeEach(() => {
+beforeEach((t) => {
   Object.assign(env, { width: 1280, overflow: 1, extra: 0, cols: 1, k: 1, offsetH: SC_H, noScrollTo: false, scrolls: true, outerScrolls: false });
   calls = [];
   scrollTop = 0;
-  observers.clear();
-  g.ResizeObserver = FakeResizeObserver;
+  RO = FakeResizeObserver.install(t);
 });
 afterEach(cleanup);
 
@@ -530,7 +522,7 @@ describe("a person who scrolled by hand is not pulled back", () => {
 });
 
 describe("without a ResizeObserver (an old panel browser)", () => {
-  beforeEach(() => { delete g.ResizeObserver; });
+  beforeEach((t) => FakeResizeObserver.remove(t));
 
   test("the first scroll measures the real shape, and late columns still re-centre", async () => {
     env.width = 500;

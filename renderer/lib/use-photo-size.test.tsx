@@ -18,8 +18,11 @@
 
 import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
+import type { TestContext } from "node:test";
 
 import { installDom } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 
 const teardown = installDom();
 
@@ -51,34 +54,10 @@ function photoSlot(photoUrl: string | null = PHOTO, displayName: string | null =
 
 /** The size the photo box answers getBoundingClientRect with. */
 let box = { width: 0, height: 0 };
-/** Live observers' callbacks. `disconnect` takes its own out, as a browser's does. */
-const observers = new Set<() => void>();
-
-function stubLayout(t: { after: (fn: () => void) => void }) {
-  const proto = window.HTMLElement.prototype;
-  const realRect = proto.getBoundingClientRect;
-  proto.getBoundingClientRect = function (this: HTMLElement) {
-    const { width, height } = this.classList.contains("slot-photo") ? box : { width: 0, height: 0 };
-    return { width, height, x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, toJSON() {} } as DOMRect;
-  };
-  const RealRO = globalThis.ResizeObserver;
-  globalThis.ResizeObserver = class {
-    private fire: () => void;
-    constructor(cb: ResizeObserverCallback) {
-      this.fire = () => cb([], this as unknown as ResizeObserver);
-    }
-    observe() {
-      observers.add(this.fire);
-    }
-    unobserve() {}
-    disconnect() {
-      observers.delete(this.fire);
-    }
-  } as unknown as typeof ResizeObserver;
+function stubLayout(t: TestContext) {
+  stubSizes({ rect: (el) => (el.classList.contains("slot-photo") ? box : {}) }, t);
+  FakeResizeObserver.install(t);
   t.after(() => {
-    proto.getBoundingClientRect = realRect;
-    globalThis.ResizeObserver = RealRO;
-    observers.clear();
     box = { width: 0, height: 0 };
   });
 }
@@ -87,7 +66,7 @@ function stubLayout(t: { after: (fn: () => void) => void }) {
 function resize(width: number, height: number) {
   box = { width, height };
   act(() => {
-    for (const fire of observers) fire();
+    FakeResizeObserver.fire();
   });
 }
 
@@ -282,10 +261,10 @@ describe("the size a slot photo asks for", () => {
     box = { width: 98, height: 240 };
     const view = render(<SlotPanel slot={photoSlot()} />);
     t.after(() => cleanup());
-    assert.equal(observers.size, 1);
+    assert.equal(FakeResizeObserver.live().length, 1);
 
     view.unmount();
-    assert.equal(observers.size, 0, "an unmounted slot kept its ResizeObserver");
+    assert.equal(FakeResizeObserver.live().length, 0, "an unmounted slot kept its ResizeObserver");
   });
 });
 

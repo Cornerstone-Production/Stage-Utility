@@ -27,13 +27,13 @@ import type { LayoutObject } from "@main/types/views";
 // The DOM has to exist before the component modules are evaluated — see
 // number-input.test.tsx for why this is not a `before` hook.
 import { installDom } from "../../test-dom.js";
-import { NoStream } from "../../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
 // A widget's own SSE hooks open an EventSource on mount; jsdom has none, and
 // this test feeds state through the render context instead.
-(globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = (await import("react")).default;

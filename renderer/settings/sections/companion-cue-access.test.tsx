@@ -17,6 +17,7 @@ import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 import { installDom } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
@@ -24,15 +25,6 @@ const net = fakeNetwork({
   "GET /api/cues/tokens": { tokens: [] },
   "POST /api/cues/tokens": { secret: "tokentoken", id: "t1" },
 });
-class FakeEventSource {
-  static readonly CLOSED = 2;
-  readyState = 1;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {
-    this.readyState = 2;
-  }
-}
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, fireEvent, act } = await appProviders();

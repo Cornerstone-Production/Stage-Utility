@@ -17,6 +17,7 @@ import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 import { recordConsole } from "../../main/services/fixtures/console-record.js";
 import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { FakeSocket } from "../test-fixtures/fake-socket.js";
 
 // The page's warnings and logs are not what this file is about: recorded, printed only if a case fails.
@@ -29,19 +30,8 @@ const g = globalThis as unknown as Record<string, unknown>;
 // A page that arrives with `?transport=poll` in its address, as a link from a panel can.
 g.location = { protocol: "https:", host: "servicecue.example.workers.dev", search: "?transport=poll" };
 
-// Anything these three construct is a failure, so count rather than model.
-let eventSources = 0;
-class CountingEventSource {
-  static CLOSED = 2;
-  readyState = 1;
-  constructor() {
-    eventSources++;
-  }
-  addEventListener() {}
-  removeEventListener() {}
-  close() {}
-}
-g.EventSource = CountingEventSource;
+// Anything these three construct is a failure, so the shared stream counts what was opened.
+g.EventSource = FakeEventSource;
 let sharedWorkers = 0;
 g.SharedWorker = class {
   port = { postMessage() {}, start() {}, onmessage: null };
@@ -84,7 +74,7 @@ describe("a subscription on the public page", () => {
     await settle();
     assert.equal(FakeSocket.instances.length, 1, "one socket however many subscribers");
     assert.equal(FakeSocket.instances[0]!.url, "wss://servicecue.example.workers.dev/api/live");
-    assert.equal(eventSources, 0, "an EventSource was opened against a host that has no event stream");
+    assert.equal(FakeEventSource.instances.length, 0, "an EventSource was opened against a host that has no event stream");
     assert.equal(sharedWorkers, 0, "the shared worker was started");
     for (const o of off) o();
   });

@@ -17,33 +17,25 @@
 
 import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
+import type { TestContext } from "node:test";
 
 import { installDom } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 
 const teardown = installDom();
 
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const { AttendanceTrendChart } = await import("./attendance-trend-chart.js");
 
-/** Records what the component asks to observe. */
-const observed: Element[] = [];
-/** What the spy answers for any box it is asked to observe. */
+/** What the observers answer, once, for any box they are asked to observe. */
 let boxSize = { width: 1500, height: 200 };
-/** installDom's own no-op stub (see test-dom.ts) — captured before any test
- *  swaps in the spy below, so "stays invisible when the tooltip is never
- *  measured at all" can put the GENUINE default back rather than a second
- *  hand-rolled no-op that could quietly drift from it. */
-const RealRO = globalThis.ResizeObserver;
-class SpyResizeObserver {
-  constructor(private cb: ResizeObserverCallback) {}
-  observe(el: Element) {
-    observed.push(el);
-    // Answer once with a real width, the way a browser does on observe.
-    this.cb([{ contentRect: boxSize } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
-  }
-  unobserve() {}
-  disconnect() {}
+/** Make every ResizeObserver the chart makes answer `boxSize` as soon as it observes, as a browser does. */
+function observeAndAnswer(t: TestContext): void {
+  FakeResizeObserver.install(t).onObserve = () => boxSize;
 }
+/** What the component asked to observe, in order. */
+const observed = (): Element[] => FakeResizeObserver.observations;
 
 /** Whether an observed element is the tooltip rather than the chart's own
  *  box. The tooltip has its own ResizeObserver (see `stubLayout` below), so a
@@ -52,7 +44,6 @@ class SpyResizeObserver {
 const isTipEl = (el: Element) => el instanceof HTMLElement && el.className.includes("z-10");
 
 after(() => {
-  globalThis.ResizeObserver = RealRO;
   cleanup();
   teardown();
 });
@@ -61,13 +52,12 @@ const point = (day: string, value: number) => ({ day, value, live: false });
 
 describe("measuring itself", () => {
   test("attaches the observer when the data arrives AFTER the first render", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    observed.length = 0;
+    observeAndAnswer(t);
 
     // First paint with nothing to plot — the note, which has no ref.
     const view = render(<AttendanceTrendChart points={[]} />);
     t.after(() => cleanup());
-    assert.equal(observed.length, 0, "nothing to observe yet, correctly");
+    assert.equal(observed().length, 0, "nothing to observe yet, correctly");
 
     // History lands.
     act(() => {
@@ -75,15 +65,14 @@ describe("measuring itself", () => {
     });
 
     assert.equal(
-      observed.filter((el) => !isTipEl(el)).length,
+      observed().filter((el) => !isTipEl(el)).length,
       1,
       "the chart never measured itself, so it draws at its fallback width",
     );
   });
 
   test("the line reaches the width it was told about", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    observed.length = 0;
+    observeAndAnswer(t);
 
     const view = render(<AttendanceTrendChart points={[]} />);
     t.after(() => cleanup());
@@ -140,25 +129,15 @@ const TIP_W = 260;
  * every point in a 200-tall chart read as "no room", which is not what a real
  * tooltip does.
  */
-function stubLayout(chart: number, tipHeight = 20): () => void {
-  const real = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect")!;
+function stubLayout(t: TestContext, chart: number, tipHeight = 20): void {
   boxSize = { width: chart, height: 200 };
-  Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value(this: Element) {
-      // The tooltip is the chart's only z-10 overlay; everything else answers as
-      // the chart's own box, which is what the pointer maths reads.
-      const isTip = this instanceof HTMLElement && this.className.includes("z-10");
-      const w = isTip ? TIP_W : chart;
-      const h = isTip ? tipHeight : 200;
-      return { x: 0, y: 0, left: 0, top: 0, right: w, bottom: h, width: w, height: h, toJSON: () => ({}) } as DOMRect;
-    },
-  });
-  return () => {
-    Object.defineProperty(Element.prototype, "getBoundingClientRect", real);
+  // The tooltip is the chart's only z-10 overlay; everything else answers as
+  // the chart's own box, which is what the pointer maths reads.
+  stubSizes({ rect: (el) => (el instanceof HTMLElement && el.className.includes("z-10") ? { width: TIP_W, height: tipHeight } : { width: chart, height: 200 }) }, t);
+  t.after(() => {
     boxSize = { width: 1500, height: 200 };
     cleanup();
-  };
+  });
 }
 
 /** The hover tooltip — the chart's only z-10 overlay. */
@@ -186,9 +165,8 @@ describe("the hover tooltip", () => {
     // at the right edge, because that is where the last point goes — half of it
     // hangs off the card, and a card near the edge of the window had it clipped
     // by the browser.
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(300);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 300);
     const view = render(<AttendanceTrendChart points={week} />);
     fireEvent.pointerMove(view.container.querySelector("svg")!, { clientX: 300, clientY: 50 });
 
@@ -210,9 +188,8 @@ describe("the hover tooltip", () => {
   test("is left where the point is when there is room for it", (t) => {
     // The clamp must not become a nudge. On a wide chart the tooltip belongs
     // centred on the point it describes, exactly.
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(1500);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 1500);
     const view = render(<AttendanceTrendChart points={week} />);
     fireEvent.pointerMove(view.container.querySelector("svg")!, { clientX: 750, clientY: 50 });
 
@@ -233,9 +210,8 @@ describe("the hover tooltip", () => {
     // before any measurement was used, so a 200px real container got its
     // tooltip centred as if the box were 240px wide, landing 50px past the
     // REAL right edge instead of overhanging evenly on both sides.
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(200);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 200);
     const view = render(<AttendanceTrendChart points={week} />);
     fireEvent.pointerMove(view.container.querySelector("svg")!, { clientX: 200, clientY: 50 });
 
@@ -255,11 +231,7 @@ describe("the hover tooltip", () => {
     // `opacity: 0` is not a one-frame flicker here — it is permanent. This is
     // the worse of the two failure modes a broken measurement path can have:
     // the tooltip never appears at all, rather than merely sitting wrong.
-    globalThis.ResizeObserver = RealRO as unknown as typeof ResizeObserver;
-    t.after(() => {
-      globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-      cleanup();
-    });
+    t.after(() => cleanup());
     const view = render(<AttendanceTrendChart points={week} />);
     // jsdom's real (unstubbed) getBoundingClientRect answers every box 0x0,
     // so `frac = (clientX - 0) / 0` is +Infinity for any positive clientX,
@@ -286,9 +258,8 @@ describe("the tooltip's vertical placement", () => {
     // it. On Home the chart sits inside two `overflow-hidden` ancestors
     // (cards.tsx), so the same negative CSS top does not overhang there —
     // it is cut off outright.
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(1500);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 1500);
     const view = render(<AttendanceTrendChart points={week} />);
     const svg = view.container.querySelector("svg")!;
     // index 3 -> value 300, the series maximum: y = padTop = 10, closer to
@@ -309,9 +280,8 @@ describe("the tooltip's vertical placement", () => {
   });
 
   test("still sits above the point, as before, when there is room", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(1500);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 1500);
     const view = render(<AttendanceTrendChart points={week} />);
     const svg = view.container.querySelector("svg")!;
     // index 4 -> value 250: well clear of the top edge, unlike the max above.
@@ -333,9 +303,8 @@ describe("the tooltip's vertical placement", () => {
     // large one, in a fix whose whole purpose was to stop the tooltip being cut
     // off. Here the point sits near the floor and the tooltip is taller than
     // either gap: above overhangs by 7px, below would overhang by 163.
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(1500, 175);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 1500, 175);
     const view = render(<AttendanceTrendChart points={week} />);
     const svg = view.container.querySelector("svg")!;
     // index 0 -> value 100, the series minimum: y = 180 of a 200px band, so
@@ -354,9 +323,8 @@ describe("the tooltip's vertical placement", () => {
 
 describe("hoverSuppressed", () => {
   test("clears a hover it already had, and does not put it back when released", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(1500);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 1500);
     const view = render(<AttendanceTrendChart points={week} />);
     const svg = view.container.querySelector("svg")!;
     fireEvent.pointerMove(svg, { clientX: 750, clientY: 50 });
@@ -382,9 +350,8 @@ describe("hoverSuppressed", () => {
   });
 
   test("ignores pointer moves while it is held, and hovers again once it is not", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(1500);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 1500);
     const view = render(<AttendanceTrendChart points={week} hoverSuppressed />);
     const svg = view.container.querySelector("svg")!;
     fireEvent.pointerMove(svg, { clientX: 750, clientY: 50 });
@@ -419,7 +386,7 @@ describe("the SPL endpoint dot and label", () => {
   const splDbLabel = (c: HTMLElement) => [...c.querySelectorAll("span")].find((s) => /dB/.test(s.textContent ?? ""));
 
   test("marks the last point that actually carries a level, not necessarily the chart's own last point", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
+    observeAndAnswer(t);
     t.after(() => cleanup());
     // The newest weekend has attendance but no Smaart reading (a gap at the
     // very end) — the endpoint must sit on the PRIOR point, not vanish.
@@ -442,7 +409,7 @@ describe("the SPL endpoint dot and label", () => {
   });
 
   test("the endpoint dot is hollow only when it is the chart's FINAL point and that point is live", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
+    observeAndAnswer(t);
     t.after(() => cleanup());
 
     // The endpoint IS the chart's final point, and it's live: still climbing.
@@ -472,7 +439,7 @@ describe("the SPL endpoint dot and label", () => {
   });
 
   test("draws neither the dot nor the label when no SPL metric is chosen", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
+    observeAndAnswer(t);
     t.after(() => cleanup());
     const points = [sp("2026-06-21", 500, 60), sp("2026-06-28", 400, 70)];
     const view = render(<AttendanceTrendChart points={points} splLabel={null} />);
@@ -485,7 +452,7 @@ describe("the SPL endpoint dot and label", () => {
   });
 
   test("the SPL label cannot land inside the attendance label's own band, even when the two series converge", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
+    observeAndAnswer(t);
     t.after(() => cleanup());
     // Engineered so the two independently-scaled dots land close together on
     // screen: attendance's last point maps to y=70 of the 200-tall box this
@@ -529,9 +496,8 @@ describe("the SPL endpoint dot and label", () => {
 // there.
 describe("touch: tap pins the tooltip", () => {
   test("a touch pointerdown sets the reading and it survives the pointerup", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(1500);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 1500);
     const view = render(<AttendanceTrendChart points={week} />);
     const svg = view.container.querySelector("svg")!;
 
@@ -543,9 +509,8 @@ describe("touch: tap pins the tooltip", () => {
   });
 
   test("a pinned reading survives pointerleave, unlike a live hover", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(1500);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 1500);
     const view = render(<AttendanceTrendChart points={week} />);
     const svg = view.container.querySelector("svg")!;
 
@@ -556,9 +521,8 @@ describe("touch: tap pins the tooltip", () => {
   });
 
   test("a mouse move does not pin anything — it clears on pointerleave same as before", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(1500);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 1500);
     const view = render(<AttendanceTrendChart points={week} />);
     const svg = view.container.querySelector("svg")!;
 
@@ -569,9 +533,8 @@ describe("touch: tap pins the tooltip", () => {
   });
 
   test("a touch pointermove does not drag the pin along with it", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(1500);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 1500);
     const view = render(<AttendanceTrendChart points={week} />);
     const svg = view.container.querySelector("svg")!;
 
@@ -587,9 +550,8 @@ describe("touch: tap pins the tooltip", () => {
   });
 
   test("a tap outside the chart clears the pin", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(1500);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 1500);
     const view = render(<AttendanceTrendChart points={week} />);
     const svg = view.container.querySelector("svg")!;
 
@@ -601,9 +563,8 @@ describe("touch: tap pins the tooltip", () => {
   });
 
   test("hoverSuppressed clears a pinned reading the same way it clears a live one", (t) => {
-    globalThis.ResizeObserver = SpyResizeObserver as unknown as typeof ResizeObserver;
-    const restore = stubLayout(1500);
-    t.after(() => restore());
+    observeAndAnswer(t);
+    stubLayout(t, 1500);
     const view = render(<AttendanceTrendChart points={week} />);
     const svg = view.container.querySelector("svg")!;
 

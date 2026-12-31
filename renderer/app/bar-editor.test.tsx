@@ -12,29 +12,12 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, mountInAct, resetClientCaches } from "../test-dom.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 
-const listeners = new Map<string, Set<(e: { data: string }) => void>>();
-class StubEventSource {
-  readyState = 1;
-  onopen: unknown = null;
-  onerror: unknown = null;
-  onmessage: unknown = null;
-  addEventListener(channel: string, handler: (e: { data: string }) => void): void {
-    let set = listeners.get(channel);
-    if (!set) listeners.set(channel, (set = new Set()));
-    set.add(handler);
-  }
-  removeEventListener(channel: string, handler: (e: { data: string }) => void): void {
-    listeners.get(channel)?.delete(handler);
-  }
-  close(): void {
-    this.readyState = 2;
-  }
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 
 type Bar = { barItems: string[]; barMobileItems: string[] };
@@ -73,11 +56,8 @@ function otherBrowserSaves(next: Partial<Bar>): void {
 }
 
 function emitState(): void {
-  const frame = { data: JSON.stringify(state) };
   // The server pushing is state arriving outside any render: React's act scope.
-  act(() => {
-    for (const h of [...(listeners.get("stage:state-changed") ?? [])]) h(frame);
-  });
+  act(() => FakeEventSource.last!.push("stage:state-changed", state));
 }
 const net = fakeNetwork({
   // The bar's readings, as an idle server answers them.
@@ -137,7 +117,6 @@ afterEach(async () => {
   // A save a failed test left waiting must not keep the run open.
   releaseHold?.();
   await resetClientCaches();
-  listeners.clear();
 });
 
 let api: ReturnType<typeof useCustomize> | null = null;

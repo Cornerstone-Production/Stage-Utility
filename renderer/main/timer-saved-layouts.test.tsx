@@ -17,18 +17,17 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { tempDataDir } from "../../main/services/fixtures/temp-data-dir.js";
 
 // A real data directory, never the operator's.
 tempDataDir("su-timer-saved-");
 
 const teardown = installDom();
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
-for (const [prop, px] of [["offsetHeight", 240], ["offsetWidth", 520]] as const) {
-  Object.defineProperty(HTMLElement.prototype, prop, { get: () => px, configurable: true });
-}
-
+// The Readout sizes itself from its own box, which jsdom leaves at 0.
+stubSizes({ offsetHeight: 240, offsetWidth: 520 });
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 const { render, cleanup } = await import("@testing-library/react");
 const React = await import("react");
 const { ObjectContent } = await import("./layout-renderer.js");

@@ -30,18 +30,14 @@ import { installDom, settle } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { routerWithBaptismDestination } from "../test-fixtures/router.js";
 import { ALL_DESTINATIONS, NESTED_ROUTES } from "./destinations.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 const { render, act, cleanup } = await appProviders();
 after(teardown);
 
 /** api.ts opens an SSE stream on first use; nothing here pushes on it. */
-(globalThis as unknown as { EventSource: unknown }).EventSource = class {
-  readyState = 1;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-};
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const DEST = readFileSync(new URL("./destinations.tsx", import.meta.url), "utf8");
 

@@ -13,6 +13,7 @@ import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom } from "../../../test-dom.js";
 import { appProviders } from "../../../test-fixtures/app-providers.js";
+import { stubSizes } from "../../../test-fixtures/element-size.js";
 import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
@@ -24,12 +25,7 @@ const teardown = installRenderDom();
 // own WIDTH still comes from `clientWidth`, which jsdom leaves at 0, so it
 // draws at its 640px default: SVG_W matches that on purpose.
 const SVG_W = 640;
-Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-  configurable: true,
-  value() {
-    return { left: 0, top: 0, right: SVG_W, bottom: 217, width: SVG_W, height: 217, x: 0, y: 0, toJSON() {} };
-  },
-});
+stubSizes({ rect: { width: SVG_W, height: 217 } });
 
 const { render, cleanup, act, fireEvent } = await appProviders();
 const React = (await import("react")).default;

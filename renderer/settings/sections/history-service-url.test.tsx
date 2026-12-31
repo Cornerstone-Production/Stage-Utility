@@ -21,16 +21,10 @@ import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true });
 
-/** api.ts opens an SSE stream on first use; nothing here pushes on it. */
-class FakeEventSource {
-  readyState = 1;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const DAY = "2026-09-20";

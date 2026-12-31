@@ -23,16 +23,10 @@ import { timelineItem, timelineRecord } from "@main/services/fixtures/history-re
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 import { eventually, installDom, settle } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
-/** api.ts opens an SSE stream on first use; nothing here needs to push on it. */
-class FakeEventSource {
-  readyState = 1;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const DATE = "2026-09-17";

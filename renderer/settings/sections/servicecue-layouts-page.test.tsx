@@ -18,6 +18,7 @@ import { after, afterEach, test, type TestContext } from "node:test";
 import { fakeNetwork, reply, type FakeRequest, type Route } from "@main/services/fixtures/fake-network.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, settle, mountInAct, resetClientCaches } from "../../test-dom.js";
+import { stubSizes } from "../../test-fixtures/element-size.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
 import { publishOff, serviceCueSettingsServer, type ServiceCueSettingsSetup } from "../../test-fixtures/servicecue-server.js";
 import { alerts } from "../../test-fixtures/alerts.js";
@@ -441,7 +442,6 @@ test("keyboard: a role's categories reorder, first has priority", async (t) => {
 
 type Box = { x: number; y: number; w: number; h: number };
 const rects = new WeakMap<Element, Box>();
-const realRect = Element.prototype.getBoundingClientRect;
 function placeRects(layoutId: string, dy = 0): void {
   const lay = (row: Element | null, y: number, chipSel: string) => {
     if (!row) return;
@@ -450,7 +450,6 @@ function placeRects(layoutId: string, dy = 0): void {
   };
   lay(document.querySelector(`[data-cols="${layoutId}"]`), dy, ":scope > *");
   lay(document.querySelector(`[data-tray="${layoutId}"]`), 60 + dy, ":scope > *");
-  installRects();
 }
 /** The layout cards stacked 60px apart, and a role's categories in a row at y=300. */
 function placeStack(roleId: string): void {
@@ -460,15 +459,14 @@ function placeStack(roleId: string): void {
   const members = document.querySelector(`[data-members="${roleId}"]`)!;
   rects.set(members, { x: 0, y: 300, w: 900, h: 26 });
   [...members.querySelectorAll("[data-sort-id]")].forEach((c, i) => rects.set(c, { x: i * 90, y: 300, w: 80, h: 26 }));
-  installRects();
 }
-function installRects(): void {
-  Element.prototype.getBoundingClientRect = function (this: Element) {
-    const r = rects.get(this) ?? (this.closest("[role=listitem]") ? rects.get(this.closest("[role=listitem]")!) : undefined);
-    if (!r) return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON() {} } as DOMRect;
-    return { x: r.x, y: r.y, left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h, width: r.w, height: r.h, toJSON() {} } as DOMRect;
-  };
-}
+// Every element answers the rect placed for it, or its list item's, and zeros (jsdom's own answer) until one is.
+stubSizes({
+  rect: (el) => {
+    const r = rects.get(el) ?? (el.closest("[role=listitem]") ? rects.get(el.closest("[role=listitem]")!) : undefined);
+    return r ? { left: r.x, top: r.y, width: r.w, height: r.h } : {};
+  },
+});
 const centre = (el: Element) => {
   const r = el.getBoundingClientRect();
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
@@ -510,17 +508,13 @@ test("pointer: a tray chip dragged into the row lands where it was let go", asyn
   await mount();
   await openCard("Lighting");
   placeRects("l-light");
-  try {
-    // The row: Clock, Time, Item, Lighting. Let go on Lighting's left half: before it.
-    const lighting = document.querySelector('[data-cols="l-light"] [data-sort-id="r-light"]')!;
-    const r = lighting.getBoundingClientRect();
-    const { markerShown } = await carry(screen.getByRole("button", { name: "Add Band" }), { x: r.left + 10, y: r.top + 15 });
-    assert.equal(markerShown, true, "no drop marker while carrying");
-    await eventually(() => assert.deepEqual(s.layouts()[1].columnRoles, ["r-band", "r-light"]));
-    await eventually(() => assert.match(said(), /Added Band as role column 1 of 2\./));
-  } finally {
-    Element.prototype.getBoundingClientRect = realRect;
-  }
+  // The row: Clock, Time, Item, Lighting. Let go on Lighting's left half: before it.
+  const lighting = document.querySelector('[data-cols="l-light"] [data-sort-id="r-light"]')!;
+  const r = lighting.getBoundingClientRect();
+  const { markerShown } = await carry(screen.getByRole("button", { name: "Add Band" }), { x: r.left + 10, y: r.top + 15 });
+  assert.equal(markerShown, true, "no drop marker while carrying");
+  await eventually(() => assert.deepEqual(s.layouts()[1].columnRoles, ["r-band", "r-light"]));
+  await eventually(() => assert.match(said(), /Added Band as role column 1 of 2\./));
 });
 
 // A layout imported without its roles names a role id this install does not have. It draws
@@ -533,16 +527,12 @@ test("pointer: past a role this install lacks, a drop lands where it was let go 
   await mount();
   await openCard("Audio");
   placeRects("l-audio");
-  try {
-    // Let go on Band's right half: after it.
-    const band = document.querySelector('[data-cols="l-audio"] [data-sort-id="r-band"]')!;
-    const r = band.getBoundingClientRect();
-    await carry(grip("the Audio column"), { x: r.right - 10, y: r.top + 15 });
-    await eventually(() => assert.deepEqual(s.layouts()[0].columnRoles, ["r-ghost", "r-band", "r-audio"], `saved unchanged: "${said()}"`));
-    await eventually(() => assert.match(said(), /Moved Audio to column 2 of 2 roles\./));
-  } finally {
-    Element.prototype.getBoundingClientRect = realRect;
-  }
+  // Let go on Band's right half: after it.
+  const band = document.querySelector('[data-cols="l-audio"] [data-sort-id="r-band"]')!;
+  const r = band.getBoundingClientRect();
+  await carry(grip("the Audio column"), { x: r.right - 10, y: r.top + 15 });
+  await eventually(() => assert.deepEqual(s.layouts()[0].columnRoles, ["r-ghost", "r-band", "r-audio"], `saved unchanged: "${said()}"`));
+  await eventually(() => assert.match(said(), /Moved Audio to column 2 of 2 roles\./));
 });
 
 test("keyboard: past a role this install lacks, a column moves and the missing role keeps its slot", async (t) => {
@@ -572,29 +562,25 @@ test("pointer: a page that scrolls mid-drag does not move the drop off the point
   // auto-scroll never starts.
   const scroller = document.querySelector("[data-scroller]")!;
   rects.set(scroller, { x: -2000, y: -2000, w: 5000, h: 5000 });
-  try {
-    const band = grip("the Band column");
-    const from = centre(band);
-    const tray = document.querySelector('[data-tray="l-audio"]')!;
-    const at = centre(tray);
-    await fire.mouseDown(band, { button: 0, clientX: from.x, clientY: from.y });
-    await fire.mouseMove(document, { clientX: from.x + 8, clientY: from.y + 8 });
-    await settle();
-    await fire.mouseMove(document, { clientX: at.x, clientY: at.y });
-    await settle();
-    Object.defineProperty(scroller, "scrollTop", { configurable: true, get: () => 300 });
-    placeRects("l-audio", -300);
-    await fire.scroll(scroller);
-    await settle();
-    await fire.mouseMove(document, { clientX: at.x, clientY: at.y - 300 });
-    await settle();
-    await fire.mouseUp(document, { clientX: at.x, clientY: at.y - 300 });
-    for (let i = 0; i < 3; i++) await settle();
-    await new Promise((r) => setTimeout(r, 60));
-    await eventually(() => assert.deepEqual(s.layouts()[0].columnRoles, ["r-audio"], `the drop missed the tray: "${said()}"`));
-  } finally {
-    Element.prototype.getBoundingClientRect = realRect;
-  }
+  const band = grip("the Band column");
+  const from = centre(band);
+  const tray = document.querySelector('[data-tray="l-audio"]')!;
+  const at = centre(tray);
+  await fire.mouseDown(band, { button: 0, clientX: from.x, clientY: from.y });
+  await fire.mouseMove(document, { clientX: from.x + 8, clientY: from.y + 8 });
+  await settle();
+  await fire.mouseMove(document, { clientX: at.x, clientY: at.y });
+  await settle();
+  Object.defineProperty(scroller, "scrollTop", { configurable: true, get: () => 300 });
+  placeRects("l-audio", -300);
+  await fire.scroll(scroller);
+  await settle();
+  await fire.mouseMove(document, { clientX: at.x, clientY: at.y - 300 });
+  await settle();
+  await fire.mouseUp(document, { clientX: at.x, clientY: at.y - 300 });
+  for (let i = 0; i < 3; i++) await settle();
+  await new Promise((r) => setTimeout(r, 60));
+  await eventually(() => assert.deepEqual(s.layouts()[0].columnRoles, ["r-audio"], `the drop missed the tray: "${said()}"`));
 });
 
 test("pointer: a layout card or a category let go where it was saves nothing", async (t) => {
@@ -602,18 +588,14 @@ test("pointer: a layout card or a category let go where it was saves nothing", a
   await mount();
   await eventually(() => grip("the Lighting layout"));
   placeStack("r-audio");
-  try {
-    // Lighting is second; let go on its own lower half.
-    await carry(grip("the Lighting layout"), { x: 400, y: 100 });
-    await eventually(() => assert.match(said(), /Lighting dropped where it was\. Nothing changed\./));
-    assert.equal(saves(s, "/api/servicecue/layouts"), 0, "a layout card let go in its own place saved");
-    // Sound is the second category of Audio; let go on its own right half.
-    await carry(grip("Sound in Audio"), { x: 160, y: 313 });
-    await eventually(() => assert.match(said(), /Sound dropped where it was\. Nothing changed\./));
-    assert.equal(saves(s, "/api/servicecue/roles"), 0, "a category let go in its own place saved");
-  } finally {
-    Element.prototype.getBoundingClientRect = realRect;
-  }
+  // Lighting is second; let go on its own lower half.
+  await carry(grip("the Lighting layout"), { x: 400, y: 100 });
+  await eventually(() => assert.match(said(), /Lighting dropped where it was\. Nothing changed\./));
+  assert.equal(saves(s, "/api/servicecue/layouts"), 0, "a layout card let go in its own place saved");
+  // Sound is the second category of Audio; let go on its own right half.
+  await carry(grip("Sound in Audio"), { x: 160, y: 313 });
+  await eventually(() => assert.match(said(), /Sound dropped where it was\. Nothing changed\./));
+  assert.equal(saves(s, "/api/servicecue/roles"), 0, "a category let go in its own place saved");
 });
 
 test("pointer and keyboard: a drop where it already was saves nothing and says so", async (t) => {
@@ -621,15 +603,11 @@ test("pointer and keyboard: a drop where it already was saves nothing and says s
   await mount();
   await openCard("Audio");
   placeRects("l-audio");
-  try {
-    const band = document.querySelector('[data-cols="l-audio"] [data-sort-id="r-band"]')!;
-    const r = band.getBoundingClientRect();
-    await carry(grip("the Band column"), { x: r.left + r.width - 5, y: r.top + 15 });
-    await eventually(() => assert.match(said(), /Band dropped where it was\. Nothing changed\./));
-    assert.equal(saves(s, "/api/servicecue/layouts"), 0, "a drop on its own spot saved");
-  } finally {
-    Element.prototype.getBoundingClientRect = realRect;
-  }
+  const band = document.querySelector('[data-cols="l-audio"] [data-sort-id="r-band"]')!;
+  const r = band.getBoundingClientRect();
+  await carry(grip("the Band column"), { x: r.left + r.width - 5, y: r.top + 15 });
+  await eventually(() => assert.match(said(), /Band dropped where it was\. Nothing changed\./));
+  assert.equal(saves(s, "/api/servicecue/layouts"), 0, "a drop on its own spot saved");
   const g = grip("the Audio column");
   g.focus();
   await press(g, " ", " ");
@@ -660,13 +638,9 @@ test("pointer: a role column dragged onto the tray leaves the layout", async (t)
   await mount();
   await openCard("Audio");
   placeRects("l-audio");
-  try {
-    const tray = document.querySelector('[data-tray="l-audio"]')!;
-    await carry(grip("the Band column"), centre(tray));
-    await eventually(() => assert.deepEqual(s.layouts()[0].columnRoles, ["r-audio"]));
-  } finally {
-    Element.prototype.getBoundingClientRect = realRect;
-  }
+  const tray = document.querySelector('[data-tray="l-audio"]')!;
+  await carry(grip("the Band column"), centre(tray));
+  await eventually(() => assert.deepEqual(s.layouts()[0].columnRoles, ["r-audio"]));
 });
 
 test("pointer: Escape cancels, and letting go back on the tray chip does not add it", async (t) => {
@@ -674,14 +648,10 @@ test("pointer: Escape cancels, and letting go back on the tray chip does not add
   await mount();
   await openCard("Lighting");
   placeRects("l-light");
-  try {
-    const row = document.querySelector('[data-cols="l-light"]')!;
-    await carry(screen.getByRole("button", { name: "Add Band" }), centre(row), { escape: true, back: true });
-    await eventually(() => assert.match(said(), /Move cancelled\. Nothing changed\./));
-    assert.equal(saves(s, "/api/servicecue/layouts"), 0, "a cancelled drag saved, or its release counted as a click on the chip");
-  } finally {
-    Element.prototype.getBoundingClientRect = realRect;
-  }
+  const row = document.querySelector('[data-cols="l-light"]')!;
+  await carry(screen.getByRole("button", { name: "Add Band" }), centre(row), { escape: true, back: true });
+  await eventually(() => assert.match(said(), /Move cancelled\. Nothing changed\./));
+  assert.equal(saves(s, "/api/servicecue/layouts"), 0, "a cancelled drag saved, or its release counted as a click on the chip");
 });
 
 // ── Category roles ──────────────────────────────────────────────────────────

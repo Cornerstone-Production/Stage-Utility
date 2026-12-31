@@ -10,22 +10,18 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { appProviders } from "../test-fixtures/app-providers.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 // The canvas draws nothing at a zero-size pane, and jsdom lays nothing out.
-const realRect = Element.prototype.getBoundingClientRect;
-Element.prototype.getBoundingClientRect = function () {
-  return { width: 1000, height: 600, top: 0, left: 0, right: 1000, bottom: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
-};
+stubSizes({ rect: { width: 1000, height: 600 } });
 // Readout sizes its rows from its own box, which jsdom leaves at 0.
-for (const [prop, px] of [["offsetHeight", 240], ["offsetWidth", 520]] as const) {
-  Object.defineProperty(HTMLElement.prototype, prop, { get: () => px, configurable: true });
-}
+stubSizes({ offsetHeight: 240, offsetWidth: 520 });
 
 const { render, screen, fireEvent, act } = await appProviders();
 const React = await import("react");
@@ -36,7 +32,6 @@ const { RouterContextProvider, createRouter, createRootRoute, createMemoryHistor
 const router = createRouter({ routeTree: createRootRoute({}), history: createMemoryHistory({ initialEntries: ["/"] }) });
 
 after(() => {
-  Element.prototype.getBoundingClientRect = realRect;
   teardown();
 });
 afterEach(resetClientCaches);

@@ -12,11 +12,11 @@ import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
-(globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
 const { withQueryClient, blankState, settleFor } = await import(

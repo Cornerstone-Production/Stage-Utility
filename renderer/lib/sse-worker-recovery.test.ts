@@ -20,32 +20,12 @@ import { after, mock, test } from "node:test";
 import { recordConsole } from "../../main/services/fixtures/console-record.js";
 import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 // Above installDom, whose teardown would take it out. What the client says is not what is tested.
 recordConsole();
 const teardown = installDom();
 
-class FakeEventSource {
-  static CLOSED = 2;
-  readyState = 1;
-  onopen: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  listeners: Array<[string, unknown]> = [];
-  constructor(public url: string) {
-    sources.push(this);
-  }
-  addEventListener(type: string, fn: unknown) {
-    this.listeners.push([type, fn]);
-  }
-  removeEventListener(type: string, fn: unknown) {
-    const i = this.listeners.findIndex(([t, f]) => t === type && f === fn);
-    if (i >= 0) this.listeners.splice(i, 1);
-  }
-  close() {
-    this.readyState = FakeEventSource.CLOSED;
-  }
-}
-const sources: FakeEventSource[] = [];
 
 interface FakePort {
   onmessage: ((e: { data: unknown }) => void) | null;
@@ -88,7 +68,7 @@ const FIRST_RETRY_MS = 30_000;
 test("recovering onto the worker closes the tab's own stream", () => {
   onNotification("stage:state", () => {});
   __sseFallback.abandon("no pong");
-  const direct = sources.at(-1);
+  const direct = FakeEventSource.instances.at(-1);
   assert.ok(direct, "abandoning the worker opened no direct stream");
   assert.ok(__sseFallback.wrapperCount() > 0, "no fallback wrappers, so this case tests nothing");
   mock.timers.tick(FIRST_RETRY_MS);
@@ -105,8 +85,8 @@ test("going back onto the worker stops the closed stream's silence clock", async
   const { SSE_SILENCE_MS } = await import("../../main/types/sse.js");
   onNotification("pco:live", () => {});
   __sseFallback.abandon("no pong");
-  const direct = sources.at(-1)!;
-  direct.onopen?.();
+  const direct = FakeEventSource.instances.at(-1)!;
+  direct.open();
   mock.timers.tick(FIRST_RETRY_MS);
   assert.equal(direct.readyState, FakeEventSource.CLOSED, "the case needs the direct stream closed");
   ports.at(-1)?.onmessage?.({ data: { type: "stream", delivering: true } });
@@ -121,11 +101,10 @@ test("going back onto the worker stops the closed stream's silence clock", async
 test("going back onto the worker drops a cached frame nobody in the tab reads", async () => {
   onNotification("pco:live", () => {});
   __sseFallback.abandon("no pong");
-  const direct = sources.at(-1)!;
-  direct.onopen?.();
-  for (const [type, fn] of direct.listeners) {
-    if (type === "attendance:history") (fn as (e: { data: string }) => void)({ data: JSON.stringify({ serviceKey: "st:before" }) });
-  }
+  const direct = FakeEventSource.instances.at(-1)!;
+  direct.open();
+  assert.ok(direct.listenerCount("attendance:history") > 0, "the direct stream listens for no history frame, so there is nothing to cache");
+  direct.push("attendance:history", { serviceKey: "st:before" });
   mock.timers.tick(FIRST_RETRY_MS);
   assert.equal(direct.readyState, FakeEventSource.CLOSED, "precondition: the tab did not go back onto the worker");
   ports.at(-1)?.onmessage?.({ data: { type: "stream", delivering: true } });
@@ -144,7 +123,7 @@ test("the worker retry is not the bare 30 s, and never later than it", (t) => {
   t.mock.method(Math, "random", () => 0.999_999);
   onNotification("stage:state", () => {});
   __sseFallback.abandon("no pong");
-  const direct = sources.at(-1)!;
+  const direct = FakeEventSource.instances.at(-1)!;
   mock.timers.tick(FIRST_RETRY_MS / 2 - 1);
   assert.notEqual(direct.readyState, FakeEventSource.CLOSED, "precondition: recovered before the jittered wait");
   mock.timers.tick(1 + 1); // the shortest jittered wait is 15001 ms
@@ -159,16 +138,16 @@ test("the direct stream's reconnect is jittered below the bare delay, and its ca
   onNotification("stage:state", () => {});
   __sseFallback.abandon("no pong");
   const reopened = (): FakeEventSource => {
-    const es = sources.at(-1)!;
-    es.readyState = FakeEventSource.CLOSED;
-    es.onerror?.();
+    const es = FakeEventSource.instances.at(-1)!;
+    es.close();
+    es.drop();
     return es;
   };
   const closed = reopened();
   mock.timers.tick(499);
-  assert.equal(sources.at(-1), closed, "precondition: reopened before the shortest jittered wait");
+  assert.equal(FakeEventSource.instances.at(-1), closed, "precondition: reopened before the shortest jittered wait");
   mock.timers.tick(2); // the shortest jittered 1 s wait is 501 ms
-  assert.notEqual(sources.at(-1), closed, "the reconnect still waited the bare 1 s, so every display reconnects in lockstep");
+  assert.notEqual(FakeEventSource.instances.at(-1), closed, "the reconnect still waited the bare 1 s, so every display reconnects in lockstep");
 
   // No jitter: the doubling stops at 30 s and not a tick later.
   t.mock.method(Math, "random", () => 0);
@@ -178,7 +157,7 @@ test("the direct stream's reconnect is jittered below the bare delay, and its ca
   }
   const last = reopened();
   mock.timers.tick(29_999);
-  assert.equal(sources.at(-1), last, "the backoff outgrew its 30 s cap");
+  assert.equal(FakeEventSource.instances.at(-1), last, "the backoff outgrew its 30 s cap");
   mock.timers.tick(1);
-  assert.notEqual(sources.at(-1), last, "the reconnect never came at the cap");
+  assert.notEqual(FakeEventSource.instances.at(-1), last, "the reconnect never came at the cap");
 });

@@ -34,16 +34,11 @@ import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, isPlumbing, settle } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
 import type { UpdateStatus } from "@main/types/state";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
-class StubEventSource {
-  readyState = 0;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 /** What GET /api/update/release-notes answers with; an Error makes the request fail. */
 let notesReply: unknown = null;

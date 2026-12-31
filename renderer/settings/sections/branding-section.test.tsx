@@ -16,6 +16,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, isPlumbing, settle } from "../../test-dom.js";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
 
@@ -208,13 +209,7 @@ describe("the accent", () => {
     const g = globalThis as unknown as Record<string, unknown>;
     const realEventSource = g.EventSource;
     before(() => {
-      g.EventSource = class {
-        static readonly CLOSED = 2;
-        readyState = 1;
-        addEventListener() {}
-        removeEventListener() {}
-        close() {}
-      };
+      g.EventSource = FakeEventSource;
     });
     after(() => {
       g.EventSource = realEventSource;
@@ -651,13 +646,7 @@ describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () =>
     const g = globalThis as unknown as Record<string, unknown>;
     const realEventSource = g.EventSource;
     before(() => {
-      g.EventSource = class {
-        static readonly CLOSED = 2;
-        readyState = 1;
-        addEventListener() {}
-        removeEventListener() {}
-        close() {}
-      };
+      g.EventSource = FakeEventSource;
     });
     after(() => {
       g.EventSource = realEventSource;

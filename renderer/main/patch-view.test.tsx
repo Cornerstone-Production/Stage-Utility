@@ -38,7 +38,9 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { installRenderDom, mountInAct, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 import { alerts } from "../test-fixtures/alerts.js";
 
@@ -72,28 +74,13 @@ const { DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 // the second is what Jump to exists to call.
 // The layout is chosen from the width of the page's own pane, so the pane has to
 // have one: jsdom lays nothing out, and every offsetWidth is 0.
-Object.defineProperty((globalThis as unknown as { HTMLElement: { prototype: object } }).HTMLElement.prototype, "offsetWidth", {
-  get: () => width,
-  configurable: true,
-});
-/** Every ResizeObserver the page created, so a test can resize the pane. */
-const observers = new Set<() => void>();
-(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-  private readonly cb: () => void;
-  constructor(cb: () => void) {
-    this.cb = cb;
-  }
-  observe() {
-    observers.add(this.cb);
-  }
-  disconnect() {
-    observers.delete(this.cb);
-  }
-};
+stubSizes({ offsetWidth: () => width });
+/** Every ResizeObserver the page creates, so a test can resize the pane. */
+const RO = FakeResizeObserver.install();
 async function resizePane(to: number) {
   width = to;
   await act(async () => {
-    for (const cb of [...observers]) cb();
+    RO.fire();
   });
   await settle();
 }
@@ -499,10 +486,10 @@ describe("at desk width", () => {
 
   test("leaving the page stops watching its pane", async () => {
     await mount();
-    assert.ok(observers.size > 0, "nothing was watching the pane to begin with");
+    assert.ok(RO.live().length > 0, "nothing was watching the pane to begin with");
     cleanup();
     await settle();
-    assert.equal(observers.size, 0, "a ResizeObserver outlived the page");
+    assert.equal(RO.live().length, 0, "a ResizeObserver outlived the page");
   });
 
   test("opening, then collapsing the sidebar moves the pane up through the layouts", async () => {

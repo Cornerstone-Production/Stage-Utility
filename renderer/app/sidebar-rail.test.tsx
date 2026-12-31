@@ -13,28 +13,12 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, resetClientCaches } from "../test-dom.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 
-const listeners = new Map<string, Set<(e: { data: string }) => void>>();
-class StubEventSource {
-  readyState = 1;
-  onopen: unknown = null;
-  onerror: unknown = null;
-  onmessage: unknown = null;
-  addEventListener(channel: string, handler: (e: { data: string }) => void): void {
-    let set = listeners.get(channel);
-    if (!set) listeners.set(channel, (set = new Set()));
-    set.add(handler);
-  }
-  removeEventListener(channel: string, handler: (e: { data: string }) => void): void {
-    listeners.get(channel)?.delete(handler);
-  }
-  close(): void {
-    this.readyState = 2;
-  }
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
+// The page's stream: a test delivers a frame down it with FakeEventSource.last!.push.
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const VIEWS = [
   { id: "view-foh", name: "FOH", kind: "custom", surface: "console", ndiSource: null, createdAt: "" },
@@ -74,8 +58,7 @@ function otherBrowserSaves(sidebar: Sidebar): void {
 }
 
 function emitState(): void {
-  const frame = { data: JSON.stringify(state) };
-  for (const h of [...(listeners.get("stage:state-changed") ?? [])]) h(frame);
+  FakeEventSource.last!.push("stage:state-changed", state);
 }
 
 const net = fakeNetwork({
@@ -147,7 +130,6 @@ afterEach(async () => {
   // A save a failed test left waiting must not keep the run open.
   releaseHold?.();
   await resetClientCaches();
-  listeners.clear();
 });
 
 /** The arrangement with Patch moved up beside Home. */

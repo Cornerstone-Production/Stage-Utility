@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom } from "../test-dom.js";
+import { boxOf } from "../test-fixtures/element-size.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const net = fakeNetwork({});
@@ -50,8 +51,7 @@ const WIDTH = 256;
  *  a zero-width drawer can never be dragged anywhere. */
 function drawerEl(): HTMLElement {
   const el = document.createElement("div");
-  el.getBoundingClientRect = () =>
-    ({ width: WIDTH, height: 800, left: 0, top: 0, right: WIDTH, bottom: 800, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+  boxOf(el, { rect: { width: WIDTH, height: 800 } });
   // jsdom throws NotFoundError for a pointer id it has never seen. The hook
   // already tolerates that; stubbing keeps the warning out of the test output.
   el.setPointerCapture = () => {};

@@ -6,21 +6,13 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { installRenderDom, unmountAndTeardown, mountInAct } from "../test-dom.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
+
 
 const teardown = installRenderDom();
 
 let paneWidth = 1400;
-(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-  private readonly cb: (e: { contentRect: { width: number } }[]) => void;
-  constructor(cb: (e: { contentRect: { width: number } }[]) => void) {
-    this.cb = cb;
-  }
-  observe(): void {
-    this.cb([{ contentRect: { width: paneWidth } }]);
-  }
-  unobserve(): void {}
-  disconnect(): void {}
-};
+FakeResizeObserver.install().onObserve = () => ({ width: paneWidth });
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = await import("react");

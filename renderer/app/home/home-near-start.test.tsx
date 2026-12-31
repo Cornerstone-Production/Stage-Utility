@@ -16,10 +16,10 @@ import { after, afterEach, test } from "node:test";
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { idleReads } from "../../test-fixtures/idle-reads.js";
-import { NoStream } from "../../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
-(globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = (await import("react")).default;

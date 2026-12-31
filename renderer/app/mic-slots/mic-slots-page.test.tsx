@@ -24,31 +24,16 @@ import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply, type FakeRequest } from "../../../main/services/fixtures/fake-network.js";
 import { eventually, installRenderDom, isPlumbing, mountInAct, settle as sharedSettle, resetClientCaches } from "../../test-dom.js";
+import { stubSizes } from "../../test-fixtures/element-size.js";
 import { idleReads } from "../../test-fixtures/idle-reads.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
 
-// A stage-state frame delivered the way the server sends one: api.ts subscribes
-// with addEventListener(channel, handler), so this stub keeps the handlers.
-const sseHandlers = new Map<string, Set<(e: { data: string }) => void>>();
-(globalThis as unknown as { EventSource: unknown }).EventSource = class {
-  static readonly CONNECTING = 0;
-  static readonly OPEN = 1;
-  static readonly CLOSED = 2;
-  readyState = 1;
-  onopen: unknown = null;
-  onerror: unknown = null;
-  onmessage: unknown = null;
-  addEventListener(channel: string, handler: (e: { data: string }) => void): void {
-    sseHandlers.set(channel, (sseHandlers.get(channel) ?? new Set()).add(handler));
-  }
-  removeEventListener(channel: string, handler: (e: { data: string }) => void): void {
-    sseHandlers.get(channel)?.delete(handler);
-  }
-  close(): void {}
-};
+// A stage-state frame delivered the way the server sends one, down the page's stream.
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 function emit(channel: string, payload: unknown): void {
-  for (const h of [...(sseHandlers.get(channel) ?? [])]) h({ data: JSON.stringify(payload) });
+  FakeEventSource.last!.push(channel, payload);
 }
 
 const BOARDS = () =>
@@ -374,17 +359,8 @@ const posts = (suffix: string) => requests().filter((r) => r.method === "POST" &
 // ── dnd-kit under jsdom ─────────────────────────────────────────────────────
 
 const rects = new WeakMap<Element, { x: number; y: number; w: number; h: number }>();
-const realRect = Element.prototype.getBoundingClientRect;
-function install() {
-  Element.prototype.getBoundingClientRect = function (this: Element) {
-    const r = rects.get(this);
-    if (!r) return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON() {} } as DOMRect;
-    return { x: r.x, y: r.y, left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h, width: r.w, height: r.h, toJSON() {} } as DOMRect;
-  };
-}
-function uninstall() {
-  Element.prototype.getBoundingClientRect = realRect;
-}
+// Every element answers the rect placed for it, and zeros (jsdom's own answer) until one is.
+stubSizes({ rect: (el) => { const r = rects.get(el); return r ? { left: r.x, top: r.y, width: r.w, height: r.h } : {}; } });
 
 /** Rects from the DOM's structure: boards stacked 1000px apart, a column every
  *  110px, a card every 100px down a column, a 10px gap strip on each boundary. */
@@ -421,27 +397,22 @@ const centre = (el: Element) => {
 
 /** Press on `source`, carry it to `target`, let go. */
 async function drag(source: Element, target: Element) {
-  install();
-  try {
-    placeRects();
-    const s = centre(source);
-    const t = centre(target);
-    await act(async () => {
-      fireEvent.mouseDown(source, { button: 0, clientX: s.x, clientY: s.y });
-      fireEvent.mouseMove(document, { clientX: s.x + 8, clientY: s.y + 8 });
-    });
-    await settle();
-    await act(async () => {
-      fireEvent.mouseMove(document, { clientX: t.x, clientY: t.y });
-    });
-    await settle();
-    await act(async () => {
-      fireEvent.mouseUp(document, { clientX: t.x, clientY: t.y });
-    });
-    await settle();
-  } finally {
-    uninstall();
-  }
+  placeRects();
+  const s = centre(source);
+  const t = centre(target);
+  await act(async () => {
+    fireEvent.mouseDown(source, { button: 0, clientX: s.x, clientY: s.y });
+    fireEvent.mouseMove(document, { clientX: s.x + 8, clientY: s.y + 8 });
+  });
+  await settle();
+  await act(async () => {
+    fireEvent.mouseMove(document, { clientX: t.x, clientY: t.y });
+  });
+  await settle();
+  await act(async () => {
+    fireEvent.mouseUp(document, { clientX: t.x, clientY: t.y });
+  });
+  await settle();
 }
 const gap = (boardId: string, index: number) => document.querySelector(`[data-mic-gap="${boardId}:${index}"]`)!;
 const stackZone = (slotId: string) => document.querySelector(`[data-mic-stack="${slotId}"]`)!;
@@ -554,7 +525,6 @@ describe("dragging with the pointer", () => {
     // Every zone covers its card's name band while a drag is on. A label in each
     // one printed "Stack below" over every name on the board at once.
     await mount();
-    install();
     placeRects();
     const s = centre(card("d"));
     await act(async () => {
@@ -587,13 +557,11 @@ describe("dragging with the pointer", () => {
     await act(async () => {
       fireEvent.mouseUp(document, { clientX: z.x, clientY: z.y });
     });
-    uninstall();
     await settle();
   });
 
   test("a drop that lands on nothing changes nothing", async () => {
     await mount();
-    install();
     placeRects();
     const s = centre(card("a"));
     await act(async () => {
@@ -604,7 +572,6 @@ describe("dragging with the pointer", () => {
       fireEvent.mouseMove(document, { clientX: 9000, clientY: 9000 });
       fireEvent.mouseUp(document, { clientX: 9000, clientY: 9000 });
     });
-    uninstall();
     await settle();
     assert.equal(shape("b-left"), "a | b+c | ~s | d");
     assert.ok(!unsaved());
@@ -1442,34 +1409,29 @@ describe("the inspector folds away with nothing selected", () => {
   /** A real drag: down (focus lands on the card), carry, up, and the click a
    *  browser fires when the pointer comes up over the card it went down on. */
   const pressAndCarry = async (source: HTMLElement, target: Element) => {
-    install();
     const openBefore = isOpen();
     let openWhileCarried: boolean | undefined;
-    try {
-      placeRects();
-      const s = centre(source);
-      const t = centre(target);
-      await act(async () => {
-        fireEvent.pointerDown(source, { button: 0, clientX: s.x, clientY: s.y });
-        fireEvent.mouseDown(source, { button: 0, clientX: s.x, clientY: s.y });
-        act(() => { source.focus(); });
-        fireEvent.mouseMove(document, { clientX: s.x + 8, clientY: s.y + 8 });
-      });
-      await settle();
-      openWhileCarried = isOpen();
-      await act(async () => {
-        fireEvent.mouseMove(document, { clientX: t.x, clientY: t.y });
-      });
-      await settle();
-      await act(async () => {
-        fireEvent.mouseUp(document, { clientX: t.x, clientY: t.y });
-        // The card as it is now, as the browser would click it; the drag sensor must swallow it.
-        fireEvent.click(document.querySelector(`[data-mic-slot="${source.getAttribute("data-mic-slot")}"]`)!, { clientX: t.x, clientY: t.y });
-      });
-      await settle();
-    } finally {
-      uninstall();
-    }
+    placeRects();
+    const s = centre(source);
+    const t = centre(target);
+    await act(async () => {
+      fireEvent.pointerDown(source, { button: 0, clientX: s.x, clientY: s.y });
+      fireEvent.mouseDown(source, { button: 0, clientX: s.x, clientY: s.y });
+      act(() => { source.focus(); });
+      fireEvent.mouseMove(document, { clientX: s.x + 8, clientY: s.y + 8 });
+    });
+    await settle();
+    openWhileCarried = isOpen();
+    await act(async () => {
+      fireEvent.mouseMove(document, { clientX: t.x, clientY: t.y });
+    });
+    await settle();
+    await act(async () => {
+      fireEvent.mouseUp(document, { clientX: t.x, clientY: t.y });
+      // The card as it is now, as the browser would click it; the drag sensor must swallow it.
+      fireEvent.click(document.querySelector(`[data-mic-slot="${source.getAttribute("data-mic-slot")}"]`)!, { clientX: t.x, clientY: t.y });
+    });
+    await settle();
     // The drag sensor blocks clicks until 50ms after a drag ends (which is what
     // keeps the click that ends a drag off the card); wait it out, or it eats the
     // first click of the next test.
@@ -2209,31 +2171,26 @@ describe("saved layouts written one at a time", () => {
 
   /** Drag one saved layout's grip onto another's row (rows 50px apart). */
   async function dragRow(fromId: string, toId: string) {
-    install();
-    try {
-      document.querySelectorAll("[data-saved-layout]").forEach((row, i) => {
-        rects.set(row, { x: 0, y: i * 50, w: 300, h: 40 });
-        rects.set(row.querySelector("button")!, { x: 0, y: i * 50, w: 20, h: 40 });
-      });
-      const s = centre(document.querySelector(`[data-saved-layout="${fromId}"] button`)!);
-      const t = centre(document.querySelector(`[data-saved-layout="${toId}"]`)!);
-      const grip = document.querySelector(`[data-saved-layout="${fromId}"] button`)!;
-      await act(async () => {
-        fireEvent.mouseDown(grip, { button: 0, clientX: s.x, clientY: s.y });
-        fireEvent.mouseMove(document, { clientX: s.x, clientY: s.y + 8 });
-      });
-      await settle();
-      await act(async () => {
-        fireEvent.mouseMove(document, { clientX: t.x, clientY: t.y });
-      });
-      await settle();
-      await act(async () => {
-        fireEvent.mouseUp(document, { clientX: t.x, clientY: t.y });
-      });
-      await settle();
-    } finally {
-      uninstall();
-    }
+    document.querySelectorAll("[data-saved-layout]").forEach((row, i) => {
+      rects.set(row, { x: 0, y: i * 50, w: 300, h: 40 });
+      rects.set(row.querySelector("button")!, { x: 0, y: i * 50, w: 20, h: 40 });
+    });
+    const s = centre(document.querySelector(`[data-saved-layout="${fromId}"] button`)!);
+    const t = centre(document.querySelector(`[data-saved-layout="${toId}"]`)!);
+    const grip = document.querySelector(`[data-saved-layout="${fromId}"] button`)!;
+    await act(async () => {
+      fireEvent.mouseDown(grip, { button: 0, clientX: s.x, clientY: s.y });
+      fireEvent.mouseMove(document, { clientX: s.x, clientY: s.y + 8 });
+    });
+    await settle();
+    await act(async () => {
+      fireEvent.mouseMove(document, { clientX: t.x, clientY: t.y });
+    });
+    await settle();
+    await act(async () => {
+      fireEvent.mouseUp(document, { clientX: t.x, clientY: t.y });
+    });
+    await settle();
   }
 
   /** A reorder answer held until the returned function is called. */

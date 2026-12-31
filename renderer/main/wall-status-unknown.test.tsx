@@ -24,41 +24,20 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, readLedger, settle } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const BOX_PX = 240;
 const teardown = installRenderDom({ clientHeight: BOX_PX });
-// The Readout sizes itself from its own box, which jsdom leaves at 0 — so every
-// value would render at 0px and be dropped. Same patch quiet-states.test.ts makes.
-for (const [prop, px] of [["offsetHeight", BOX_PX], ["offsetWidth", 520]] as const) {
-  Object.defineProperty(HTMLElement.prototype, prop, { get: () => px, configurable: true });
-}
-
-/** An EventSource that keeps its listeners, so a test can push a frame down it.
- *  Installed before anything imports api.ts, which opens one per module. */
-type Frame = (e: { data: string }) => void;
-const listeners = new Map<string, Set<Frame>>();
-(globalThis as unknown as { EventSource: unknown }).EventSource = class {
-  static readonly CONNECTING = 0;
-  readyState = 0;
-  onmessage: unknown = null;
-  onerror: unknown = null;
-  onopen: unknown = null;
-  addEventListener(channel: string, cb: Frame): void {
-    let set = listeners.get(channel);
-    if (!set) listeners.set(channel, (set = new Set()));
-    set.add(cb);
-  }
-  removeEventListener(channel: string, cb: Frame): void {
-    listeners.get(channel)?.delete(cb);
-  }
-  close(): void {}
-};
+// The Readout sizes itself from its own box, which jsdom leaves at 0.
+stubSizes({ offsetHeight: BOX_PX, offsetWidth: 520 });
+// The page's stream: a test delivers a frame down it with FakeEventSource.last!.push.
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 function push(channel: string, payload: unknown): void {
-  const data = JSON.stringify(payload);
-  for (const cb of [...(listeners.get(channel) ?? [])]) cb({ data });
+  FakeEventSource.last!.push(channel, payload);
 }
 
 const STATE: StageState = {

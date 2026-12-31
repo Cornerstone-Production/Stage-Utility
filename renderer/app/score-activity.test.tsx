@@ -35,6 +35,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { installDom, unmountAndTeardown } from "../test-dom.js";
+import { boxOf } from "../test-fixtures/element-size.js";
 
 const teardown = installDom();
 
@@ -536,7 +537,7 @@ describe("the panel floats over the page rather than pushing it down", () => {
  * the code, not about a browser's layout.
  */
 function stubHeight(el: HTMLElement, px: number): HTMLElement {
-  Object.defineProperty(el, "offsetHeight", { get: () => px, configurable: true });
+  boxOf(el, { offsetHeight: px });
   return el;
 }
 

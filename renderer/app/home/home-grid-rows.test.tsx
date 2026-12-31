@@ -14,12 +14,12 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import type { LayoutObject } from "@main/types/views";
-import { NoStream } from "../../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { installDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
-(globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 // Needs attention's reads: an empty snooze list, so its problems show, and an
 // empty answer for every other channel it hydrates.
 fakeNetwork({

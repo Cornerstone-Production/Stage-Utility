@@ -7,6 +7,7 @@ import { after, afterEach, describe, test } from "node:test";
 import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
 
 import { installRenderDom } from "../../test-dom.js";
+import { boxOf } from "../../test-fixtures/element-size.js";
 
 const teardown = installRenderDom();
 const { renderHook, act, cleanup } = await import("@testing-library/react");
@@ -21,7 +22,7 @@ const H = 600;
 /** A frame 500 px wide, so one screen pixel is two plot units at the whole plot. */
 function frame(): SVGSVGElement {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.getBoundingClientRect = () => ({ left: 0, top: 0, width: 500, height: 300, right: 500, bottom: 300, x: 0, y: 0, toJSON: () => ({}) });
+  boxOf(svg, { rect: { width: 500, height: 300 } });
   return svg;
 }
 
