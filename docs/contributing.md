@@ -865,6 +865,8 @@ for one here and in the table above before writing setup.
 | A temporary folder | `scratchDir` (`main/services/fixtures/scratch-dir.ts`) |
 | A data directory | `tempDataDir` (`main/services/fixtures/temp-data-dir.ts`) |
 | A program a script under test runs | `writeShim` (`main/services/fixtures/write-shim.ts`) |
+| An HTTP server on a real loopback socket, for a client under test or the whole request handler | `serveOnSocket` (`main/services/fixtures/socket-server.ts`): 127.0.0.1 only, `port` and `host`, `send`/`head` for exact headers, `close` drops every connection. Not for a test of the listening itself, a port in use, TLS or a raw socket |
+| An address nothing answers on, or a port to tell a service to bind | `tcpPort` (`main/services/fixtures/free-port.ts`), `udpPort` beside it |
 | The clock | `t.mock.timers`, from `node:test`; `pinPageClock` (`renderer/test-dom.ts`) for a page with dated fixtures |
 | The real server, running | `bootServer` (`main/services/fixtures/boot-server.ts`) |
 | What the code wrote to the console, or a quiet one | `recordConsole` (`main/services/fixtures/console-record.ts`) |

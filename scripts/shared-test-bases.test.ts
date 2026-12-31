@@ -310,6 +310,211 @@ const BASES: Base[] = [
   },
 ];
 
+// ── An http server, and a port nothing answers on ────────────────────────────
+//
+// One block, here and not in the list above, so that it merges beside the bases others add.
+// It follows what `createServer` is bound to: `http.createServer`, `createServer` imported
+// from node:http, and either off `require("http")` or `await import("node:http")`. A net,
+// tls or https server, and one written inside a string for a child process, are not seen.
+
+/** Is `e` a `require("x")` or `import("x")`, awaited or not, of one of `modules`? */
+function loadsModule(e: ts.Expression | undefined, modules: string[]): boolean {
+  let b = e && bare(e);
+  while (b && ts.isAwaitExpression(b)) b = bare(b.expression);
+  if (b === undefined || !ts.isCallExpression(b) || b.arguments[0] === undefined || !ts.isStringLiteralLike(b.arguments[0])) return false;
+  const loader = b.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(b.expression) && b.expression.text === "require");
+  return loader && modules.includes(b.arguments[0].text.replace(/^node:/, ""));
+}
+
+const bindings = new Map<ts.SourceFile, Map<string, { owners: Set<string>; named: Set<string> }>>();
+
+/** What a file calls the node modules `modules`, and what it calls their `createServer` if it took that by name. */
+function boundTo(source: ts.SourceFile, modules: string[]): { owners: Set<string>; named: Set<string> } {
+  const key = modules.join();
+  const known = bindings.get(source)?.get(key);
+  if (known) return known;
+  const owners = new Set<string>();
+  const named = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier) && modules.includes(node.moduleSpecifier.text.replace(/^node:/, "")) && node.importClause && !node.importClause.isTypeOnly) {
+      const { name, namedBindings } = node.importClause;
+      if (name) owners.add(name.text);
+      if (namedBindings && ts.isNamespaceImport(namedBindings)) owners.add(namedBindings.name.text);
+      if (namedBindings && ts.isNamedImports(namedBindings)) for (const el of namedBindings.elements) if ((el.propertyName ?? el.name).text === "createServer") named.add(el.name.text);
+    }
+    if (ts.isVariableDeclaration(node) && loadsModule(node.initializer, modules)) {
+      if (ts.isIdentifier(node.name)) owners.add(node.name.text);
+      else if (ts.isObjectBindingPattern(node.name)) for (const el of node.name.elements) if (ts.isIdentifier(el.name) && (el.propertyName ?? el.name).getText() === "createServer") named.add(el.name.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  const found = { owners, named };
+  bindings.set(source, (bindings.get(source) ?? new Map()).set(key, found));
+  return found;
+}
+
+/** Is `node` a call of the `createServer` of one of `modules`? */
+function createsServer(node: ts.Node, modules: string[]): node is ts.CallExpression {
+  if (!ts.isCallExpression(node)) return false;
+  const { owners, named } = boundTo(node.getSourceFile(), modules);
+  const callee = bare(node.expression);
+  if (ts.isIdentifier(callee)) return named.has(callee.text);
+  if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "createServer") return false;
+  let from = bare(callee.expression);
+  while (ts.isAwaitExpression(from)) from = bare(from.expression);
+  return ts.isIdentifier(from) ? owners.has(from.text) : loadsModule(from, modules);
+}
+
+/** Does the file make an http server, the shell `serveOnSocket` is? */
+function makesHttpServer(file: string, text: string): boolean {
+  return scanSource(file, (node) => createsServer(node, ["http"]), text).length > 0;
+}
+
+/** Does the file make a server with no handler, listen on it and close it again, to hold a
+ *  port nothing answers on? It does not see a server handed to a helper to listen, or one
+ *  kept in a field. */
+function closesAServerForItsPort(file: string, text: string): boolean {
+  return (
+    scanSource(
+      file,
+      (node) => {
+        if (!ts.isVariableDeclaration(node) || !ts.isIdentifier(node.name) || node.initializer === undefined) return false;
+        const made = bare(node.initializer);
+        if (!createsServer(made, ["http", "net"]) || made.arguments.length > 0) return false;
+        let scope: ts.Node = node;
+        while (scope.parent && !ts.isFunctionLike(scope) && !ts.isSourceFile(scope)) scope = scope.parent;
+        const called = new Set<string>();
+        const visit = (n: ts.Node): void => {
+          if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && n.expression.expression.text === (node.name as ts.Identifier).text) called.add(n.expression.name.text);
+          ts.forEachChild(n, visit);
+        };
+        visit(scope);
+        return called.has("listen") && called.has("close");
+      },
+      text,
+    ).length > 0
+  );
+}
+
+BASES.push(
+  {
+    name: "an http server",
+    use: "serveOnSocket in main/services/fixtures/socket-server.ts, which listens on 127.0.0.1 and closes every connection",
+    word: "createServer",
+    byHandIn: makesHttpServer,
+    byHand: [
+      "main/services/capped-download.test.ts",
+      "main/services/demand-gating.test.ts",
+      "main/services/integration-test-switched-off.test.ts",
+      "main/services/prodcom-request-limits.test.ts",
+      "main/services/propresenter-macro.test.ts",
+      "main/services/propresenter-primary-conn.test.ts",
+      "main/services/propresenter-row.test.ts",
+      "main/services/propresenter-stream.test.ts",
+      "main/services/routes/automation-propresenter-options.test.ts",
+      "main/services/routes/dispatch.test.ts",
+      "main/services/routes/json-gzip.test.ts",
+      "main/services/routes/kiosk-helper-download-route.test.ts",
+      "main/services/routes/kiosk-launcher-after-move.test.ts",
+      "main/services/routes/legacy-page-routes.test.ts",
+      "main/services/routes/propresenter-thumbnail-route.test.ts",
+      "main/services/routes/video-proxy-listen.test.ts",
+      "main/services/routes/video-proxy-routes.test.ts",
+      "main/services/update/exit-for-update-route.test.ts",
+      "scripts/kiosk-install-macos.test.ts",
+      "scripts/kiosk-windows-update.test.ts",
+      "scripts/stage-native-modules.test.ts",
+    ],
+    exceptions: {
+      "main/services/fixtures/http-fixture.ts": "the shell fake-cloudflare and publish-receiver share: it hands the handler the whole body first",
+      "main/services/fixtures/prodcom-stub.ts": "holds an answer by emitting `request` on its own server again once the delay is up",
+      "main/services/fixtures/socket-server.ts": "the base itself",
+      "main/services/obs-server-harness.ts": "has no request handler: it answers the WebSocket upgrade on the raw socket",
+      "main/services/port-holder.test.ts": "about who holds a port: each case listens where its answer needs it, on a server that answers nothing, a bad status or a hung-up socket",
+      "main/services/prodcom-upgrade-probe.test.ts": "answers the WebSocket upgrade event on the raw socket, which serveOnSocket gives no way to reach",
+      "main/services/update/exit-for-update.test.ts": "listens on every interface, `::`, since what it decides is who is asking, by the address the request came from",
+      "main/services/video/probe.test.ts": "fakeHls reads the sockets each request came in on, and one case listens on `::1`, which serveOnSocket never does",
+      "scripts/docs-screenshots/run-guards.test.ts": "the version server listens late, on a port chosen earlier, when the run's own start-up code spawns it",
+    },
+  },
+  {
+    name: "a port nothing answers on",
+    use: "tcpPort in main/services/fixtures/free-port.ts",
+    word: "createServer",
+    byHandIn: closesAServerForItsPort,
+    byHand: [
+      "main/providers/wireless/tls-certificate.test.ts",
+      "main/services/integration-test-switched-off.test.ts",
+      "main/services/obs-lifecycle.test.ts",
+      "main/services/outage-once.test.ts",
+      "main/services/output-reconnect.test.ts",
+      "main/services/propresenter-primary-conn.test.ts",
+      "main/services/rosstalk-manager.test.ts",
+      "main/services/routes/video-proxy-routes.test.ts",
+      "main/services/video/probe.test.ts",
+      "scripts/docs-screenshots/run-guards.test.ts",
+      "scripts/update-scripts.test.ts",
+    ],
+    exceptions: {
+      "main/services/fixtures/free-port.ts": "the base itself",
+      "main/services/video/port-check.test.ts": "holds a port open for the test and closes it on cue: the opposite of a port nothing answers on",
+    },
+  },
+);
+
+describe("making an http server by hand", () => {
+  const makes = (text: string) => makesHttpServer("x.test.ts", text);
+
+  for (const text of [
+    'import http from "node:http"; const s = http.createServer(handle);',
+    'import * as http from "http"; const s = http.createServer();',
+    'import { createServer } from "node:http"; const s = createServer(handle);',
+    'import { createServer as serve } from "node:http"; const s = serve(handle);',
+    'const http = require("http"); const s = http.createServer(handle);',
+    'const { createServer } = await import("node:http"); const s = createServer(handle);',
+    'const http = await import("node:http"); const s = http.createServer(handle);',
+    'const s = (await import("node:http")).createServer(handle);',
+  ]) {
+    it(`is: ${text}`, () => assert.ok(makes(text)));
+  }
+
+  for (const text of [
+    'import http from "node:http"; // http.createServer(handle);',
+    'import http from "node:http"; const doc = "http.createServer(handle)";',
+    'import net from "node:net"; const s = net.createServer(handle);',
+    'import https from "node:https"; const s = https.createServer(pair, handle);',
+    'import { createServer } from "node:net"; const s = createServer(handle);',
+    'import http from "node:http"; const s = await serveOnSocket(handle); http.get(s.host);',
+    "const holder = { createServer }; holder.createServer(handle);",
+    'import type http from "node:http"; const s = http.createServer(handle);',
+  ]) {
+    it(`is not: ${text}`, () => assert.ok(!makes(text)));
+  }
+});
+
+describe("holding a port by listening and closing", () => {
+  const holds = (text: string) => closesAServerForItsPort("x.test.ts", `import net from "node:net"; import http from "node:http"; import tls from "node:tls"; ${text}`);
+
+  for (const text of [
+    "const probe = net.createServer(); probe.listen(0, '127.0.0.1', () => probe.close());",
+    "async function port() { const s = net.createServer(); await new Promise((r) => s.listen(0, r)); await new Promise((r) => s.close(r)); }",
+    "test('x', async () => { const free = http.createServer(); free.listen(0); free.close(); });",
+  ]) {
+    it(`is: ${text}`, () => assert.ok(holds(text)));
+  }
+
+  for (const text of [
+    "const s = net.createServer(handle); s.listen(0); s.close();",
+    "const thief = net.createServer(); thief.listen(port); held.push(thief);",
+    "const s = net.createServer(); s.listen(0); const other = net.createServer(); other.close();",
+    "// const s = net.createServer(); s.listen(0); s.close();",
+    "const s = tls.createServer(); s.listen(0); s.close();",
+  ]) {
+    it(`is not: ${text}`, () => assert.ok(!holds(text)));
+  }
+});
+
 function testFiles(dir: string): string[] {
   return readdirSync(path.join(REPO, dir), { withFileTypes: true }).flatMap((e) => {
     const rel = `${dir}/${e.name}`;

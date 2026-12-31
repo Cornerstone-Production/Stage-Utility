@@ -1,5 +1,6 @@
-// free-port.ts — a port nothing holds right now, for a test that must tell a
-// service which port to bind instead of letting it pick.
+// free-port.ts — a port nothing holds right now: for a test that must tell a
+// service which port to bind instead of letting it pick, and for one that needs an
+// address nothing answers on, so that a dial is refused.
 //
 // Asked on the address the service will bind. A port another app holds on the LAN
 // address is free on 127.0.0.1 and taken for a service that binds every address.
