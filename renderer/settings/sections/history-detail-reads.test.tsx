@@ -43,6 +43,7 @@ const teardown = installRenderDom({ intersectionObserver: true });
 
 const { render, screen, fireEvent, act } = await appProviders();
 const { ServiceHistorySection } = await import("./service-history-section.js");
+const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
 after(teardown);
 
@@ -169,6 +170,7 @@ const net = fakeNetwork({
 afterEach(() => {
   const listReads = net.sent("GET /api/attendance/history?summary");
   setup = {};
+  __resetReplayCacheForTests(); // a pushed sound record is replayed to the next page's rows
   net.requests.length = 0;
   // The route names `summary`, not its value; the server sends every sample of every record without "1".
   for (const read of listReads) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");

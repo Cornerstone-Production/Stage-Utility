@@ -12,10 +12,12 @@ import { useStageState } from "../../main/use-stage-state";
 import { ClockIcon, ChevronRightIcon, DownloadIcon, DropletIcon } from "lucide-react";
 
 import { applyReplyUnlessPushed, invoke, onNotification, type ApiError } from "../../lib/api";
-import { logToServer } from "../../lib/client-log";
+import { logReadFailure, logToServer } from "../../lib/client-log";
 import { logFailure, reportEditFailure } from "../../lib/report-failure";
 import { useFailedReads } from "../../lib/use-failed-reads";
-import { useHistoryLists } from "../../lib/use-history-lists";
+import { ATTENDANCE_CHANNELS, SPL_CHANNELS, TIMELINE_CHANNELS, upsertByServiceKey, useHistoryLists, useLiveList, type LiveList } from "../../lib/use-history-lists";
+import { useLatestRef } from "../../lib/use-latest-ref";
+import { useStreamReturn } from "../../lib/use-stream-return";
 import { useServerNow } from "@renderer/lib/server-clock";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
@@ -423,12 +425,14 @@ export function buildReport(tl: ServiceTimeline, att: ServiceAttendance | null, 
  *  selection, but it is the same kind of failure the other three are. */
 type HistoryLoad = "timeline" | "attendance" | "spl" | "baptisms";
 
-/** The four reads behind one service's own page — HistoryLoad's distinction one
+/** The reads behind one service's own page — HistoryLoad's distinction one
  *  level down: a read that failed is not a record that says nothing happened. */
 type DetailRead = "record" | "attendance" | "spl";
 
-/** No read of the open service has answered yet. */
-const NO_READS_ANSWERED: Readonly<Record<DetailRead, string | null>> = { record: null, attendance: null, spl: null };
+/** The open service's own reads are never behind the server's recorder, so a frame
+ *  kept from before the page was mounted has nothing to add to them. */
+const OPEN_TIMELINE = { ...TIMELINE_CHANNELS, skipReplay: true } as const;
+const OPEN_ATTENDANCE = { ...ATTENDANCE_CHANNELS, skipReplay: true } as const;
 
 interface HistoryRow {
   serviceKey: string;
@@ -565,21 +569,16 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     seed: { timeline: shown?.last.timeline, attendance: shown?.last.attendance, spl: shown?.last.spl },
   });
   const [selectedKey, setSelectedKey] = useSelectedServiceKey();
-  // The open service's record and sound as its own reads (or a live push)
-  // answered them. The page draws `detail` and `spl`, below, which fall back
-  // to the copies the list already holds.
-  const [fetchedDetail, setDetail] = useState<ServiceTimeline | null>(null);
-  // The matching attendance + SPL records (same serviceKey) for the combined report.
-  const [attendance, setAttendance] = useState<ServiceAttendance | null>(null);
-  const [fetchedSpl, setSpl] = useState<ServiceSplHistory | null>(null);
-  /**
-   * The key each of the open service's reads last ANSWERED for — a record,
-   * nothing, or a failure. A read still in flight is how the page tells
-   * "loading" from "nothing recorded"; without it both drew the same empty
-   * state, and on a slow connection the Attendance card said "No attendance
-   * recorded" until the chart arrived and replaced it.
-   */
-  const [readFor, setReadFor] = useState<Readonly<Record<DetailRead, string | null>>>(NO_READS_ANSWERED);
+  // The open service's record, attendance and sound: its own reads' answers, kept
+  // current by the live pushes the way the lists are. Null until a read of the open
+  // service answers, which is how the page tells "loading" from "nothing recorded".
+  // The page draws `detail` and `spl`, below, which fall back to the copies the list
+  // already holds.
+  const openRecord = useLiveList<ServiceTimeline>(OPEN_TIMELINE, null);
+  const openAttendance = useLiveList<ServiceAttendance>(OPEN_ATTENDANCE, null);
+  const openSpl = useLiveList<ServiceSplHistory>(SPL_CHANNELS, null);
+  const ofOpen = <T extends { serviceKey: string }>(live: LiveList<T>) => live.value?.find((r) => r.serviceKey === selectedKey) ?? null;
+  const attendance = ofOpen(openAttendance);
   // Baptism sessions (cross-linked to a service by time overlap). `null`
   // until the first fetch resolves — a failure resets it to `[]`, same as a
   // genuinely baptism-free month, but `loadFailed.has("baptisms")` is what
@@ -626,6 +625,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   const [editingFor, setEditingFor] = useState<string | null>(null);
   const [editStart, setEditStart] = useState("");
   const [editEnd, setEditEnd] = useState("");
+  /** What the form was filled with. A field that still reads it is untouched, whatever
+   *  the record has become since: another desk's edit can land under an open form. */
+  const [editFilled, setEditFilled] = useState({ start: "", end: "" });
   /** The zone the open form was filled in, and so the zone it is read back in.
    *  Pinned when the form opens: stage state landing mid-edit would otherwise
    *  read an untouched field in a different zone from the one that filled it,
@@ -704,36 +706,12 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     });
   }, [shown, list, attList, attSettled, splList, splSettled, splByKey, loadFailed]);
 
-  // Live updates while a service is recording — refresh the open detail, the
-  // attendance chart (samples), and SPL, all without a page reload. The lists
-  // take the same pushes inside useHistoryLists.
+  // The rows' sound, live. The lists and the open service take their own pushes
+  // inside useLiveList.
   useEffect(() => {
-    const offTl = onNotification("service-timeline:history", (p) => {
-      const rec = p as ServiceTimeline | null;
-      if (!rec) return;
-      setDetail((d) => {
-        if (d && d.serviceKey === rec.serviceKey) return rec;
-        // The service just went live — its timeline record now exists where a
-        // moment ago there was only an attendance one. If that's the record
-        // open right now (as the attendance-only branch, `d` still null), swap
-        // straight to the full detail instead of leaving it stuck showing the
-        // arrival-only view.
-        if (d == null && selectedKeyRef.current === rec.serviceKey) return rec;
-        return d;
-      });
-    });
-    const offAtt = onNotification("attendance:history", (p) => {
-      const rec = p as ServiceAttendance | null;
-      if (!rec) return;
-      // As the record's handler above does: a push for the OPEN service is its
-      // record even when nothing is loaded yet — including when the read
-      // failed, so a live service's note gives way to the data streaming in.
-      setAttendance((a) => (a ? (a.serviceKey === rec.serviceKey ? rec : a) : selectedKeyRef.current === rec.serviceKey ? rec : a));
-    });
-    const offSpl = onNotification("spl:history", (p) => {
+    return onNotification("spl:history", (p) => {
       const rec = p as ServiceSplHistory | null;
       if (!rec) return;
-      setSpl((s) => (s ? (s.serviceKey === rec.serviceKey ? rec : s) : selectedKeyRef.current === rec.serviceKey ? rec : s));
       // The list's own row reads splByKey (see its declaration above), fetched
       // once per key. A record opened after that fetch ran — or one
       // whose first disk write lands after the fetch raced it — has no entry
@@ -747,7 +725,6 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         return next;
       });
     });
-    return () => { offTl(); offAtt(); offSpl(); };
   }, []);
 
   // A record deleted elsewhere (a delete or merge on another screen, or the
@@ -757,17 +734,15 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // service really starting) would open it again unasked. Either channel closes
   // it: a delete or merge announces both, and the one record removed alone (an
   // emptied arrival-ramp record) is a service no item has run in, so it has no
-  // timeline to keep open. Its own effect, not the pushes' above: that one
-  // subscribes once with no deps, and this needs setSelectedKey.
+  // timeline to keep open. One removed while the stream was down is found by the
+  // open service's own reads, below.
   useEffect(() => {
-    const gone = (p: unknown, clear: () => void) => {
+    const gone = (p: unknown) => {
       const key = (p as HistoryRecordRemoved | null)?.serviceKey;
-      if (typeof key !== "string" || selectedKeyRef.current !== key) return;
-      clear();
-      setSelectedKey(null);
+      if (typeof key === "string" && selectedKeyRef.current === key) setSelectedKey(null);
     };
-    const offTl = onNotification(TIMELINE_REMOVED_CHANNEL, (p) => gone(p, () => setDetail(null)));
-    const offAtt = onNotification(ATTENDANCE_REMOVED_CHANNEL, (p) => gone(p, () => setAttendance(null)));
+    const offTl = onNotification(TIMELINE_REMOVED_CHANNEL, gone);
+    const offAtt = onNotification(ATTENDANCE_REMOVED_CHANNEL, gone);
     return () => { offTl(); offAtt(); };
   }, [setSelectedKey]);
 
@@ -910,15 +885,13 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
    * Opening from the list's copy draws the page on the click; the read
    * still replaces it, which is what keeps a live service's record current.
    */
-  const detail = fetchedDetail ?? selectedRow?.timeline ?? null;
-  /** A read of the open service still in flight — see `readFor`. */
-  const reading = (read: DetailRead) => selectedKey != null && readFor[read] !== selectedKey;
+  const detail = ofOpen(openRecord) ?? selectedRow?.timeline ?? null;
   /** The open service's sound, the same way: the row's own read of the same
    *  route stands in until the page's lands. A row that read NO sound is an
    *  answer too, so only a row with no answer leaves the Sound card waiting. */
   const rowSpl = selectedKey ? splByKey.get(selectedKey) : undefined;
-  const spl = fetchedSpl ?? (rowSpl && rowSpl !== "error" ? rowSpl : null);
-  const splPending = reading("spl") && (rowSpl === undefined || rowSpl === "error");
+  const spl = ofOpen(openSpl) ?? (rowSpl && rowSpl !== "error" ? rowSpl : null);
+  const splPending = openSpl.value === null && (rowSpl === undefined || rowSpl === "error");
 
   // Live also while the open detail is an attendance-only record (no timeline
   // yet) — `detail` stays null for that branch, so its liveness comes from
@@ -959,59 +932,58 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     [nowTick, zone, planTimes],
   );
 
-  /** Which of the selected service's own reads FAILED. Cleared with every new
-   *  selection or reload; the effect's `cancelled` stops a read for the
-   *  previous service from landing its failure on this one. */
+  /** Which of the selected service's own reads FAILED with nothing of its record on
+   *  screen. Cleared with every new selection. */
   const { failed: detailFailed, fail: failDetail, clear: clearDetail } = useFailedReads<DetailRead>("history");
-  useResyncOn([selectedKey, reloadKey], () => clearDetail());
 
   // Synchronous, so the panel clears in the same render the selection does —
   // it never shows the previous service's numbers under an empty selection, nor
   // under the next service while that one's reads are still in flight (a merge
-  // moves straight from one service to another). The answers go with the
-  // records: opening the same service again is a new read, not the last one's.
+  // moves straight from one service to another). Opening the same service again
+  // is a new read, not the last one's.
   useResyncOn([selectedKey], () => {
-    setDetail(null);
-    setAttendance(null);
-    setSpl(null);
-    setReadFor(NO_READS_ANSWERED);
+    clearDetail();
+    openRecord.set(null);
+    openAttendance.set(null);
+    openSpl.set(null);
     setEditingFor(null);
     setMergingFor(null);
     setMergeTarget("");
     setItemTimeDraft({});
   });
 
+  const readOpen = useLatestRef((key: string) => {
+    // A failed read is not a service with nothing recorded: it is named, on a
+    // [history] line and on the card it starved. A read again that fails leaves
+    // what the last one drew, and only /log says it. `closes`: a record on screen
+    // that this read no longer finds was deleted or merged away elsewhere, unheard,
+    // and the page goes back to the list as it does on the removal push.
+    const read = <T extends { serviceKey: string }>(live: LiveList<T>, which: DetailRead, what: string, channel: "serviceTimeline:get" | "attendance:getHistory" | "spl:getHistory", closes: boolean) => {
+      const n = live.beginAfterReturn();
+      invoke<T | null>(channel, { serviceKey: key })
+        .then((rec) => {
+          const rows = live.answer(n, rec ? [rec] : []);
+          if (!rows) return;
+          clearDetail(which);
+          if (closes && !rows.some((r) => r.serviceKey === key)) setSelectedKey(null);
+        })
+        .catch((err: unknown) => {
+          if (live.keepRows(n)) logReadFailure("history", `${what} for ${key}`, err);
+          else if (live.answer(n, null)) failDetail(which, `${what} for ${key}`, err);
+        });
+    };
+    read(openRecord, "record", "the service record", "serviceTimeline:get", detail !== null);
+    read(openAttendance, "attendance", "the attendance", "attendance:getHistory", attendance !== null);
+    read(openSpl, "spl", "the sound", "spl:getHistory", false);
+  });
   useEffect(() => {
-    if (!selectedKey) return;
-    let cancelled = false;
-    // A failed read is not a service with nothing recorded. Each one is still
-    // emptied, so the previous service's data never shows under this one, and
-    // is named: on a [history] line, and on the card it starved.
-    const failed = (read: DetailRead, what: string, empty: () => void) => (err: unknown) => {
-      if (cancelled) return;
-      empty();
-      failDetail(read, `${what} for ${selectedKey}`, err);
-    };
-    const answered = (read: DetailRead) => () => {
-      if (!cancelled) setReadFor((r) => ({ ...r, [read]: selectedKey }));
-    };
-    invoke<ServiceTimeline | null>("serviceTimeline:get", { serviceKey: selectedKey })
-      .then((d) => !cancelled && setDetail(d))
-      .catch(failed("record", "the service record", () => setDetail(null)))
-      .finally(answered("record"));
-    // Best-effort: pull the matching attendance + SPL records for the full report.
-    invoke<ServiceAttendance | null>("attendance:getHistory", { serviceKey: selectedKey })
-      .then((a) => !cancelled && setAttendance(a))
-      .catch(failed("attendance", "the attendance", () => setAttendance(null)))
-      .finally(answered("attendance"));
-    invoke<ServiceSplHistory | null>("spl:getHistory", { serviceKey: selectedKey })
-      .then((s) => !cancelled && setSpl(s))
-      .catch(failed("spl", "the sound", () => setSpl(null)))
-      .finally(answered("spl"));
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedKey, reloadKey, failDetail]);
+    if (selectedKey) readOpen.current(selectedKey);
+  }, [selectedKey, reloadKey, readOpen]);
+
+  // The rows' sound, the open service and the baptisms are read again when the
+  // stream returns from a drop; the lists are, inside useHistoryLists.
+  const anyFailed = useLatestRef(detailFailed.size > 0 || baptismsFailed.size > 0 || [...splByKey.values()].includes("error"));
+  useStreamReturn(true, anyFailed, () => setReloadKey((k) => k + 1));
 
   // Baptism sessions — loaded for the whole page, not scoped to one
   // selection: the All-services LIST needs them too, to say how many were
@@ -1019,8 +991,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // service's own Baptisms card uses, so a row's count and that service's
   // page can never disagree — see linkBaptisms.ts).
   //
-  // Refetched on reloadKey (a Rebuild from raw done ON THIS PAGE), on
-  // selectedKey changing (opening a service is exactly the moment its own
+  // Refetched on reloadKey (a Rebuild from raw done ON THIS PAGE, or the stream
+  // back from a drop), on selectedKey changing (opening a service is exactly the moment its own
   // just-finished session needs to be current — a page left open through a
   // live baptism session used to show it only after a full reload, since the
   // fetch ran once and never again), and on a session finishing or a Rebuild
@@ -1033,7 +1005,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   //
   // A failure is not a baptism-free month. Failed through the same
   // useFailedReads pair the page's other loads use, so the list says so
-  // once, and a service's own Baptisms card says its read failed.
+  // once, and a service's own Baptisms card says its read failed. Sessions
+  // already drawn stay, and only /log says it.
+  const drawnBaptisms = useLatestRef(baptisms);
   useEffect(() => {
     let cancelled = false;
     function fetchBaptisms() {
@@ -1045,6 +1019,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         })
         .catch((err: unknown) => {
           if (cancelled) return;
+          if (drawnBaptisms.current) return logReadFailure("history", "the baptism sessions", err);
           setBaptisms([]);
           noteFailure("baptisms", "the baptism sessions", err);
         });
@@ -1057,7 +1032,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       cancelled = true;
       unsubscribe();
     };
-  }, [reloadKey, selectedKey, noteFailure, noteLoaded]);
+  }, [reloadKey, selectedKey, noteFailure, noteLoaded, drawnBaptisms]);
 
   // The calendar and the day list are GLOBAL — every service type, so you can
   // navigate to any of them. Nothing on this page scopes to one type any more:
@@ -1140,9 +1115,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // The keys asked for since the last reload. The month's key list grows as
   // the page's reads land — the timeline list's rows, then the attendance
   // list's own — and asking for the whole month each time it did fetched
-  // every record on it twice. A reload (a rebuild or merge on this page) asks
-  // again for everything; a key whose read failed is asked again the next
-  // time the list changes, as paging to another month and back always did.
+  // every record on it twice. A reload (a rebuild or merge on this page, or the
+  // stream back from a drop) asks again for everything; a key whose read failed
+  // is asked again the next time the list changes, as paging to another month and
+  // back always did.
   const splAsked = useRef({ reloadKey, keys: new Set<string>() });
   useEffect(() => {
     if (splAsked.current.reloadKey !== reloadKey) splAsked.current = { reloadKey, keys: new Set() };
@@ -1175,7 +1151,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       for (const [k, v] of current) if (v === "error") asked.keys.delete(k);
       setSplByKey((prev) => {
         const next = new Map(prev);
-        for (const [k, v] of current) next.set(k, v);
+        // A level already drawn outlives a read again that failed.
+        for (const [k, v] of current) if (v !== "error" || prev.get(k) === undefined) next.set(k, v);
         return next;
       });
     });
@@ -1316,7 +1293,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     async function copyServiceReport() {
       // The page opens before the attendance and sound are read, and a report
       // copied then would leave them out without saying so.
-      if (reading("attendance") || splPending) {
+      if (openAttendance.value === null || splPending) {
         toast.info("This service is still loading — copy the report once its charts appear");
         return;
       }
@@ -1345,8 +1322,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       // calendar had rolled past the app's, and the stamps it sent back moved
       // the whole service a day.
       setEditZone(zone);
-      setEditStart(toZonedTimeInput(det.startedAt, zone));
-      setEditEnd(toZonedTimeInput(det.endedAt, zone));
+      const filled = { start: toZonedTimeInput(det.startedAt, zone), end: toZonedTimeInput(det.endedAt, zone) };
+      setEditFilled(filled);
+      setEditStart(filled.start);
+      setEditEnd(filled.end);
       setItemTimeDraft({}); // rows render from the record until they are typed in
       setMergingFor(null);
       setEditingFor(det.serviceKey);
@@ -1379,11 +1358,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       if (!stillOn(key, trim ? "Trim" : "Times")) return;
       const z = editZone;
       const recordedStart = Date.parse(det.startedAt);
-      const startedAt = editStart !== toZonedTimeInput(det.startedAt, z)
+      const startedAt = editStart !== editFilled.start
         ? fromZonedTimeInput(editStart, recordedStart, z)
         : undefined;
       const startMs = startedAt ? Date.parse(startedAt) : recordedStart;
-      const endedAt = editEnd !== toZonedTimeInput(det.endedAt, z)
+      const endedAt = editEnd !== editFilled.end
         ? fromZonedTimeInput(editEnd, Number.isFinite(startMs) ? startMs + HALF_DAY_MS : Date.parse(det.endedAt ?? ""), z)
         : undefined;
       if (!startedAt && !endedAt) {
@@ -1554,7 +1533,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         "service-timeline:history",
         () => invoke<ServiceTimeline>("history:setItemTimes", { serviceKey: key, ...run }),
         (saved) => {
-          if (saved?.serviceKey === key && Array.isArray(saved.items) && selectedKeyRef.current === key) setDetail(saved);
+          if (saved?.serviceKey === key && Array.isArray(saved.items) && selectedKeyRef.current === key) openRecord.set((prev) => upsertByServiceKey(prev ?? [], saved));
         },
       );
     }
@@ -1926,7 +1905,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
             <AttendanceDetail detail={attendance} timeline={detail} />
           ) : detailFailed.has("attendance") ? (
             <ErrorNote>Couldn't load the attendance for this service.</ErrorNote>
-          ) : reading("attendance") ? (
+          ) : openAttendance.value === null ? (
             <ChartLoading what="attendance" />
           ) : (
             <p className="text-caption1 text-fg-muted">No attendance recorded for this service.</p>
@@ -1998,7 +1977,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // ── Detail: opened, with nothing to draw yet — a service still arriving,
   // whose attendance is all it has, or one the list does not hold. A key
   // nothing answers for still falls through to the list.
-  if (selectedKey && (reading("record") || reading("attendance"))) {
+  if (selectedKey && (openRecord.value === null || openAttendance.value === null)) {
     return <ServiceLoading onBack={() => setSelectedKey(null)} />;
   }
 

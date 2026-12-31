@@ -534,6 +534,12 @@ service open on that record goes back to the list. The sound line on Trends and
 on Home's Recent services follows a service that starts, finishes, is edited or
 is deleted the same way.
 
+A page that lost its live connection reads the lists, the month's sound and the
+open service again a moment after the connection returns, so what changed
+meanwhile shows without a reload. Times being typed are kept. A read that fails
+then leaves what is on screen as it was, with a `[history] could not read …` line
+in the log.
+
 A service opens the moment its row is clicked. The header, the rundown and, for
 the visible month, the sound come from the records the list already read, and
 the page's own reads replace them as they land; only the attendance chart waits
