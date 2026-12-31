@@ -121,6 +121,8 @@ export interface ImportPlan {
   /** Identical services, not open, missing a raw file here that the archive
    *  holds (a raw write that failed): an import in any mode brings each in. */
   identicalMissingFiles: number;
+  /** Merges made here whose two services are again the archive's: an import looks at the raw files they moved (removeMergedFiles). */
+  mergesToSettle: number;
   newBaptismSessions: number;
 }
 
@@ -213,8 +215,7 @@ export interface ImportResult {
    *  marks a failed write over a file this machine already had, which keeps
    *  its own copy; one without it is missing here. Empty on a clean import. */
   rawFilesFailed: { file: string; reason: string; stopped?: true; keptHere?: true }[];
-  /** Raw files a merge here had moved into a service this import set to the
-   *  archive's, kept as their rows were not proved to be elsewhere (removeMergedFiles). */
+  /** Raw files a merge moved into a service that is the archive's again, kept as their rows were not proved to be elsewhere. */
   mergedFilesKept: MergedFileKept[];
   /** Readers that could not be told of rows recorded while the import held a
    *  folder and written when it let go, as `<folder> (<source>)`, each on an
@@ -675,6 +676,7 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
     if (!differs(s.serviceKey) && !open && (await lacksARawFile(bundle.files, s, isHere))) missingFiles.add(s.serviceKey);
   }
   const identicalMissingFiles = missingFiles.size;
+  const same = (key: string) => present.some((s) => s.serviceKey === key) && !differs(key) && !openServices.some((o) => o.serviceKey === key);
 
   return {
     manifest,
@@ -683,6 +685,7 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
     differingServices: present.filter((s) => differs(s.serviceKey)),
     openServices,
     identicalMissingFiles,
+    mergesToSettle: [...(await finishedMerges())].filter(([key, into]) => same(key) && into.some((t) => same(t.serviceKey))).length,
     // Counting those of an open service: whether it is left out depends on the
     // mode, so the panel takes each one's newBaptismSessions off.
     newBaptismSessions: freshSessions.length,
@@ -748,10 +751,7 @@ function leftOutBecause(s: LeftOutService): string {
         "so none of it was imported; import the archive again after that."
       );
     case "merged":
-      return (
-        `it was merged into ${s.into.serviceKey} on this machine.` +
-        (s.notHere === null ? " Whether the archive holds readings of it that are not here is not known." : s.notHere > 0 ? ` The archive holds ${s.notHere} reading(s) of it that are not here.` : "")
-      );
+      return `it was merged into ${s.into.serviceKey} on this machine.${s.notHere === null ? " Whether the archive holds readings of it that are not here is not known." : s.notHere > 0 ? ` The archive holds ${s.notHere} reading(s) of it that are not here.` : ""}`;
   }
 }
 
@@ -1201,8 +1201,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     else if (isTouched) await writeRecords(s);
   }
   // As the archive has it: written whole by this import, or found so (by one that stopped).
-  const failed = new Set(rawFilesFailed.map((f) => path.dirname(f.file)));
-  const unfinished = (s: ArchiveServiceMeta) => leftOut.has(s.serviceKey) || stoppedKeys.has(s.serviceKey) || failed.has(serviceDirName(s.serviceKey, s.serviceDate));
+  const unfinished = (s: ArchiveServiceMeta) => leftOut.has(s.serviceKey) || stoppedKeys.has(s.serviceKey) || rawFilesFailed.some((f) => path.dirname(f.file) === serviceDirName(s.serviceKey, s.serviceDate));
   const asArchived = new Map(services.filter((s) => !unfinished(s) && (isNew(s.serviceKey) || replace.has(s.serviceKey) || !contentDiffers(s.serviceKey))).map((s) => [s.serviceKey, s]));
   const mergedFilesKept = await removeMergedFiles(asArchived, inArchive);
   // A service whose recording opened since the plan, and that this import has

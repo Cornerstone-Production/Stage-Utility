@@ -60,8 +60,9 @@ interface ImportPlan {
   /** Services the import would leave out: `inEveryMode` ones whatever the
    *  choice, the rest under some (leftOutNow). */
   openServices?: (LeftOut & { inEveryMode?: boolean })[];
-  /** Identical services missing a raw file here, which an import brings in. */
+  /** Identical services missing a raw file here, which an import brings in; and merges whose moved files it looks at. */
   identicalMissingFiles?: number;
+  mergesToSettle?: number;
   newBaptismSessions: number;
 }
 
@@ -238,6 +239,7 @@ export function DataArchivePanel() {
         body.replaced.length > 0 && `replaced ${body.replaced.length}`,
         (body.filled?.length ?? 0) > 0 && `brought in the missing raw files of ${plural(body.filled!.length, "service")}`,
         (body.baptismSessionsAdded ?? 0) > 0 && `added ${plural(body.baptismSessionsAdded!, "baptism session")}`,
+        settling > 0 && `checked the raw files of ${plural(settling, "earlier merge")}`,
       ].filter(Boolean);
       // A raw-file failure does not abort the import — the summary records are
       // already applied — but it must not read as a clean success either. On a
@@ -377,9 +379,10 @@ export function DataArchivePanel() {
   const affected = choice === "skip" ? 0 : replacing.length;
   const newKeys = new Set(pending?.plan.newServices.map((s) => s.serviceKey));
   const missingFiles = pending?.plan.identicalMissingFiles ?? 0;
+  const settling = pending?.plan.mergesToSettle ?? 0;
   // A left-out service's sessions are left out with it.
   const sessionsAdded = (pending?.plan.newBaptismSessions ?? 0) - leftOutNow.reduce((n, o) => n + (o.newBaptismSessions ?? 0), 0);
-  const willChange = fresh + affected + missingFiles + Math.max(0, sessionsAdded);
+  const willChange = fresh + affected + missingFiles + settling + Math.max(0, sessionsAdded);
 
   return (
     <FieldSet flat data-setting-id="data-archive">
@@ -420,6 +423,7 @@ export function DataArchivePanel() {
                 {identical > 0 && ` ${plural(identical, "service")} already here and unchanged.`}
                 {missingFiles > 0 &&
                   ` ${plural(missingFiles, "service here is", "services here are")} missing raw files; importing brings them in.`}
+                {settling > 0 && ` ${plural(settling, "earlier merge")} left raw files that may show twice; importing checks them.`}
                 {sessionsAdded > 0 && ` ${plural(sessionsAdded, "baptism session")} would be added.`}
               </span>
 
@@ -465,6 +469,7 @@ export function DataArchivePanel() {
                       fresh > 0 && `Add ${fresh}`,
                       affected > 0 && `${choice === "merge" ? "merge" : "replace"} ${affected}`,
                       missingFiles > 0 && `fill in ${missingFiles}`,
+                      settling > 0 && "check raw files",
                       // After a count of services, the sessions name themselves; alone, they are added.
                       sessionsAdded > 0 && `${fresh > 0 || affected > 0 || missingFiles > 0 ? "" : "add "}${plural(sessionsAdded, "baptism session")}`,
                     ]

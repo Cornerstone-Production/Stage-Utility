@@ -293,8 +293,9 @@ forgets the merge. The log says what went and where its rows are:
 On any doubt the file stays, whole: a row of it that is nowhere else, a file that does not
 read, a service in between that the archive lacks. The screen then says `Kept 1 raw file
 merged into "Morning" earlier, so 12 readings may show twice`, and an `[archive] import:
-kept` line for each says why. If a file could not be read or removed, import the archive
-again. Nothing else in an import deletes a raw file.
+kept` line for each says why. While one is kept, or after an import that was cut short,
+choosing the same archive again offers **Check raw files**, which goes over them once
+more. Nothing else in an import deletes a raw file.
 
 A merge gives files new numbers, so an archive can hold a raw file this machine has under
 another name, or in another service: `spl.101.csv` of a service merged on another server,

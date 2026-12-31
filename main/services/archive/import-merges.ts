@@ -10,7 +10,7 @@ import { replyText } from "../reply-error.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { syncDirectory } from "../write-queue.js";
 import type { ArchiveServiceMeta } from "./archive-bundle.js";
-import { archiveRoot, serviceDirName, serviceDirPath } from "./archive-paths.js";
+import { archiveRoot, serviceDirPath } from "./archive-paths.js";
 import { ARCHIVE_SOURCES, isRawFile, RawRows, rawTexts, rolledFiles, rollIndex } from "./archive-rows.js";
 import type { UnpackedArchive } from "./archive-unzip.js";
 import { finishedMerges, mergedInto, setMark } from "./merge-marks.js";
@@ -49,10 +49,9 @@ export async function heldInAnother(services: ArchiveServiceMeta[], files: Unpac
 }
 
 /**
- * The one recording of its date here that has every row of this numbered file of a
- * service here already, under another name or as another recording. Null when none has,
- * and for any other file. `writtenOver`: a file this import replaces, so its rows are not
- * counted on to stay. Throws when a file here cannot be read.
+ * The one recording of its date here that has every row of this numbered file of a service
+ * here, under any name. Null when none has, and for any other file. `writtenOver`: a file this
+ * import replaces, so its rows may not stay. Throws when a file here cannot be read.
  */
 export async function rowsAlreadyIn(name: string, s: ArchiveServiceMeta, files: UnpackedArchive, here: ServicesHere, writtenOver = (_serviceKey: string, _name: string) => false): Promise<string | null> {
   const base = ARCHIVE_SOURCES.find((b) => isRawFile(path.basename(name), b));
@@ -67,12 +66,8 @@ export async function rowsAlreadyIn(name: string, s: ArchiveServiceMeta, files: 
 
 /** The text of each raw file of `base` the archive holds for `s`. */
 async function archivedTexts(s: ArchiveServiceMeta, files: UnpackedArchive, base: string): Promise<string[]> {
-  const out: string[] = [];
-  if (s.dir === null) return out;
-  for (const name of files.names()) {
-    if (name.startsWith(`archive/${s.dir}/`) && isRawFile(path.basename(name), base)) out.push(new TextDecoder().decode(await files.read(name)));
-  }
-  return out;
+  const names = [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`) && isRawFile(path.basename(name), base));
+  return Promise.all(names.map(async (name) => new TextDecoder().decode(await files.read(name))));
 }
 
 /** A merged-in raw file (`<folder>/spl.101.csv`) an import kept in a recording it set to the archive's. */
@@ -99,12 +94,11 @@ export async function removeMergedFiles(asArchived: ReadonlyMap<string, ArchiveS
   const out: MergedFileKept[] = [];
   const needed = new Set<string>(); // whose marks stay: these, and those they lead through
   const need = (from: string[]) => from.forEach((key) => [key, ...merges.get(key)!.map((t) => t.serviceKey)].forEach((at) => needed.add(at)));
-  const folderOf = (s: ArchiveServiceMeta) => serviceDirName(s.serviceKey, s.serviceDate);
-  const dirOf = (s: ArchiveServiceMeta) => path.join(archiveRoot(), folderOf(s));
+  const dirOf = (s: ArchiveServiceMeta) => serviceDirPath(s.serviceKey, s.serviceDate);
   for (const base of ARCHIVE_SOURCES) {
     const isExtra = (s: ArchiveServiceMeta, name: string) => rollIndex(name, base) >= FIRST_MERGED && !inArchive(s.serviceKey, name);
     /** Each file not settled yet; `from`: the merged-away recordings it may be from, here or not; `holder`: the one that came back with every row of it. */
-    const open: (Omit<MergedFileKept, "reason"> & { folder: string; from: string[]; text: string; holder?: string })[] = [];
+    const open: (Omit<MergedFileKept, "reason"> & { from: string[]; text: string; holder?: string })[] = [];
     for (const s of asArchived.values()) {
       const from = [...merges.keys()].filter((key) => merges.get(key)!.some((t) => t.serviceKey === s.serviceKey));
       const names = await rolledFiles(dirOf(s), base).catch((err: unknown) => {
@@ -112,7 +106,7 @@ export async function removeMergedFiles(asArchived: ReadonlyMap<string, ArchiveS
         return need(from), [];
       });
       for (const name of names.filter((n) => isExtra(s, n))) {
-        open.push({ file: path.join(folderOf(s), name), serviceKey: s.serviceKey, label: s.label ?? null, twice: null, folder: folderOf(s), from, text: "" });
+        open.push({ file: path.relative(archiveRoot(), path.join(dirOf(s), name)), serviceKey: s.serviceKey, label: s.label ?? null, twice: null, from, text: "" });
       }
     }
     const keep = (f: (typeof open)[number], reason: string) => {
@@ -124,7 +118,7 @@ export async function removeMergedFiles(asArchived: ReadonlyMap<string, ArchiveS
     };
     const back = [...asArchived.values()].filter((a) => open.some((f) => f.from.includes(a.serviceKey)));
     try {
-      await sampleArchive.withHold([...open.map((f) => f.folder), ...back.map(folderOf)], async () => {
+      await sampleArchive.withHold([...open.map((f) => path.dirname(f.file)), ...back.map((a) => path.basename(dirOf(a)))], async () => {
         const own = new Map<string, RawRows>();
         for (const a of back) {
           await syncRows(dirOf(a), base);

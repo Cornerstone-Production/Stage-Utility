@@ -14,7 +14,7 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 tempDataDir("archive-merge-restart-", { home: true });
 
 const { WRITES, at, dirOf, errno, marksOnDisk, merge, onFsCall, recorded, recordsOf, rowsIn } = await import("../fixtures/merge-pair.js");
-const { exportArchive, importArchive } = await import("./archive-bundle.js");
+const { exportArchive, importArchive, inspectArchive } = await import("./archive-bundle.js");
 const { setMark } = await import("./merge-marks.js");
 const { holdLimits } = await import("./sample-archive.js");
 const { attendanceStore } = await import("../attendance-store.js");
@@ -96,6 +96,11 @@ for (const mode of ["skip", "merge", "replace"] as const) {
         for (const [land, dead] of a === "a" ? ([[false, true]] as const) : ([[false, false], [true, false], [false, true]] as const)) {
           await merged(a, "t");
           if ((await run(n, land, dead)) === "threw") threw++;
+          // The page has an import to press unless all is as it should be: with nothing new,
+          // different or missing it shows none, and rows in both services would stay there.
+          const plan = await inspectArchive(zip);
+          const offered = plan.newServices.length + plan.differingServices.length + plan.identicalMissingFiles + plan.mergesToSettle;
+          if (offered === 0) assert.deepEqual([await ended(a, "t"), await marksOnDisk()], [want, marks], `${calls[n]}: nothing to press`);
           said.lines.length = 0;
           await importArchive(zip, { mode });
           assert.deepEqual([await ended(a, "t"), await marksOnDisk()], [want, marks], `${calls[n]} ${land ? "made, then failed" : "failed"}${dead ? ", and all after it" : ""}`);

@@ -292,6 +292,17 @@ for (const [what, services, said] of [
   });
 }
 
+test("an earlier merge whose raw files are still to be checked offers the import, though every service is here and unchanged", async () => {
+  stubWith({ ...PLAN, newServices: [], differingServices: [], identicalServices: PLAN.differingServices, mergesToSettle: 1 }, { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null });
+  await pickFile();
+  assert.match(pageText(), /1 earlier merge left raw files that may show twice; importing checks them\./);
+  fireEvent.click(within(page).getByRole("button", { name: "Check raw files" }));
+  await settle();
+  await settle();
+  assert.deepEqual(imports(), ["skip"]);
+  assert.match(bodyText(), /Import done: checked the raw files of 1 earlier merge\./);
+});
+
 const keptFile = (label: string | null, twice: number | null) => ({ file: "x/spl.101.csv", serviceKey: "k", label, twice, reason: "why" });
 for (const [what, mergedFilesKept, said] of [
   ["one", [keptFile("Morning", 12)], 'Kept 1 raw file merged into "Morning" earlier, so 12 readings may show twice; the server log says why.'],

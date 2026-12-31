@@ -16,7 +16,7 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 tempDataDir("archive-merge-replace-", { home: true });
 
 const { DATE, at, ctx, dirOf, errno, filesIn: everyFile, marksOnDisk, merge, onFsCall, recorded, recordsOf, rowsIn } = await import("../fixtures/merge-pair.js");
-const { buildArchive, importArchive } = await import("./archive-bundle.js");
+const { buildArchive, importArchive, inspectArchive } = await import("./archive-bundle.js");
 const { markOf, mergeMarks, setMark } = await import("./merge-marks.js");
 const { holdLimits, sampleArchive } = await import("./sample-archive.js");
 const { deleteServiceRecords } = await import("../history-edit.js");
@@ -54,6 +54,8 @@ for (const a of ["a", "z"]) {
     assert.deepEqual(rows.map((r) => r.length), [8, 8]);
     await merged(a, "t");
     assert.equal((await rowsIn("t")).length, 16);
+    // Nothing has come back yet, for this archive or for one made since the merge.
+    for (const file of [zip, await buildArchive()]) assert.equal((await inspectArchive(file)).mergesToSettle, 0);
     for (let run = 0; run < 2; run++) {
       said.lines.length = 0;
       const done = await importArchive(zip, { mode: "replace" });
@@ -169,9 +171,11 @@ for (const { what, change, mode = "replace", fails, notIts, kept } of CASES) {
     assert.deepEqual(said.matching("import: kept"), kept.map(([name, , reason]) => `[archive] import: kept ${folder("t")}/${name}, which a merge here had moved in and the archive does not have: ${reason}`));
     assert.deepEqual(said.matching("import: removed"), []);
     if (!fails) return;
-    // What failed is settled by the same import again.
+    // What failed is settled by the same import again, which the page offers.
+    assert.equal((await inspectArchive(zip)).mergesToSettle, 1);
     const next = await importArchive(zip, { mode });
     assert.deepEqual([next.mergedFilesKept, Object.keys(await filesIn("a", "t")), await marksOnDisk()], [[], ["a/spl.csv", "t/spl.csv"], []]);
+    assert.equal((await inspectArchive(zip)).mergesToSettle, 0);
   });
 }
 
