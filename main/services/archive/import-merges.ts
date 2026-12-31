@@ -30,22 +30,37 @@ export interface HeldInAnother {
 export async function heldInAnother(services: ArchiveServiceMeta[], files: UnpackedArchive, here: ServicesHere, merging: ReadonlySet<string>) {
   const out = new Map<string, HeldInAnother & { serviceKey: string; serviceDate: string; label: string | null }>();
   for (const s of services) {
-    const target = out.has(s.serviceKey) ? null : (await mergedInto(s.serviceKey, (key) => here.has(key)))?.serviceKey;
+    if (out.has(s.serviceKey)) continue;
+    const target = (await mergedInto(s.serviceKey, (key) => here.has(key)))?.serviceKey;
     if (!target) continue;
+    const { serviceDate, label } = here.get(target)!;
     // Part-way through a merge of its own, the target's rows are in two folders.
-    let notHere = merging.has(target) ? null : 0;
-    try {
-      for (const base of notHere === null ? [] : ARCHIVE_SOURCES) {
-        const theirs = await archivedTexts(s, files, base);
-        if (theirs.length > 0) notHere! += (await new RawRows(await rawTexts(serviceDirPath(target, here.get(target)!.serviceDate), base)).compare(theirs)).missing;
-      }
-    } catch (err) {
-      notHere = null;
+    const notHere = merging.has(target) ? null : await countNotIn(serviceDirPath(target, serviceDate), s, files).catch((err: unknown) => {
       console.warn(`[archive] import: could not compare the archive's ${scrub(s.serviceKey)} with ${scrub(target)}: ${scrubCause(errorMessage(err))}`);
-    }
-    out.set(s.serviceKey, { serviceKey: s.serviceKey, serviceDate: s.serviceDate, label: s.label ?? null, reason: "merged", into: { serviceKey: target, label: here.get(target)!.label }, notHere });
+      return null;
+    });
+    const service = { serviceKey: s.serviceKey, serviceDate: s.serviceDate, label: s.label ?? null };
+    out.set(s.serviceKey, { ...service, reason: "merged", into: { serviceKey: target, label }, notHere });
   }
   return out;
+}
+
+/** How many of the raw rows the archive holds for `s` are not in the folder `dir`, counting copies. */
+async function countNotIn(dir: string, s: ArchiveServiceMeta, files: UnpackedArchive): Promise<number> {
+  let count = 0;
+  for (const base of ARCHIVE_SOURCES) {
+    const theirs = await archivedTexts(s, files, base);
+    if (theirs.length === 0) continue;
+    const ours = new RawRows(await rawTexts(dir, base));
+    count += (await ours.compare(theirs)).missing;
+  }
+  return count;
+}
+
+/** The text of each raw file of `base` the archive holds for `s`. */
+async function archivedTexts(s: ArchiveServiceMeta, files: UnpackedArchive, base: string): Promise<string[]> {
+  const names = [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`) && isRawFile(path.basename(name), base));
+  return Promise.all(names.map(async (name) => new TextDecoder().decode(await files.read(name))));
 }
 
 /**
@@ -53,21 +68,20 @@ export async function heldInAnother(services: ArchiveServiceMeta[], files: Unpac
  * here, under any name. Null when none has, and for any other file. `writtenOver`: a file this
  * import replaces, so its rows may not stay. Throws when a file here cannot be read.
  */
-export async function rowsAlreadyIn(name: string, s: ArchiveServiceMeta, files: UnpackedArchive, here: ServicesHere, writtenOver = (_serviceKey: string, _name: string) => false): Promise<string | null> {
-  const base = ARCHIVE_SOURCES.find((b) => isRawFile(path.basename(name), b));
-  if (!base || rollIndex(path.basename(name), base) === 1 || !here.has(s.serviceKey)) return null;
+export async function rowsAlreadyIn(
+  name: string, s: ArchiveServiceMeta, files: UnpackedArchive, here: ServicesHere,
+  writtenOver = (_serviceKey: string, _name: string) => false,
+): Promise<string | null> {
+  const leaf = path.basename(name);
+  const base = ARCHIVE_SOURCES.find((b) => isRawFile(leaf, b));
+  if (!base || rollIndex(leaf, base) === 1 || !here.has(s.serviceKey)) return null;
   const text = new TextDecoder().decode(await files.read(name));
   for (const [key, { serviceDate }] of here) {
     if (serviceDate !== s.serviceDate) continue;
-    if (await new RawRows(await rawTexts(serviceDirPath(key, serviceDate), base, (file) => writtenOver(key, file))).holds([text])) return key;
+    const ours = new RawRows(await rawTexts(serviceDirPath(key, serviceDate), base, (file) => writtenOver(key, file)));
+    if (await ours.holds([text])) return key;
   }
   return null;
-}
-
-/** The text of each raw file of `base` the archive holds for `s`. */
-async function archivedTexts(s: ArchiveServiceMeta, files: UnpackedArchive, base: string): Promise<string[]> {
-  const names = [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`) && isRawFile(path.basename(name), base));
-  return Promise.all(names.map(async (name) => new TextDecoder().decode(await files.read(name))));
 }
 
 /** A merged-in raw file (`<folder>/spl.101.csv`) an import kept in a recording it set to the archive's. */
@@ -80,6 +94,17 @@ export interface MergedFileKept {
   reason: string;
 }
 
+/** A merged-in file that is not removed yet, and not said to be kept. */
+interface MergedFile extends Omit<MergedFileKept, "reason"> {
+  /** The merged-away recordings it may be from, here or not. */
+  from: string[];
+  text: string;
+  /** The one of them that came back with every row of it. */
+  holder: string | null;
+}
+
+const dirOf = (s: ArchiveServiceMeta) => serviceDirPath(s.serviceKey, s.serviceDate);
+
 /**
  * THE ONE STEP THAT DELETES A RAW FILE. Setting T to the archive's leaves the files a
  * merge had moved into it, whose rows are A's again. Such a file goes only when finished
@@ -90,75 +115,112 @@ export interface MergedFileKept {
  * A mark goes last, once no file left could still be its source's.
  */
 export async function removeMergedFiles(asArchived: ReadonlyMap<string, ArchiveServiceMeta>, inArchive: (serviceKey: string, name: string) => boolean): Promise<MergedFileKept[]> {
-  const merges = await finishedMerges();
-  const out: MergedFileKept[] = [];
-  const needed = new Set<string>(); // whose marks stay: these, and those they lead through
-  const need = (from: string[]) => from.forEach((key) => [key, ...merges.get(key)!.map((t) => t.serviceKey)].forEach((at) => needed.add(at)));
-  const dirOf = (s: ArchiveServiceMeta) => serviceDirPath(s.serviceKey, s.serviceDate);
+  /** Each merged-away recording, with itself first and then those its marks lead to. */
+  const chains = new Map([...(await finishedMerges())].map(([key, into]) => [key, [key, ...into.map((t) => t.serviceKey)]]));
+  const kept: MergedFileKept[] = [];
+  /** The recordings whose marks stay: a file left may be from one, or have come through it. */
+  const needed = new Set<string>();
+  const need = (from: string[]) => from.flatMap((key) => chains.get(key)!).forEach((key) => needed.add(key));
+
   for (const base of ARCHIVE_SOURCES) {
-    const isExtra = (s: ArchiveServiceMeta, name: string) => rollIndex(name, base) >= FIRST_MERGED && !inArchive(s.serviceKey, name);
-    /** Each file not settled yet; `from`: the merged-away recordings it may be from, here or not; `holder`: the one that came back with every row of it. */
-    const open: (Omit<MergedFileKept, "reason"> & { from: string[]; text: string; holder?: string })[] = [];
-    for (const s of asArchived.values()) {
-      const from = [...merges.keys()].filter((key) => merges.get(key)!.some((t) => t.serviceKey === s.serviceKey));
-      const names = await rolledFiles(dirOf(s), base).catch((err: unknown) => {
-        console.warn(`[archive] import: could not look for files a merge here had moved into ${scrub(s.serviceKey)}: ${scrubCause(errorMessage(err))}`);
-        return need(from), [];
-      });
-      const twice = from.length > 0 && !(await Promise.all(from.map((key) => mergedInto(key)))).includes(null) ? 0 : null; // 0: they are nowhere else
-      for (const name of names.filter((n) => isExtra(s, n))) open.push({ file: path.relative(archiveRoot(), path.join(dirOf(s), name)), serviceKey: s.serviceKey, label: s.label ?? null, twice, from, text: "" });
-    }
-    const keep = (f: (typeof open)[number], reason: string) => {
-      if (!open.includes(f)) return; // said already, when the work was stopped
-      open.splice(open.indexOf(f), 1);
-      out.push({ file: f.file, serviceKey: f.serviceKey, label: f.label, twice: f.twice, reason });
+    /** A file this step may take: so never one whose rows are counted on. */
+    const mayGo = (s: ArchiveServiceMeta, name: string) => rollIndex(name, base) >= FIRST_MERGED && !inArchive(s.serviceKey, name);
+    const open = new Set<MergedFile>();
+    const keep = (f: MergedFile, reason: string) => {
+      if (!open.delete(f)) return; // said already, when the work was stopped
+      kept.push({ file: f.file, serviceKey: f.serviceKey, label: f.label, twice: f.twice, reason });
       console.warn(`[archive] import: kept ${scrub(f.file)}, which a merge here had moved in and the archive does not have: ${scrub(reason, 400)}`);
       need(f.from);
     };
-    const back = [...asArchived.values()].filter((a) => open.some((f) => f.from.includes(a.serviceKey)));
+
+    for (const s of asArchived.values()) {
+      const from = [...chains.keys()].filter((key) => key !== s.serviceKey && chains.get(key)!.includes(s.serviceKey));
+      let names: string[] = [];
+      try {
+        names = await rolledFiles(dirOf(s), base);
+      } catch (err) {
+        console.warn(`[archive] import: could not look for files a merge here had moved into ${scrub(s.serviceKey)}: ${scrubCause(errorMessage(err))}`);
+        need(from);
+      }
+      // With each of them still merged away, its rows are nowhere else.
+      const nowhereElse = from.length > 0 && !(await Promise.all(from.map((key) => mergedInto(key)))).includes(null);
+      for (const name of names.filter((n) => mayGo(s, n))) {
+        const file = path.relative(archiveRoot(), path.join(dirOf(s), name));
+        open.add({ file, serviceKey: s.serviceKey, label: s.label ?? null, twice: nowhereElse ? 0 : null, from, text: "", holder: null });
+      }
+    }
+
+    const back = [...asArchived.values()].filter((a) => [...open].some((f) => f.from.includes(a.serviceKey)));
+    const folders = [...[...open].map((f) => path.dirname(f.file)), ...back.map((a) => path.basename(dirOf(a)))];
+    const compareAndRemove = async () => {
+      const own = new Map<string, RawRows>();
+      for (const a of back) {
+        await syncRows(dirOf(a), base);
+        own.set(a.serviceKey, new RawRows(await rawTexts(dirOf(a), base, (name) => mayGo(a, name)), true));
+      }
+      for (const f of open) {
+        const doubt = await findHolder(f, own);
+        if (doubt) keep(f, doubt);
+      }
+      for (const [key, rows] of own) {
+        const files = [...open].filter((f) => f.holder === key);
+        const { missing } = await rows.compare(files.map((f) => f.text));
+        for (const f of files) {
+          if (missing > 0) keep(f, `${key} has its rows, but not a copy for each such file`);
+          else await removeFile(f, key, open);
+        }
+      }
+    };
     try {
-      await sampleArchive.withHold([...open.map((f) => path.dirname(f.file)), ...back.map((a) => path.basename(dirOf(a)))], async () => {
-        const own = new Map<string, RawRows>();
-        for (const a of back) {
-          await syncRows(dirOf(a), base);
-          own.set(a.serviceKey, new RawRows(await rawTexts(dirOf(a), base, (name) => isExtra(a, name)), true));
-        }
-        for (const f of [...open]) {
-          f.text = await fs.readFile(path.join(archiveRoot(), f.file), "utf8");
-          const near = f.from.filter((k) => own.has(k));
-          for (const key of near) {
-            const { rows, missing } = await own.get(key)!.compare([f.text]);
-            f.twice = Math.max(f.twice ?? 0, rows - missing);
-            if (rows > 0 && missing === 0) f.holder ??= key;
-            // With no row of it, that one is not where it came from. One that is not here may be.
-            if (rows === missing) f.from = f.from.filter((k) => k !== key);
-          }
-          if (!f.holder) keep(f, near.length === 0 ? "which recording it came from is not known, or not here as the archive has it" : `not every row of it is in ${[...own.keys()].join(", ")}; ${f.twice} may show twice`);
-        }
-        for (const [key, rows] of own) {
-          const files = open.filter((f) => f.holder === key);
-          if ((await rows.compare(files.map((f) => f.text))).missing > 0) for (const f of files) keep(f, `${key} has its rows, but not a copy for each such file`);
-          else for (const f of files) {
-            sampleArchive.beginWrite(path.join(archiveRoot(), f.file));
-            await fs.rm(path.join(archiveRoot(), f.file));
-            open.splice(open.indexOf(f), 1);
-            sampleArchive.endWrite();
-            console.log(`[archive] import: removed ${scrub(f.file)} (${scrub(f.twice)} rows), which a merge here had moved in: every row of it is in ${scrub(key)}, which came back.`);
-          }
-        }
-      }, { stoppedMessage: "the disk was too slow to answer", startBy: Date.now() + holdLimits.importServiceMs });
+      await sampleArchive.withHold(folders, compareAndRemove, { stoppedMessage: "the disk was too slow to answer", startBy: Date.now() + holdLimits.importServiceMs });
     } catch (err) {
-      for (const f of [...open]) keep(f, `it could not be compared or removed, so import the archive again: ${replyText(errorMessage(err))}`);
+      for (const f of open) keep(f, `it could not be compared or removed, so import the archive again: ${replyText(errorMessage(err))}`);
     }
   }
-  for (const [key, into] of merges) {
-    const all = [key, ...into.map((t) => t.serviceKey)].map((k) => asArchived.get(k));
-    if (!needed.has(key) && !all.includes(undefined)) try {
-      for (const s of all) if (await fileExists(dirOf(s!))) await syncDirectory(dirOf(s!));
-      await setMark(key, () => undefined);
-    } catch (err) {
-      console.warn(`[archive] import: ${scrub(key)} came back, but the mark of its merge could not be dropped until the next import of this archive: ${scrubCause(errorMessage(err))}`);
-    }
+
+  for (const [key, chain] of chains) if (!needed.has(key)) await dropMark(key, chain, asArchived);
+  return kept;
+}
+
+/**
+ * Read this file and look for its rows in the own rows of each recording that came back:
+ * sets its `holder` and `twice`, and takes off `from` each that has none of them. Returns
+ * why it stays when none has every row, else null.
+ */
+async function findHolder(f: MergedFile, own: ReadonlyMap<string, RawRows>): Promise<string | null> {
+  f.text = await fs.readFile(path.join(archiveRoot(), f.file), "utf8");
+  const cameBack = f.from.filter((key) => own.has(key));
+  for (const key of cameBack) {
+    const { rows, missing } = await own.get(key)!.compare([f.text]);
+    const found = rows - missing;
+    f.twice = Math.max(f.twice ?? 0, found);
+    if (found > 0 && missing === 0) f.holder ??= key;
+    // With no row of it, that one is not where it came from. One that is not here may be.
+    if (found === 0) f.from = f.from.filter((k) => k !== key);
   }
-  return out;
+  if (f.holder) return null;
+  if (cameBack.length === 0) return "which recording it came from is not known, or not here as the archive has it";
+  return `not every row of it is in ${[...own.keys()].join(", ")}; ${f.twice} may show twice`;
+}
+
+/** Remove this file, whose every row is in `holder`. Inside the hold. */
+async function removeFile(f: MergedFile, holder: string, open: Set<MergedFile>): Promise<void> {
+  const file = path.join(archiveRoot(), f.file);
+  sampleArchive.beginWrite(file);
+  await fs.rm(file);
+  open.delete(f); // before endWrite, which throws when the deadline passed meanwhile
+  sampleArchive.endWrite();
+  console.log(`[archive] import: removed ${scrub(f.file)} (${scrub(f.twice)} rows), which a merge here had moved in: every row of it is in ${scrub(holder)}, which came back.`);
+}
+
+/** Forget the merge that took `key` away, if all of `chain` is here as the archive has it. Their folders are synced first. */
+async function dropMark(key: string, chain: string[], asArchived: ReadonlyMap<string, ArchiveServiceMeta>): Promise<void> {
+  const recordings = chain.flatMap((k) => asArchived.get(k) ?? []);
+  if (recordings.length < chain.length) return;
+  try {
+    for (const s of recordings) if (await fileExists(dirOf(s))) await syncDirectory(dirOf(s));
+    await setMark(key, () => undefined);
+  } catch (err) {
+    console.warn(`[archive] import: ${scrub(key)} came back, but the mark of its merge could not be dropped until the next import of this archive: ${scrubCause(errorMessage(err))}`);
+  }
 }
