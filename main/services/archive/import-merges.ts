@@ -49,18 +49,13 @@ export async function heldInAnother(services: ArchiveServiceMeta[], files: Unpac
 async function countNotIn(dir: string, s: ArchiveServiceMeta, files: UnpackedArchive): Promise<number> {
   let count = 0;
   for (const base of ARCHIVE_SOURCES) {
-    const theirs = await archivedTexts(s, files, base);
-    if (theirs.length === 0) continue;
+    const names = [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`) && isRawFile(path.basename(name), base));
+    if (names.length === 0) continue;
+    const theirs = await Promise.all(names.map(async (name) => new TextDecoder().decode(await files.read(name))));
     const ours = new RawRows(await rawTexts(dir, base));
     count += (await ours.compare(theirs)).missing;
   }
   return count;
-}
-
-/** The text of each raw file of `base` the archive holds for `s`. */
-async function archivedTexts(s: ArchiveServiceMeta, files: UnpackedArchive, base: string): Promise<string[]> {
-  const names = [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`) && isRawFile(path.basename(name), base));
-  return Promise.all(names.map(async (name) => new TextDecoder().decode(await files.read(name))));
 }
 
 /**
@@ -135,13 +130,11 @@ export async function removeMergedFiles(asArchived: ReadonlyMap<string, ArchiveS
 
     for (const s of asArchived.values()) {
       const from = [...chains.keys()].filter((key) => key !== s.serviceKey && chains.get(key)!.includes(s.serviceKey));
-      let names: string[] = [];
-      try {
-        names = await rolledFiles(dirOf(s), base);
-      } catch (err) {
+      const names = await rolledFiles(dirOf(s), base).catch((err: unknown): string[] => {
         console.warn(`[archive] import: could not look for files a merge here had moved into ${scrub(s.serviceKey)}: ${scrubCause(errorMessage(err))}`);
         need(from);
-      }
+        return [];
+      });
       // With each of them still merged away, its rows are nowhere else.
       const nowhereElse = from.length > 0 && !(await Promise.all(from.map((key) => mergedInto(key)))).includes(null);
       for (const name of names.filter((n) => mayGo(s, n))) {
@@ -166,8 +159,16 @@ export async function removeMergedFiles(asArchived: ReadonlyMap<string, ArchiveS
         const files = [...open].filter((f) => f.holder === key);
         const { missing } = await rows.compare(files.map((f) => f.text));
         for (const f of files) {
-          if (missing > 0) keep(f, `${key} has its rows, but not a copy for each such file`);
-          else await removeFile(f, key, open);
+          if (missing > 0) {
+            keep(f, `${key} has its rows, but not a copy for each such file`);
+            continue;
+          }
+          const file = path.join(archiveRoot(), f.file);
+          sampleArchive.beginWrite(file);
+          await fs.rm(file);
+          open.delete(f); // before endWrite, which throws when the deadline passed meanwhile
+          sampleArchive.endWrite();
+          console.log(`[archive] import: removed ${scrub(f.file)} (${scrub(f.twice)} rows), which a merge here had moved in: every row of it is in ${scrub(key)}, which came back.`);
         }
       }
     };
@@ -201,16 +202,6 @@ async function findHolder(f: MergedFile, own: ReadonlyMap<string, RawRows>): Pro
   if (f.holder) return null;
   if (cameBack.length === 0) return "which recording it came from is not known, or not here as the archive has it";
   return `not every row of it is in ${[...own.keys()].join(", ")}; ${f.twice} may show twice`;
-}
-
-/** Remove this file, whose every row is in `holder`. Inside the hold. */
-async function removeFile(f: MergedFile, holder: string, open: Set<MergedFile>): Promise<void> {
-  const file = path.join(archiveRoot(), f.file);
-  sampleArchive.beginWrite(file);
-  await fs.rm(file);
-  open.delete(f); // before endWrite, which throws when the deadline passed meanwhile
-  sampleArchive.endWrite();
-  console.log(`[archive] import: removed ${scrub(f.file)} (${scrub(f.twice)} rows), which a merge here had moved in: every row of it is in ${scrub(holder)}, which came back.`);
 }
 
 /** Forget the merge that took `key` away, if all of `chain` is here as the archive has it. Their folders are synced first. */
