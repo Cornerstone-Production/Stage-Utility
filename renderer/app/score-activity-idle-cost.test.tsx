@@ -115,6 +115,42 @@ describe("the scores panel measures nothing while it is closed", () => {
     );
   });
 
+  test("THE GUARD, second path: the clip's resize observer takes no measurement while the panel is closed", (t) => {
+    // The layout effect has its own closed check; relayout has one of its own for the
+    // callers the effect does not cover, and the resize observer is the one. A browser
+    // reports a box on first observing it and on every change after, so a closed panel
+    // would measure on mount and on every resize of the bar. jsdom's stand-in never
+    // reports, which is why this takes a recording one and fires it by hand.
+    const reports = new Set<() => void>();
+    t.mock.property(
+      globalThis,
+      "ResizeObserver",
+      class {
+        constructor(private readonly report: () => void) {}
+        observe() {
+          reports.add(this.report);
+        }
+        unobserve() {}
+        disconnect() {
+          reports.delete(this.report);
+        }
+      } as unknown as typeof ResizeObserver,
+    );
+    const fire = () => act(() => reports.forEach((report) => report()));
+
+    render(React.createElement(ScoreActivityHost, { scores: STATUS }));
+    assert.equal(reports.size, 1, "the panel never put an observer on its clip — nothing below would mean anything");
+    fire();
+    fire();
+    assert.equal(measurements, 0, `a closed panel measured the DOM ${measurements} times when its clip was reported on`);
+
+    // The control, for this path: once open, the same report does measure.
+    act(() => scoreActivity.toggle());
+    const opened = measurements;
+    fire();
+    assert.ok(measurements > opened, "an open panel took no measurement on a resize report — the observer is not on the path this case claims to watch");
+  });
+
   test("the control: opening it does measure, so the count above means something", () => {
     render(React.createElement(ScoreActivityHost, { scores: STATUS }));
     assert.equal(measurements, 0);
