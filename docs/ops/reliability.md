@@ -579,8 +579,9 @@ restart the server until it answers: a restart waits on the same file.
 [archive] 2026-10-18_st1-p1-t1: the write to spl.csv answered after 47 s.
 ```
 
-Fix the cause, then restart. A file passed over in the raw archive is read with
-the rest once it reads again. A held record is not folded back in for you: it is
+Fix the cause, then restart; for a write that has not answered, wait for its
+second line first. A file passed over in the raw archive is read with the rest
+once it reads again. A held record is not folded back in for you: it is
 the part of that service recorded while the record could not be read, so compare
 the two and keep what you want. For SPL and the rundown timing,
 **Rebuild from raw** on the service page derives the record again from the raw

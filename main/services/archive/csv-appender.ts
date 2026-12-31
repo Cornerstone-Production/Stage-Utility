@@ -96,6 +96,7 @@ export class CsvAppender {
   private async write(headers: string[], row: (string | number | null)[]): Promise<void> {
     if (!this.activeHeaders || !sameColumns(this.activeHeaders, headers)) await this.open(headers);
     const file = this.activeFile as string;
+    this.touching = file;
     try {
       await fs.appendFile(path.join(this.dir, file), encodeRow(row), "utf8");
     } catch (err) {
