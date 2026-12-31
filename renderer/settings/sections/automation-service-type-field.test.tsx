@@ -105,3 +105,21 @@ for (const [when, set] of [
     assert.equal(says(/not found|not in Planning Center/), false);
   });
 }
+
+test("after a failed read, the field says the types could not be loaded, and does not while they load or are not set up", async () => {
+  serviceTypes = () => reply(502, { error: "Planning Center is down" });
+  await open();
+  await eventually(() => assert.equal(says(/Couldn.t load the service types\./), true, screen.getByRole("dialog").textContent ?? ""));
+});
+
+for (const [when, set] of [
+  ["while the list is loading", () => void (serviceTypes = () => new Promise(() => {}))],
+  ["with Planning Center not set up", () => void (pcoConfigured = false)],
+] as const) {
+  test(`${when}, the field does not say the types could not be loaded`, async () => {
+    set();
+    await open();
+    await settle();
+    assert.equal(says(/Couldn.t load the service types/), false);
+  });
+}

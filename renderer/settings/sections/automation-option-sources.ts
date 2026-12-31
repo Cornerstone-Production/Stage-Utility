@@ -102,6 +102,8 @@ export interface OptionSourceAnswers {
   /** The watched encoders. */
   resiEncoders?: { items?: Option[] };
   serviceTypes?: { id: string; name: string }[];
+  /** The service types read failed and nothing has landed. A refresh that fails leaves the list it had. */
+  serviceTypesFailed?: boolean;
   /** Whether Planning Center has credentials at all. `undefined` while stage
    *  state is still in flight, which is NOT the same as false: reading it as
    *  false would flash "Planning Center is not set up" on every page load. */
@@ -150,7 +152,9 @@ export function buildOptionSources(a: OptionSourceAnswers): OptionSources {
       notice:
         a.pcoConfigured === false
           ? "Planning Center is not set up, so there are no service types to offer."
-          : undefined,
+          : a.serviceTypesFailed && !a.serviceTypes
+            ? "Couldn't load the service types."
+            : undefined,
       // The bare id until the list has been read: only an answer can say a type is gone.
       missingLabel: (id) =>
         goneTypes([id], a.pcoConfigured && Array.isArray(a.serviceTypes) ? a.serviceTypes : null)[0]?.name ?? id,
@@ -241,7 +245,7 @@ export function useOptionSources({ resi = false }: { resi?: boolean } = {}): Opt
     staleTime: OPTION_SOURCE_STALE_MS,
   });
   const stageState = useStageState().state ?? undefined;
-  const { data: serviceTypes } = useServiceTypes(stageState);
+  const { data: serviceTypes, isError: serviceTypesFailed } = useServiceTypes(stageState);
 
   const outputs = stageState?.outputs;
   const pcoConfigured = stageState?.pcoConfigured;
@@ -256,6 +260,7 @@ export function useOptionSources({ resi = false }: { resi?: boolean } = {}): Opt
         propresenterMacros,
         resiEncoders,
         serviceTypes,
+        serviceTypesFailed,
         outputs,
         pcoConfigured,
         messagingConfig,
@@ -270,6 +275,7 @@ export function useOptionSources({ resi = false }: { resi?: boolean } = {}): Opt
       propresenterMacros,
       resiEncoders,
       serviceTypes,
+      serviceTypesFailed,
       outputs,
       pcoConfigured,
       messagingConfig,

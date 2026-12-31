@@ -286,7 +286,7 @@ Tuesday meeting, so you add "and a service is live".
 so a rule can be built for Sunday morning and left alone on a Wednesday. A type
 Planning Center no longer lists (deleted or hidden there) stays on the rule, shown by its
 id and "(not in Planning Center)", and never holds until another is picked. It is only the
-id while the list is loading or cannot be read.
+id while the list is loading or cannot be read, and the field says "Couldn't load the service types." when the read failed.
 
 Conditions cannot be negated — the list is a plain AND — which is why **a service
 is live** and **no service is live** are two separate entries rather than one with
