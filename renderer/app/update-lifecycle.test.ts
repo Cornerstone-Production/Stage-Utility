@@ -76,9 +76,12 @@ describe("update lifecycle handshake", () => {
       if (ms === RELOAD_DELAY_MS) reloads += 1;
       return 0 as unknown as NodeJS.Timeout;
     };
-    finishUpdateAndReload("1.2.3");
-    finishUpdateAndReload("1.2.3");
-    globalThis.setTimeout = realSetTimeout;
+    try {
+      finishUpdateAndReload("1.2.3");
+      finishUpdateAndReload("1.2.3");
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
     assert.equal(reloads, 1);
   });
 });
