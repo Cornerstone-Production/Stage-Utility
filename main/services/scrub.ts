@@ -349,12 +349,18 @@ const LINE_NAME = /^(?:x|proxy|set)?(?:authorization|cookie)$/;
  *  so (`could not read the token: ENOENT`). */
 const bareReach = (plain: string): "none" | "word" | "line" => (LINE_NAME.test(plain) ? "line" : plain[0] === "x" ? "word" : "none");
 
-/** What stands before a value: `:` after the name's closing quote (1), or `=` (2); an opening
- *  quote (4) and its backslashes (3); a login scheme (5), kept, the one word after it is not. */
-const VALUE_START = /(?:(\\*["'`])?[ \t]*:[ \t]*|(=))(?:(\\*)(["'`]))?((?:(?:x-)?bearer|basic)[ \t]+)?/iy;
+/** What stands between a name and its value: `:` after the name's closing quote (1); `=`, plain,
+ *  spaced or percent-encoded (2); `,` in a list of header names and values, after the closing
+ *  quote (3). Then an opening quote (5) and its backslashes (4), and a login scheme (6), kept,
+ *  the one word after it is not. */
+const VALUE_START = /(?:(\\*["'`])?[ \t]*:[ \t]*|(=|[ \t]+=(?![=>])[ \t]*|%(?:25)*3D)|(\\*["'`])[ \t]*,[ \t]*(?=\\*["'`]))(?:(\\*)(["'`]))?((?:(?:x-)?bearer|basic)[ \t]+)?/iy;
+/** An SRT stream id's `publish:<path>:<user>:` or `read:`, before the password. */
+const STREAMID_LOGIN = /=(?:publish|read)(?:(?::|%3A)[^:&;\s'"%]*){2}(?::|%3A)/iy;
 const LINE = /[^\r\n]*/y;
 /** To a space, `&`, or a quote that closes the text the word is in; any other quote is the value's. */
 const WORD = /(?:[^ \t\r\n\f\v&"'`]+|["'`](?![ \t\r\n\f\v,;:.)\]}>"'`\\]|$))*/y;
+/** The same after a percent-encoded `=`, where `%26` is the `&`. */
+const ENCODED_WORD = /(?:%(?!(?:25)*26)|[^ \t\r\n\f\v&"'`%]+|["'`](?![ \t\r\n\f\v,;:.)\]}>"'`\\]|$))*/y;
 /** A JSON value with no quotes: a list whole; `null`, `true`, `false` and an object stay. */
 const BARE_JSON = /\[[^\]\r\n]*|(?!null\b|true\b|false\b|\{)[^\s,}\]]+|/y;
 
@@ -375,8 +381,8 @@ function closingQuote(text: string, from: number, quote: string, depth: number):
 
 /** Where a value with no quotes ends: its WORD, less the punctuation that closes it. A git
  *  login (`x-access-token:secret@host`) ends at its last `@`. */
-function wordEnd(text: string, from: number, gitLogin: boolean): number {
-  let to = endOf(WORD, text, from);
+function wordEnd(text: string, from: number, gitLogin = false, word = WORD): number {
+  let to = endOf(word, text, from);
   const at = text.slice(from, to).lastIndexOf("@");
   if (gitLogin && at !== -1) return from + at;
   while (to > from && ",;:.)]}\\".includes(text[to - 1]!)) to--;
@@ -384,12 +390,13 @@ function wordEnd(text: string, from: number, gitLogin: boolean): number {
 }
 
 /** The value of every name that says credential (isCredentialName), in a query, a form, JSON or
- *  a header. One forward pass: a value found is stepped
+ *  a header, and the password of an SRT stream id. One forward pass: a value found is stepped
  *  over, and each pattern is tried at one place. A value that is one word is read for names
  *  too, since what one starts can end past it (`token={"password":"two words"}`). */
 function namedCuts(text: string): Cut[] {
   const cuts: Cut[] = [];
   let inWord = 0; // where the word taken last ends
+  let inEncoded = 0; // where the one after a `%3D` does
   let inJson = 0; // where the bare JSON value does
   const names = /[A-Za-z0-9_-]+/g;
   for (let m = names.exec(text); m; m = names.exec(text)) {
@@ -397,18 +404,25 @@ function namedCuts(text: string): Cut[] {
     let name = m[0];
     const before = text[m.index - 1];
     let where: "query" | "text" = before === "?" || before === "&" ? "query" : "text";
-    // A name can follow an escape: `\r\nAuthorization`, `\u0026token` in a JSON string.
-    if (before === "\\" && !TEXT_NAME.has(plainName(name))) {
-      const escape = /^(?:u[0-9a-f]{4}|[nrt])/i.exec(name)?.[0] ?? "";
+    // A name can follow an escape: `\r\nAuthorization`, `\u0026token` in a JSON string, `%26token` in an address in a query.
+    if ((before === "\\" || before === "%") && !TEXT_NAME.has(plainName(name))) {
+      const escape = (before === "%" ? /^(?:25)*(?:26|3f|[0-9a-f]{2})/i : /^(?:u[0-9a-f]{4}|[nrt])/i).exec(name)?.[0] ?? "";
       name = name.slice(escape.length);
       if (/(?:26|3f)$/i.test(escape)) where = "query";
+    }
+    if (name.length === 8 && name.toLowerCase() === "streamid") {
+      const from = endOf(STREAMID_LOGIN, text, names.lastIndex);
+      if (from < inWord) continue; // no login (-1), or in a word already taken
+      inWord = wordEnd(text, from);
+      if (inWord > from) cuts.push({ from, to: inWord, mark: "<redacted>" });
+      continue;
     }
     if (!isCredentialName(name, where)) continue;
     VALUE_START.lastIndex = names.lastIndex;
     const found = VALUE_START.exec(text);
     if (!found) continue;
     const from = VALUE_START.lastIndex;
-    const [, nameQuote, equals, slashes = "", quote, scheme] = found;
+    const [, nameQuote, equals, listed, slashes = "", quote, scheme] = found;
     let to = from;
     const plain = plainName(name);
     const bare = bareReach(plain);
@@ -416,13 +430,19 @@ function namedCuts(text: string): Cut[] {
     else if (nameQuote) {
       if (from >= inJson) to = inJson = endOf(BARE_JSON, text, from);
     } else if (!scheme && bare === "line" && !equals) to = endOf(LINE, text, from);
-    else if (from >= inWord && (equals || bare !== "none")) {
+    else if (equals?.[0] === "%") {
+      if (from >= inEncoded) to = inEncoded = wordEnd(text, from, false, ENCODED_WORD);
+    } else if (from >= inWord && (equals || bare !== "none")) {
       to = wordEnd(text, from, plain === "xaccesstoken");
       inWord = to;
     }
+    if (listed) {
+      // A list of names alone (`["authorization","content-type"]`) has no value in it.
+      if (bare === "none" || (!scheme && /^[A-Za-z-]*$/.test(text.slice(from, to)))) continue;
+    } else if (/^[ \t]/.test(equals ?? "") && (plain === "pass" || /unexpected $/i.test(text.slice(Math.max(0, m.index - 11), m.index)))) continue; // `pass = 3`; `Unexpected token = in JSON`
     if (to === from) continue;
     cuts.push({ from, to, mark: "<redacted>" });
-    names.lastIndex = to === inWord || to === inJson ? from : to;
+    names.lastIndex = to === inWord || to === inEncoded || to === inJson ? from : to;
   }
   return cuts;
 }

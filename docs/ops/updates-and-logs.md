@@ -1088,7 +1088,8 @@ a path or a credential. If you see one, report it.
 A user and password in a URL are taken out of a line, and a value whose name says it is a
 credential reads `<redacted>`: a name ending in `password`, `token`, `secret`, `signature`,
 `credential` and the like (`GITHUB_TOKEN=`, `X-Amz-Signature=`), an `api_key` or a
-`streamKey`, a cookie or an `Authorization` header, in a query, a form, JSON or a header. A
+`streamKey`, a cookie or an `Authorization` header, in a query (percent-encoded or not), a form,
+JSON, a header or a list of headers. So does the password of an SRT `streamid`. A
 `key=` or `auth=` is hidden in a URL's query and shown elsewhere, so `key=F13`, `auth: ok` and
 `serviceKey=` stay readable, as does prose after a colon (`could not read the token: ENOENT`).
 A secret under another name, or with a space in it and nothing after it to mark its end, can

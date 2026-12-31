@@ -36,6 +36,8 @@ const ROWS: Row[] = [
   { name: "form body", input: `client_id=a&client_secret=${SECRET}&grant_type=refresh_token`, expected: "client_id=a&client_secret=<redacted>&grant_type=refresh_token", secrets: [SECRET] },
   { name: "form value after =, a login scheme before it", input: `authorization=Bearer ${SECRET} sent`, expected: "authorization=Bearer <redacted> sent", secrets: [SECRET] },
   { name: "form value in quotes, with a space", input: `password="S3 CRET" port=4455`, expected: 'password="<redacted>" port=4455', secrets: ["S3", "CRET"] },
+  { name: "form value, spaces around the =", input: `client_secret = ${SECRET} port = 4455`, expected: "client_secret = <redacted> port = 4455", secrets: [SECRET] },
+  { name: "form value, spaces around the =, in quotes", input: `api_key = "S3 CRET" # console`, expected: 'api_key = "<redacted>" # console', secrets: ["S3", "CRET"] },
   { name: "git://", input: `git://user:${SECRET}@example.com/r`, expected: "git://example.com/r", secrets: [SECRET] },
   { name: "header, a cookie: several words, to the end of the line", input: `Cookie: a=${SECRET}1; b=${SECRET}2\nnext`, expected: "Cookie: <redacted>\nnext", secrets: [SECRET] },
   { name: "header, a key", input: `curl -H 'X-Api-Key: ${SECRET}' https://example.com/x: 403`, expected: "curl -H 'X-Api-Key: <redacted>' https://example.com/x: 403", secrets: [SECRET] },
@@ -64,6 +66,9 @@ const ROWS: Row[] = [
   { name: "JSON-escaped URL", input: `{"remote":"https:\\/\\/user:${SECRET}@example.com\\/o\\/r.git","status":403}`, expected: '{"remote":"https:\\/\\/example.com\\/o\\/r.git","status":403}', secrets: [SECRET] },
   { name: "JSON-escaped URL, escaped twice", input: `https:\\\\/\\\\/user:${SECRET}@example.com\\\\/x`, expected: 'https:\\\\/\\\\/example.com\\\\/x', secrets: [SECRET] },
   { name: "JSON-escaped URL, no credential", input: '{"remote":"https:\\/\\/example.com\\/o\\/r.git"}', expected: '{"remote":"https:\\/\\/example.com\\/o\\/r.git"}', secrets: [] },
+  { name: "list of headers", input: `["Host","example.com","Authorization","Bearer ${SECRET}","Accept","*/*"]`, expected: '["Host","example.com","Authorization","Bearer <redacted>","Accept","*/*"]', secrets: [SECRET] },
+  { name: "list of headers, a cookie", input: `["Cookie","a=${SECRET}1; b=${SECRET}2","Accept","*/*"]`, expected: '["Cookie","<redacted>","Accept","*/*"]', secrets: [SECRET] },
+  { name: "list of headers, as Node prints it", input: `[ 'X-Api-Key', '${SECRET}', 'Accept', '*/*' ]`, expected: "[ 'X-Api-Key', '<redacted>', 'Accept', '*/*' ]", secrets: [SECRET] },
   { name: "no over-removal: user@host in a file path", input: "/srv/backups/user@example.com/state.json", expected: "/srv/backups/user@example.com/state.json", secrets: [] }, // hygiene-allow: a look-alike the scrubber must leave whole
   { name: "one slash after a word that is no scheme", input: "read:/live/user@example.com/state.json", expected: "read:/live/user@example.com/state.json", secrets: [] }, // hygiene-allow: a look-alike the scrubber must leave whole
   { name: "one slash after the scheme", input: `fatal: https:/user:${SECRET}@example.com/o/r.git: 403`, expected: "fatal: https:/example.com/o/r.git: 403", secrets: [SECRET] },
@@ -90,6 +95,8 @@ const ROWS: Row[] = [
   { name: "password with @ then /, two URLs on one line", input: "a https://u:S3@CR/ET@example.com/r b https://v:S4@CR/ET@example.org/s c", expected: "a https://example.com/r b https://example.org/s c", secrets: ["S3", "S4", "CR/ET"] },
   { name: "password with a space, digits on both sides", input: "https://u:12345 67890@example.com/r", expected: "https://example.com/r", secrets: ["12345", "67890"] },
   { name: "password with a space, digits-only first part", input: "https://u:123 S3CRET@example.com/r", expected: "https://example.com/r", secrets: ["123", "S3CRET"] },
+  { name: "percent-encoded query", input: `/go?u=https%3A%2F%2Fexample.com%2F%3Ftoken%3D${SECRET}%26fps%3D30 failed`, expected: "/go?u=https%3A%2F%2Fexample.com%2F%3Ftoken%3D<redacted>%26fps%3D30 failed", secrets: [SECRET] },
+  { name: "percent-encoded query, encoded twice", input: `u=x%253Fa%253D1%2526key%253D${SECRET}%2526fps%253D30`, expected: "u=x%253Fa%253D1%2526key%253D<redacted>%2526fps%253D30", secrets: [SECRET] },
   { name: "plain user:pass", input: `https://user:${SECRET}@example.com/o/r.git`, expected: "https://example.com/o/r.git", secrets: [SECRET] },
   { name: "query value", input: `GET https://example.com/live?token=${SECRET}&fps=30 failed: 403`, expected: "GET https://example.com/live?token=<redacted>&fps=30 failed: 403", secrets: [SECRET] },
   { name: "query value before a URL with a credential", input: `token=${SECRET}1 for https://u:${SECRET}2@example.com/x`, expected: "token=<redacted> for https://example.com/x", secrets: [SECRET] },
@@ -103,6 +110,8 @@ const ROWS: Row[] = [
   { name: "scp form with a secret, alone on the line", input: "u:S3CRET@example.com:repo.git", expected: "example.com:repo.git", secrets: ["S3CRET"] },
   { name: "scp form without a secret", input: "git clone git@example.com:o/r.git", expected: "git clone git@example.com:o/r.git", secrets: [] }, // hygiene-allow: scp form, no address
   { name: "ssh://", input: `ssh://git:${SECRET}@example.com:22/o/r.git`, expected: "ssh://example.com:22/o/r.git", secrets: [SECRET] },
+  { name: "stream id, a publish login", input: `srt://example.com:8890?streamid=publish:cam:video:${SECRET}&latency=200 failed`, expected: "srt://example.com:8890?streamid=publish:cam:video:<redacted>&latency=200 failed", secrets: [SECRET] },
+  { name: "stream id, a read login, percent-encoded", input: `srt://example.com:8890?streamid=read%3Acam%3Avideo%3A${SECRET} failed`, expected: "srt://example.com:8890?streamid=read%3Acam%3Avideo%3A<redacted> failed", secrets: [SECRET] },
   { name: "three URLs on one line", input: `a https://u:${SECRET}1@example.com/ b http://v:${SECRET}2@example.org/ c ssh://w:${SECRET}3@example.net/`, expected: "a https://example.com/ b http://example.org/ c ssh://example.net/", secrets: [SECRET] },
   { name: "token as the user name, cut by the bound inside it", input: "https://ghp_S3CRETTOKEN0123456789@github.com/o/r", expected: "https://", secrets: ["ghp_S3", "S3CRET", "TOKEN"], bound: 20 }, // hygiene-allow: a fake token on the host it is for
   { name: "two URLs on one line", input: `a https://u:${SECRET}1@example.com/ b http://v:${SECRET}2@example.org/ c`, expected: "a https://example.com/ b http://example.org/ c", secrets: [SECRET] },
@@ -309,6 +318,9 @@ const APP_LINES = [
   '[publish] publicKey=abc123, sort key: name, unknown key "foo", 2 tokens used, pass: 12 of 14',
   "[shure:rx1] SAMPLE — unrecognized channel token: 4",
   '[wireless] {"highPass":80,"needsPassword":true,"tokenExpiresAt":1767000000,"token_type":"Bearer"}',
+  'allowed ["authorization","content-type","x-api-key","accept"]',
+  'patch ["password","port2"], pass = 12 of 14, key = F13, password => text',
+  "srt://example.com:8890?streamid=publish:cam failed",
 ];
 for (const line of APP_LINES) {
   test(`no over-removal: ${line}`, () => {
@@ -329,6 +341,7 @@ test("withoutCredentials, scrub: 1 MB of adversarial text in well under 500 ms e
   const inputs = ["//".repeat(MB / 2), "@".repeat(MB), " ".repeat(MB), "x:" + "@".repeat(MB), "https://u:p ".repeat(MB / 12) + "@", "https://h ".repeat(MB / 10) + "a:b@", "a:@x".repeat(MB / 4), "https://u:p@[".repeat(MB / 13), "s://".repeat(MB / 4),
     "token".repeat(MB / 5), "token ".repeat(MB / 6), "token=".repeat(MB / 6), "token= ".repeat(MB / 7), '"token":'.repeat(MB / 8), "token:Bearer ".repeat(MB / 13), "token" + " ".repeat(MB), "token=" + "a".repeat(MB), "token=" + "'a".repeat(MB / 2), "token=" + ";".repeat(MB), 'token="' + "a".repeat(MB), 'token="a\n'.repeat(MB / 9), '"cookie":['.repeat(MB / 10), "cookie:\n".repeat(MB / 8), "x-access-token:@&".repeat(MB / 17), "x-access-token:" + "@".repeat(MB),
     "GITHUB_TOKEN=".repeat(MB / 13), '"cookie":a'.repeat(MB / 10), 
+    "token%3Da%26".repeat(MB / 12), "token%3D".repeat(MB / 8), "token = ".repeat(MB / 8), "token" + " ".repeat(MB) + "=", "streamid=publish:a:b:".repeat(MB / 21), '"cookie","'.repeat(MB / 10), 
     "\\".repeat(MB), "/" + "\\".repeat(MB), "\\/".repeat(MB / 2), "\\/\\/a@b".repeat(MB / 7), "https:/".repeat(MB / 7), "https:\\/\\/h" + "\\".repeat(MB), "a@b\\".repeat(MB / 4), "token" + "\\".repeat(MB)];
   for (const text of inputs) {
     for (const [fn, f] of [["withoutCredentials", withoutCredentials], ["scrub", (x: string) => scrub(x, 100_000)]] as const) {
