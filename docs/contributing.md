@@ -483,7 +483,7 @@ gate before a pull request, and is what CI runs.
 
 Wrap the run in `~/.local/bin/su-heavy` when it is more than a handful of files, and
 always when it falls back to the full suite; a run of one file or a few you name goes
-straight to `node scripts/run-tests.ts <files>`. `--list` first tells you which it is.
+straight to `node scripts/run-tests.ts <files>`, which stops rather than run everything when the list is empty or names a file that is not there. `--list` first tells you which it is.
 
 Green is not finished. Two more questions, answered in the PR body:
 

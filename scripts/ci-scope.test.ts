@@ -20,7 +20,7 @@ import { parse } from "yaml";
 import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { TEST_INPUTS, WORKER_TESTS, isDocs, readListing, scope, workerTests } from "./ci-scope.ts";
 import { type Entry, type Event, listChanged } from "./changed-files-test-helpers.js";
-import { TEST_PATTERNS, TSX_PRELOAD, isTestFile, runnerArgs } from "./run-tests.ts";
+import { ALL, TEST_PATTERNS, TSX_PRELOAD, isTestFile, runnerArgs } from "./run-tests.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..");
@@ -250,24 +250,56 @@ describe("run-tests.ts", () => {
     assert.equal(r.status, 1);
   });
 
-  it("runs the patterns unless a test file is named, keeping every other argument in order", () => {
+  const HERE_TOO = path.join(HERE, "ci-scope.test.ts");
+  const OTHER = path.join(HERE, "run-tests.test.ts");
+
+  it("runs the patterns for --all unless a test file is named, keeping every other argument in order", () => {
     const tail = (args: string[]) => runnerArgs(args, "P").slice(7);
-    assert.deepEqual(tail(["--test-shard=2/4"]), ["--test-shard=2/4", ...TEST_PATTERNS]);
-    assert.deepEqual(tail(["--test-name-pattern", "reads"]), ["--test-name-pattern", "reads", ...TEST_PATTERNS]);
-    assert.deepEqual(tail(["a.test.ts", "--test-reporter", "spec", "b/c.test.tsx"]), ["--test-reporter", "spec", "a.test.ts", "b/c.test.tsx"]);
-    assert.deepEqual(runnerArgs(["a.test.ts"], "P").slice(0, 7), ["--import", TSX_PRELOAD, "--import", "P", "--test", "--test-timeout=120000", "--test-concurrency=3"]);
+    assert.deepEqual(tail([ALL, "--test-shard=2/4"]), ["--test-shard=2/4", ...TEST_PATTERNS]);
+    assert.deepEqual(tail([ALL, "--test-name-pattern", "reads"]), ["--test-name-pattern", "reads", ...TEST_PATTERNS]);
+    assert.deepEqual(tail([HERE_TOO, "--test-reporter", "spec", OTHER]), ["--test-reporter", "spec", HERE_TOO, OTHER]);
+    assert.deepEqual(tail([ALL, OTHER]), [OTHER]);
+    assert.deepEqual(tail([path.join(HERE, "run-*.test.ts")]), [path.join(HERE, "run-*.test.ts")]);
+    assert.deepEqual(runnerArgs([OTHER], "P").slice(0, 7), ["--import", TSX_PRELOAD, "--import", "P", "--test", "--test-timeout=120000", "--test-concurrency=3"]);
   });
 
-  it("runs the whole suite through run-in-order.ts when it is given nothing", () => {
-    assert.deepEqual(runnerArgs([], "P"), ["--import", TSX_PRELOAD, "--import", "P", "--test-timeout=120000", path.join(HERE, "run-in-order.ts")]);
+  it("runs the whole suite through run-in-order.ts when it is given --all alone", () => {
+    assert.deepEqual(runnerArgs([ALL], "P"), ["--import", TSX_PRELOAD, "--import", "P", "--test-timeout=120000", path.join(HERE, "run-in-order.ts")]);
   });
 
   it("refuses a .test.mjs instead of running it by name or skipping it", () => {
     assert.throws(() => runnerArgs(["scripts/kiosk/c.test.mjs"], "P"), /c\.test\.mjs is not a test file this suite runs/);
-    assert.throws(() => runnerArgs(["a.test.ts", "b.test.js"], "P"), /b\.test\.js is not a test file/);
+    assert.throws(() => runnerArgs([OTHER, "b.test.js"], "P"), /b\.test\.js is not a test file/);
     const r = spawnSync(process.execPath, [path.join(ROOT, "scripts/run-tests.ts"), "scripts/kiosk/c.test.mjs"], { cwd: ROOT, encoding: "utf8" });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /c\.test\.mjs is not a test file this suite runs/);
+  });
+
+  it("stops with one line when it is given no file, or one that is not there, and never falls back to every test", () => {
+    const none = /^Error: name the test files to run, or run `npm test` for the whole suite$/;
+    for (const [args, says] of [
+      [[], none],
+      [[""], none],
+      [["--test-name-pattern", "reads"], none],
+      [["scripts/ci-scope.ts"], none],
+      [["no-such.test.ts"], /^Error: no test file "no-such\.test\.ts"$/],
+      [[ALL, "no-such.test.ts"], /^Error: no test file "no-such\.test\.ts"$/],
+      [[OTHER, "no-such-*.test.ts"], /^Error: no test file "no-such-\*\.test\.ts"$/],
+      // Two names in one argument, as zsh passes an unquoted variable.
+      [[`${HERE_TOO} ${OTHER}`], /^Error: no test file ".* .*"$/],
+      [[`${HERE_TOO}\n${OTHER}`], /^Error: no test file ".*\\n.*"$/],
+    ] as const) assert.throws(() => runnerArgs(args, "P"), (err) => says.test(String(err)), JSON.stringify(args));
+
+    const r = spawnSync(process.execPath, [path.join(ROOT, "scripts/run-tests.ts")], { cwd: ROOT, encoding: "utf8", timeout: 30_000 });
+    assert.deepEqual([r.status, r.stdout, r.stderr], [1, "", "Error: name the test files to run, or run `npm test` for the whole suite\n"]);
+  });
+
+  it("is asked for every test by npm test and the coverage job, and by nothing else", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> };
+    assert.equal(pkg.scripts.test, `node scripts/run-tests.ts ${ALL}`);
+    const workflows = path.join(ROOT, ".github/workflows");
+    const asks = fs.readdirSync(workflows).flatMap((f) => fs.readFileSync(path.join(workflows, f), "utf8").split("\n").filter((l) => /^[^#]*run-tests\.ts.*--all\b/.test(l)).map(() => f));
+    assert.deepEqual(asks, ["coverage.yml"]);
   });
 
   it("compiles into a tsx cache in this checkout, and leaves a test's temporary directory where it was", (t) => {

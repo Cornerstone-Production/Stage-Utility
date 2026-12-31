@@ -9,6 +9,9 @@
 //                                     those files instead of the patterns (the worker
 //                                     job's Worker-only run)
 //
+// The whole suite, or a shard of it, runs only for --all, which `npm test` passes. A file
+// list that came out empty or wrong stops with a line instead.
+//
 // The patterns used to be written out in package.json and nowhere else. A CI job
 // running a shard needs them too, and a second copy is how a new test directory
 // ends up run locally and silently skipped in CI.
@@ -36,6 +39,9 @@ export const TEST_PATTERNS = [
   // own package and node_modules, so the pattern names src/ and never reaches them.
   "publish/servicecue/src/**/*.test.ts",
 ];
+
+/** The argument that asks for every test. */
+export const ALL = "--all";
 
 /**
  * What is a test file: the one definition, shared with scripts/ci-scope.ts. It is the
@@ -78,17 +84,23 @@ export const TEST_ENV = { DOTNET_MultiCoreJitMinNumCpus: "FFFF" };
 
 /**
  * The runner's command line for run-tests.ts's own arguments. A test file named among
- * them replaces the patterns; everything else is the runner's, in its order, so a flag's
- * value given after a space stays with it and the patterns stay. With no arguments at all
- * it is run-in-order.ts, which runs the same files, the longest first.
+ * them replaces the patterns, which need --all; everything else is the runner's, in its
+ * order, so a flag's value given after a space stays with it. With --all and nothing else
+ * it is run-in-order.ts, which runs the same files, the longest first. Throws for a named
+ * file that is not there, and for no file without --all.
  */
-export function runnerArgs(args: readonly string[], preload: string): string[] {
+export function runnerArgs(given: readonly string[], preload: string): string[] {
+  const args = given.filter((a) => a !== ALL);
   const isFile = (a: string) => !a.startsWith("-") && isTestFile(a);
   // A file named like a test the suite does not run would be handed to Node as a flag's
   // value or ignored by the patterns; say so instead.
   const refused = args.find((a) => !a.startsWith("-") && /\.test\.[cm]?[jt]sx?$/.test(a) && !isTestFile(a));
   if (refused !== undefined) throw new Error(`${refused} is not a test file this suite runs: only *.test.ts and *.test.tsx are (TEST_PATTERNS)`);
   const files = args.filter(isFile);
+  // The runner takes a glob, so a name that is one is there when it matches.
+  const missing = files.find((f) => !fs.existsSync(f) && fs.globSync(f).length === 0);
+  if (missing !== undefined) throw new Error(`no test file ${JSON.stringify(missing)}`);
+  if (files.length === 0 && args.length === given.length) throw new Error("name the test files to run, or run `npm test` for the whole suite");
   // The runner passes its flags on to each test file's process. The preload comes after tsx:
   // a TypeScript module Node loads on its own ahead of tsx breaks the router tests.
   const loads = ["--import", TSX_PRELOAD, "--import", preload];
@@ -98,8 +110,6 @@ export function runnerArgs(args: readonly string[], preload: string): string[] {
 }
 
 function main(): void {
-  // Where test-reads.ts writes what it finds, one file per process.
-  const reads = fs.mkdtempSync(path.join(os.tmpdir(), "su-test-reads-"));
   const preload = pathToFileURL(path.join(import.meta.dirname, "test-reads.ts")).href;
   let argv: string[];
   try {
@@ -108,6 +118,8 @@ function main(): void {
     console.error(String(err));
     process.exit(1);
   }
+  // Where test-reads.ts writes what it finds, one file per process.
+  const reads = fs.mkdtempSync(path.join(os.tmpdir(), "su-test-reads-"));
   const result = spawnSync(process.execPath, argv, {
     stdio: "inherit",
     env: { ...process.env, ...TEST_ENV, STAGE_UTILITY_TEST_READS: reads },

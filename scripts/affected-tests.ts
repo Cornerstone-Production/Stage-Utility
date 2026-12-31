@@ -39,7 +39,7 @@ import ts from "typescript";
 import { errorMessage } from "../main/services/errors.ts";
 import { isDocs } from "./ci-scope.ts";
 import { isMain } from "./is-main.ts";
-import { TEST_PATTERNS } from "./run-tests.ts";
+import { ALL, TEST_PATTERNS } from "./run-tests.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -256,9 +256,9 @@ function main(): void {
     for (const file of files) console.log(file);
     return;
   }
-  // No files would make run-tests.ts fall back to its patterns, the whole suite.
+  // Nothing to run is not a failure; run-tests.ts refuses an empty list.
   if (chosen.kind === "tests" && files.length === 0) return;
-  const run = spawnSync(process.execPath, [path.join(ROOT, "scripts/run-tests.ts"), ...(chosen.kind === "full" ? [] : files), ...args.passthrough], { stdio: "inherit" });
+  const run = spawnSync(process.execPath, [path.join(ROOT, "scripts/run-tests.ts"), ...(chosen.kind === "full" ? [ALL] : files), ...args.passthrough], { stdio: "inherit" });
   if (run.error) {
     console.error(`test:affected: could not start the test runner: ${run.error.message}`);
     process.exit(1);
