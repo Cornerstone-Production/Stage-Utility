@@ -142,6 +142,7 @@ export class MergedInFiles {
     for (const s of sources) if (await hasRecord(s.serviceKey)) back.push(s);
     const left: MergedFileLeft[] = [];
     const work = async () => {
+      if (await taken(archiveRoot())) await syncDirectory(archiveRoot()); // the folder of one that is back, before another copy of its rows leaves
       for (const base of ARCHIVE_SOURCES) left.push(...(await this.settleKind(t, base, back)));
       // The new names first: a power cut between the two leaves both, never neither.
       const aside = setAsideDir(t.serviceKey, t.serviceDate);

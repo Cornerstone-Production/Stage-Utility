@@ -121,6 +121,9 @@ for (const { what, keys, mode, gone = false, short } of [
     const moves = steps.filter((c) => c.startsWith("rename ") && c.includes("archive-set-aside"));
     assert.equal(moves.length, keys.length === 2 ? 3 : 6);
     assert.deepEqual(steps.slice(steps.lastIndexOf(moves.at(-1)!) + 1), LAST_STEPS(keys));
+    // Before the first leaves, the folder of the one that is back is on disk.
+    const untilThen = steps.slice(0, steps.indexOf(moves[0]!));
+    assert.ok(untilThen.lastIndexOf("open archive") > untilThen.lastIndexOf(`save ${keys[0]}`), untilThen.join("\n"));
 
     for (const stop of [...killsOf(calls), ...(EVERY || short !== "kills" ? failuresOf(calls) : [])]) {
       const { zip, rows } = await merged(keys, gone);

@@ -23,6 +23,7 @@ const { deleteServiceRecords, rebuildServiceRecords } = await import("../history
 const { attendanceStore } = await import("../attendance-store.js");
 const { serviceTimelineStore } = await import("../service-timeline-store.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
+const { holdLimits } = await import("./sample-archive.js");
 
 const KEYS = ["a", "z", "b", "t", "t2"];
 const MODES = ["skip", "merge", "replace"] as const;
@@ -315,6 +316,28 @@ test("the service merged away has been recorded again and is in a merge of its o
   assert.deepEqual([done.leftOut.map((l) => `${l.serviceKey} ${l.reason}`), done.stoppedServices, await counts("t")], [["a merging"], ["t"], [6]]);
   await setMark("b", () => undefined);
   await replace(zip);
+  assert.deepEqual([await filesIn("a", "t"), await marksOnDisk()], [files, []]);
+});
+
+test("a file's move that has begun is waited for past the deadline, and is said", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0, { raw: sound("t", 0) });
+  await recorded("a", 20, { raw: sound("a", 20) });
+  const [apart, files] = [await buildArchive(), await filesIn("a", "t")];
+  await merged("a", "t");
+  const saved = holdLimits.importServiceMs;
+  t.after(() => void (holdLimits.importServiceMs = saved));
+  holdLimits.importServiceMs = 500;
+  let landed = false;
+  const done = await onFsCall(["rename"], ["a", "t"], async (call) => {
+    if (!call.text.startsWith("rename t/spl.101.csv")) return call.act();
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    await call.act();
+    landed = true;
+  }, () => replace(apart));
+  assert.deepEqual([landed, done.stoppedServices, done.mergedFilesSetAside.length], [true, ["t"], 1]);
+  holdLimits.importServiceMs = saved;
+  await replace(apart);
   assert.deepEqual([await filesIn("a", "t"), await marksOnDisk()], [files, []]);
 });
 
