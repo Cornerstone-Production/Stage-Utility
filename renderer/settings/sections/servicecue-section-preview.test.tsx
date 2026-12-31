@@ -20,6 +20,7 @@ import { after, afterEach, test, type TestContext } from "node:test";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, settle, resetClientCaches } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
+import { FakeResizeObserver } from "../../test-fixtures/fake-resize-observer.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 import type { PublishSettingsDTO } from "@main/types/servicecue-publish-status";
@@ -115,21 +116,10 @@ test("the preview draws Clock at a card's width, as the Columns row says, where 
   // A rundown under 1024px wide drops the Clock column first. The editor's preview is
   // that narrow inside its card, so a layout with Clock on previewed without one.
   // jsdom measures nothing: the observer reports the card's width.
-  const g = globalThis as unknown as { ResizeObserver?: unknown };
-  const real = g.ResizeObserver;
-  g.ResizeObserver = class {
-    constructor(private cb: (e: { contentRect: { width: number } }[]) => void) {}
-    observe() { this.cb([{ contentRect: { width: 880 } }]); }
-    unobserve() {}
-    disconnect() {}
-  };
+  FakeResizeObserver.install(t).onObserve = { width: 880 };
   // A plan with a service time, which is what gives the Clock column times to show.
   stubFetch(t, { ...RUNDOWN, serviceTimes: ["2026-11-15T15:00:00Z"] });
-  try {
-    await mountOpen();
-    const heads = [...page.container.querySelectorAll("[data-preview] th")].map((th) => th.textContent ?? "");
-    assert.equal(heads.includes("Clock"), true, `the preview left out the Clock its layout shows: ${JSON.stringify(heads)}`);
-  } finally {
-    g.ResizeObserver = real;
-  }
+  await mountOpen();
+  const heads = [...page.container.querySelectorAll("[data-preview] th")].map((th) => th.textContent ?? "");
+  assert.equal(heads.includes("Clock"), true, `the preview left out the Clock its layout shows: ${JSON.stringify(heads)}`);
 });

@@ -89,7 +89,7 @@ describe("what is put back", () => {
     assert.equal(div().clientWidth, 0);
   });
 
-  test("two stubs of one property unwind to the first original, whichever is put back first", () => {
+  test("two stubs of one property end as the original, whichever is put back first, and each shows the later one meanwhile", () => {
     const hand = { after() {} } as never;
     const first = stubSizes({ clientWidth: 1 }, hand);
     const second = stubSizes({ clientWidth: 2 }, hand);
@@ -97,6 +97,13 @@ describe("what is put back", () => {
     second.restore();
     assert.equal(div().clientWidth, 1);
     first.restore();
+    assert.equal(div().clientWidth, 0);
+    // Node runs a test's after-hooks first in, first out: the first stub goes while the second is still on.
+    const earlier = stubSizes({ clientWidth: 1 }, hand);
+    const later = stubSizes({ clientWidth: 2 }, hand);
+    earlier.restore();
+    assert.equal(div().clientWidth, 2);
+    later.restore();
     assert.equal(div().clientWidth, 0);
   });
 

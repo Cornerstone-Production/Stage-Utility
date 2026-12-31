@@ -41,6 +41,15 @@ describe("install", () => {
     second.end();
   });
 
+  test("an install and a remove in one test, put back first in, first out as Node runs them, leave installDom's", () => {
+    const { t, end } = ending();
+    FakeResizeObserver.install(t);
+    FakeResizeObserver.remove(t);
+    assert.equal(g.ResizeObserver, undefined);
+    end();
+    assert.deepEqual([g.ResizeObserver === INERT, g.window.ResizeObserver === INERT], [true, true]);
+  });
+
   test("remove takes the page's ResizeObserver away, and puts it back", () => {
     const { t, end } = ending();
     FakeResizeObserver.remove(t);

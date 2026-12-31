@@ -36,7 +36,9 @@
 // TEST-ONLY: no `.test.` in the filename on purpose; see fake-event-source.ts.
 
 import * as runner from "node:test";
-import type { TestContext } from "node:test";
+import type { SuiteContext, TestContext } from "node:test";
+
+import { endsWith, setProperty } from "./layered-property.js";
 
 /** What an entry's `contentRect` carries, in the numbers a test cares about. */
 export interface ObservedBox {
@@ -65,12 +67,12 @@ export class FakeResizeObserver {
   }
 
   /** Make this the page's ResizeObserver until the test ends (`t`), or the file does, forgetting every earlier observer. */
-  static install(t?: TestContext): typeof FakeResizeObserver {
+  static install(t?: TestContext | SuiteContext): typeof FakeResizeObserver {
     return swap(t, FakeResizeObserver);
   }
 
   /** Take the page's ResizeObserver away, as a browser without one has it, until the test ends. */
-  static remove(t?: TestContext): void {
+  static remove(t?: TestContext | SuiteContext): void {
     swap(t, undefined);
   }
 
@@ -117,23 +119,15 @@ function holders(): Record<string, unknown>[] {
   return w && w !== g ? [g, w] : [g];
 }
 
-function swap(t: TestContext | undefined, now: typeof FakeResizeObserver | undefined): typeof FakeResizeObserver {
+function swap(t: TestContext | SuiteContext | undefined, now: typeof FakeResizeObserver | undefined): typeof FakeResizeObserver {
   if (!t && runner.getTestContext?.()) throw new Error("FakeResizeObserver was called with no context inside a test or a hook: hand it `t`, or call it at the top of the file");
-  const was = holders().map((h) => [h, Object.getOwnPropertyDescriptor(h, KEY)] as const);
   FakeResizeObserver.instances = [];
   FakeResizeObserver.observations = [];
   FakeResizeObserver.onObserve = undefined;
-  for (const h of holders()) {
-    if (now) Object.defineProperty(h, KEY, { value: now, configurable: true, writable: true });
-    else delete h[KEY];
-  }
-  const restore = (): void => {
-    for (const [h, d] of was) {
-      if (d) Object.defineProperty(h, KEY, d);
-      else delete h[KEY];
-    }
-  };
-  if (t) t.after(restore);
+  const puts = holders().map((h) => setProperty(h, KEY, now && { value: now, configurable: true, writable: true }));
+  const restore = (): void => puts.forEach((put) => put());
+  // A beforeEach hook is handed a test's context, typed as either.
+  if (t) endsWith(t, "FakeResizeObserver", restore);
   else runner.after(restore);
   return FakeResizeObserver;
 }

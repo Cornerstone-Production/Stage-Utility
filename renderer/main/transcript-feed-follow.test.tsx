@@ -42,6 +42,8 @@ import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installRenderDom, unmountAndTeardown } from "../test-dom.js";
+import { boxOf } from "../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 
 const teardown = installRenderDom();
 const { render, cleanup, act } = await import("@testing-library/react");
@@ -52,33 +54,17 @@ after(() => unmountAndTeardown(cleanup, teardown));
 
 const VIEWPORT = 1000;
 let rowHeight = 50;
-let roCallbacks: (() => void)[] = [];
 const g = globalThis as unknown as Record<string, unknown>;
-// installDom copies jsdom's window globals onto globalThis, which is where the
-// component reads ResizeObserver from.
-const savedRO = g.ResizeObserver;
 const savedIntoView = (g.Element as { prototype: Record<string, unknown> }).prototype.scrollIntoView;
+/** The observers the feed made, to stand in for a line rewrapping. */
+let RO: typeof FakeResizeObserver;
 
-beforeEach(() => {
+beforeEach((t) => {
   rowHeight = 50;
-  roCallbacks = [];
-  // A ResizeObserver the test can fire, to stand in for a line rewrapping.
-  g.ResizeObserver = class {
-    private cb: () => void;
-    constructor(cb: () => void) {
-      this.cb = cb;
-      roCallbacks.push(() => this.cb());
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {
-      roCallbacks = roCallbacks.filter((f) => f !== this.cb);
-    }
-  };
+  RO = FakeResizeObserver.install(t);
 });
 afterEach(() => {
   cleanup();
-  g.ResizeObserver = savedRO;
   (g.Element as { prototype: Record<string, unknown> }).prototype.scrollIntoView = savedIntoView;
 });
 
@@ -103,8 +89,7 @@ function fakeLayout(scroller: HTMLElement) {
   const height = () =>
     [...scroller.querySelectorAll("p")].reduce((h, p) => h + rowHeight * Math.ceil((p.textContent ?? "").length / 40), 0);
   const max = () => Math.max(0, height() - VIEWPORT);
-  Object.defineProperty(scroller, "scrollHeight", { get: height, configurable: true });
-  Object.defineProperty(scroller, "clientHeight", { get: () => VIEWPORT, configurable: true });
+  boxOf(scroller, { scrollHeight: height, clientHeight: VIEWPORT });
   Object.defineProperty(scroller, "scrollTop", {
     get: () => Math.min(top, max()),
     set: (v: number) => {
@@ -191,9 +176,7 @@ describe("the scrollable transcript feed keeps following the newest line", () =>
     // delivers a scroll event while the content is taller than when it was
     // last pinned; nobody scrolled.
     rowHeight = 60;
-    act(() => {
-      for (const cb of roCallbacks) cb();
-    });
+    act(() => RO.fire());
     layout.scrollEvent();
     assert.equal(layout.distance(), 0, "a rewrap must not leave the newest line out of sight");
 

@@ -368,18 +368,10 @@ const BASES: Base[] = [
     byHandIn: sizesByHand,
     byHand: [
       "renderer/components/attendance-trend-chart.test.tsx",
-      "renderer/main/no-resize-observer.test.tsx",
-      "renderer/main/rundown-keeps-live-row-centred.test.tsx",
-      "renderer/main/transcript-feed-follow.test.tsx",
       "renderer/main/video/video-object.test.tsx",
-      "renderer/settings/sections/servicecue-layouts-page.test.tsx",
       "renderer/settings/sections/stageplots-edit.test.tsx",
-      "renderer/settings/sections/view-preview.test.tsx",
-      "renderer/test-dom.ts",
     ],
-    exceptions: {
-      "renderer/test-fixtures/element-size.ts": "the base itself",
-    },
+    exceptions: {},
   },
   {
     name: "the page's ResizeObserver",
@@ -388,13 +380,6 @@ const BASES: Base[] = [
     byHandIn: standsInForObserver,
     byHand: [
       "renderer/components/attendance-trend-chart.test.tsx",
-      "renderer/lib/observe-resize.test.tsx",
-      "renderer/main/no-resize-observer.test.tsx",
-      "renderer/main/rundown-keeps-live-row-centred.test.tsx",
-      "renderer/main/transcript-feed-follow.test.tsx",
-      "renderer/main/transcript-feed.test.tsx",
-      "renderer/settings/sections/servicecue-section-preview.test.tsx",
-      "renderer/settings/sections/view-preview.test.tsx",
     ],
     exceptions: {},
   },

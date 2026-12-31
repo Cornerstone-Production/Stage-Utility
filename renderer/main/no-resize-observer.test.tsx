@@ -21,9 +21,12 @@
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
+import type { TestContext } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, settle } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
 import { pvpView } from "../test-fixtures/pvp-view.js";
 
@@ -56,11 +59,9 @@ import type { PvpLayerDTO, PvpStatusDTO } from "@main/types/pvp";
 import type { LayoutObjectConfig } from "@main/types/stage";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
-const g = globalThis as unknown as { ResizeObserver?: unknown; HTMLElement: { prototype: object }; window: Window };
-const RealRO = g.ResizeObserver;
+const g = globalThis as unknown as { HTMLElement: { prototype: object }; window: Window };
 
 after(async () => {
-  g.ResizeObserver = RealRO;
   cleanup();
   await settle();
   teardown();
@@ -70,35 +71,34 @@ afterEach(cleanup);
 /** The box every element reports. `row` is how tall each child of a container is. */
 const box = { w: 400, h: 120, row: 120, scrollW: 0 };
 
-function stubLayout(t: { after: (fn: () => void) => void }): void {
+function stubLayout(t: TestContext): void {
+  stubSizes(
+    {
+      clientWidth: () => box.w,
+      clientHeight: () => box.h,
+      offsetWidth: () => box.w,
+      // A container is the box; a child of one is a row.
+      offsetHeight: (el) => (el.parentElement?.hasAttribute("data-box") ? box.row : box.h),
+      scrollWidth: (el) => box.scrollW || el.clientWidth,
+    },
+    t,
+  );
+  // A position, not a size, so stubSizes does not answer it.
   const proto = g.HTMLElement.prototype;
-  const names = ["clientWidth", "clientHeight", "offsetWidth", "offsetHeight", "offsetTop", "scrollWidth"] as const;
-  const saved = names.map((n) => [n, Object.getOwnPropertyDescriptor(proto, n)] as const);
-  const get = (n: (typeof names)[number], fn: (el: HTMLElement) => number) =>
-    Object.defineProperty(proto, n, { configurable: true, get() { return fn(this as HTMLElement); } });
-  get("clientWidth", () => box.w);
-  get("clientHeight", () => box.h);
-  get("offsetWidth", () => box.w);
-  // A container is the box; a child of one is a row.
-  get("offsetHeight", (el) => (el.parentElement?.hasAttribute("data-box") ? box.row : box.h));
-  get("offsetTop", (el) => Array.from(el.parentElement?.children ?? []).indexOf(el) * box.row);
-  get("scrollWidth", (el) => box.scrollW || el.clientWidth);
+  const offsetTop = Object.getOwnPropertyDescriptor(proto, "offsetTop");
+  Object.defineProperty(proto, "offsetTop", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return Array.from(this.parentElement?.children ?? []).indexOf(this) * box.row;
+    },
+  });
   t.after(() => {
-    for (const [n, d] of saved) {
-      if (d) Object.defineProperty(proto, n, d);
-      else delete (proto as Record<string, unknown>)[n];
-    }
+    if (offsetTop) Object.defineProperty(proto, "offsetTop", offsetTop);
+    else delete (proto as Record<string, unknown>).offsetTop;
     box.w = 400;
     box.h = 120;
     box.row = 120;
     box.scrollW = 0;
-  });
-}
-
-function withoutResizeObserver(t: { after: (fn: () => void) => void }): void {
-  delete g.ResizeObserver;
-  t.after(() => {
-    g.ResizeObserver = RealRO;
   });
 }
 
@@ -120,7 +120,7 @@ function canvasScale(c: HTMLElement): number | null {
 describe("with no ResizeObserver", () => {
   test("a layout mounts, scales its canvas to its box, follows the window, and draws a service order", async (t) => {
     stubLayout(t);
-    withoutResizeObserver(t);
+    FakeResizeObserver.remove(t);
     box.w = 960;
     box.h = 540;
     let container!: HTMLElement;
@@ -155,7 +155,7 @@ describe("with no ResizeObserver", () => {
 
   test("a readout renders with a size from its box, and follows the window", (t) => {
     stubLayout(t);
-    withoutResizeObserver(t);
+    FakeResizeObserver.remove(t);
     const { container } = render(<Readout value="0:04:12" />);
     const small = valueFontPx(container);
     assert.ok(small > 0, `the readout drew its value at ${small}px: it never measured its box`);
@@ -170,7 +170,7 @@ describe("with no ResizeObserver", () => {
 
   test("a PVP object measures its box: the rows that do not fit are counted", (t) => {
     stubLayout(t);
-    withoutResizeObserver(t);
+    FakeResizeObserver.remove(t);
     const layer = (n: number): PvpLayerDTO => ({
       uuid: `l${n}`, name: `Layer ${n}`, index: n, state: "video",
       mediaName: `clip_${n}.mp4`, mediaUuid: `m${n}`, lastCueName: null, lastCueUuid: null, nextCueName: null,
@@ -193,7 +193,7 @@ describe("with no ResizeObserver", () => {
 
   test("a scores object sizes its strip to its box", (t) => {
     stubLayout(t);
-    withoutResizeObserver(t);
+    FakeResizeObserver.remove(t);
     const team = (id: string, score: number): ScoreTeamDTO => ({
       id, abbreviation: `T${id}`, name: `Team ${id}`, displayName: `Team ${id}`,
       color: null, logo: null, record: null, score,

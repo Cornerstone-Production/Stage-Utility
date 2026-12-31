@@ -20,6 +20,7 @@ import { JSDOM } from "jsdom";
 
 import type { WatchingMethod } from "../main/services/fixtures/console-record.js";
 import { nameElementsInFailures } from "./test-fixtures/element-asserts.js";
+import { stubSizes } from "./test-fixtures/element-size.js";
 
 // A failing assert on an element would otherwise print the whole page, which takes gigabytes.
 nameElementsInFailures();
@@ -288,12 +289,7 @@ export function installRenderDom({
   const teardown = installDom(undefined, platformStubs);
   const g = globalThis as unknown as Record<string, unknown>;
 
-  if (clientHeight !== undefined) {
-    Object.defineProperty((g.HTMLElement as { prototype: object }).prototype, "clientHeight", {
-      get: () => clientHeight,
-      configurable: true,
-    });
-  }
+  const sizes = clientHeight === undefined ? undefined : stubSizes({ clientHeight });
 
   // jsdom ships no EventSource, and a render reaches one: the state hooks open
   // the state stream. Left unstubbed the hook throws on mount; left real it
@@ -313,6 +309,7 @@ export function installRenderDom({
   return () => {
     if (hadEventSource) Object.defineProperty(g, "EventSource", hadEventSource);
     else delete g.EventSource;
+    sizes?.restore();
     teardown();
   };
 }

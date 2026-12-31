@@ -32,7 +32,9 @@
 // TEST-ONLY: no `.test.` in the filename on purpose; see fake-event-source.ts.
 
 import * as runner from "node:test";
-import type { TestContext } from "node:test";
+import type { SuiteContext, TestContext } from "node:test";
+
+import { endsWith, setProperty } from "./layered-property.js";
 
 type Answer = number | ((el: Element) => number);
 
@@ -77,11 +79,9 @@ function owner(name: string): object {
 
 function define(sizes: Sizes, on?: object): SizeStub {
   const reads: string[] = [];
-  const put: { target: object; name: string; was: PropertyDescriptor | undefined }[] = [];
+  const puts: (() => void)[] = [];
   const set = (name: string, descriptor: PropertyDescriptor): void => {
-    const target = on ?? owner(name);
-    put.push({ target, name, was: Object.getOwnPropertyDescriptor(target, name) });
-    Object.defineProperty(target, name, { configurable: true, ...descriptor });
+    puts.push(setProperty(on ?? owner(name), name, { configurable: true, ...descriptor }));
   };
   for (const name of NUMBERS) {
     const answer = sizes[name];
@@ -103,25 +103,14 @@ function define(sizes: Sizes, on?: object): SizeStub {
       },
     });
   }
-  let done = false;
-  return {
-    reads,
-    restore() {
-      if (done) return;
-      done = true;
-      for (const { target, name, was } of put.reverse()) {
-        if (was) Object.defineProperty(target, name, was);
-        else delete (target as Record<string, unknown>)[name];
-      }
-    },
-  };
+  return { reads, restore: () => puts.forEach((put) => put()) };
 }
 
 /** Answer these sizes for every element until the test ends (`t`), or the file does. */
-export function stubSizes(sizes: Sizes, t?: TestContext): SizeStub {
+export function stubSizes(sizes: Sizes, t?: TestContext | SuiteContext): SizeStub {
   if (!t && runner.getTestContext?.()) throw new Error("stubSizes was called with no context inside a test or a hook: hand it `t`, or call it at the top of the file");
   const stub = define(sizes);
-  if (t) t.after(stub.restore);
+  if (t) endsWith(t, "stubSizes", stub.restore);
   else runner.after(stub.restore);
   return stub;
 }

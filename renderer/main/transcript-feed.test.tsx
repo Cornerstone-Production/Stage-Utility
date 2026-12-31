@@ -26,6 +26,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
 import { installRenderDom, unmountAndTeardown } from "../test-dom.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 
 const teardown = installRenderDom();
 const { render, cleanup } = await import("@testing-library/react");
@@ -164,23 +165,15 @@ describe("TranscriptFeed re-renders only the lines that changed", () => {
 // test asserting it is load-bearing would be asserting something false.
 
 describe("the scrollable feed's follow does not assume a ResizeObserver", () => {
-  test("renders and updates without throwing when the browser has no ResizeObserver", () => {
+  test("renders and updates without throwing when the browser has no ResizeObserver", (t) => {
     // installDom stubs ResizeObserver for every test; a kiosk browser need not
     // have one, and an unguarded `new ResizeObserver` would throw inside the
     // layout effect the moment this mounts. Removed here on purpose.
-    // installDom copies jsdom's window globals onto globalThis, which is where
-    // the component reads it from.
-    const g = globalThis as unknown as Record<string, unknown>;
-    const saved = g.ResizeObserver;
-    delete g.ResizeObserver;
-    try {
-      const lines = buildBuffer(3);
-      assert.doesNotThrow(() => {
-        const { rerender } = render(<TranscriptFeed lines={lines} scrollable />);
-        rerender(<TranscriptFeed lines={[...lines, makeLine("L3", "a new line")]} scrollable />);
-      });
-    } finally {
-      g.ResizeObserver = saved;
-    }
+    FakeResizeObserver.remove(t);
+    const lines = buildBuffer(3);
+    assert.doesNotThrow(() => {
+      const { rerender } = render(<TranscriptFeed lines={lines} scrollable />);
+      rerender(<TranscriptFeed lines={[...lines, makeLine("L3", "a new line")]} scrollable />);
+    });
   });
 });
