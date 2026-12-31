@@ -313,10 +313,7 @@ const BASES: Base[] = [
     word: "EventSource",
     byHandIn: standsInForStream,
     byHand: [
-      "renderer/lib/sse-fallback.test.ts",
       "renderer/lib/sse-shared-worker.test.ts",
-      "renderer/lib/sse-worker-recovery.test.ts",
-      "renderer/main/display-presence-wiring.test.tsx",
       "renderer/main/use-stage-state.test.tsx",
       "renderer/test-dom.test.ts",
       "renderer/test-dom.ts",

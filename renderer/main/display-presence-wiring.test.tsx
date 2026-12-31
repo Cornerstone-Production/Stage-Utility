@@ -16,6 +16,7 @@ import { after, beforeEach, describe, test } from "node:test";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, settle } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
@@ -31,37 +32,11 @@ Object.defineProperty(HTMLElement.prototype, "clientHeight", {
 // and never updated pass a full suite green — which is the exact behaviour this
 // file exists for, since the dot going dark when a tab closes arrives only ever
 // as a pushed frame.
-type Frame = (e: { data: string }) => void;
-const streams: StubEventSource[] = [];
-class StubEventSource {
-  static readonly CONNECTING = 0;
-  readyState = 0;
-  onmessage: unknown = null;
-  onerror: unknown = null;
-  onopen: unknown = null;
-  listeners = new Map<string, Set<Frame>>();
-  constructor() {
-    streams.push(this);
-  }
-  addEventListener(channel: string, cb: Frame): void {
-    let set = this.listeners.get(channel);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(channel, set);
-    }
-    set.add(cb);
-  }
-  removeEventListener(channel: string, cb: Frame): void {
-    this.listeners.get(channel)?.delete(cb);
-  }
-  close(): void {}
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 /** Push a `displays:presence` frame down every open stream, as the server does. */
 function pushPresence(connected: string[], rev: number): void {
-  const data = JSON.stringify({ connected, rev });
-  for (const s of streams) for (const cb of [...(s.listeners.get("displays:presence") ?? [])]) cb({ data });
+  for (const s of FakeEventSource.instances) s.push("displays:presence", { connected, rev });
 }
 
 const ROUTED_VIEW: View = {
