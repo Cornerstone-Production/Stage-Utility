@@ -121,18 +121,20 @@ switching to **Manual** stops a scan already running, and a newer scan (Refresh
 now, or the one an allowed-service-type change starts) supersedes an older one. A
 newer scan that fails applies nothing and supersedes nothing, so an older scan's
 answer still lands. A press of **Auto** or an allowed-service-type change made while
-such a scan is running gets a scan of its own when that one ends, failed or not. A
-failed read of the service types themselves is held for 30 seconds, so a scan inside
-that time fails too, and the next refresh is the next try. Picks follow the same rule among themselves: of two picks the
-later one wins, and a later one that fails or changes nothing (a plan that is not
-there, **Next plan** at the last plan) leaves the earlier one to apply. Each scan
-or pick set aside this way says so on `/log` (see
-[Updates and logs](../ops/updates-and-logs.md)). A plan picked by hand keeps its
-own service type: if a scan moved to another type while the pick read Planning
-Center, the pick brings its type back with its plan, in one step. A pick may follow
-a plan of a service type that is not in the allowed list; Auto then moves on at its
-next scan. When `settings.json` cannot record a pick, the screens still follow it,
-the pick reports the failure, and a restart follows the choice the file holds.
+a scan started by either is running gets one more scan when that one ends, failed or
+not. A failed read of the service types is held for 30 seconds: a scan inside that
+time fails too, except **Refresh now**, which asks again. After it, press **Auto**
+again or use **Refresh now**; otherwise a plan that is not over stays until the next
+refresh. Picks follow the same rule among themselves: of two picks the later one
+wins, and a later one that fails or changes nothing (a plan that is not there,
+**Next plan** at the last plan) leaves the earlier one to apply. Each scan or pick
+set aside this way says so on `/log` (see [Updates and
+logs](../ops/updates-and-logs.md)). A plan picked by hand keeps its own service
+type: if a scan moved to another type while the pick read Planning Center, the pick
+brings its type back with its plan, in one step. A pick may follow a plan of a
+service type that is not in the allowed list; Auto then moves on at its next scan.
+When `settings.json` cannot record a pick, the screens still follow it, the pick
+reports the failure, and a restart follows the choice the file holds.
 
 A plan whose service Planning Center still reports running, in one of its items
 and not parked past its SERVICE END header, is never treated as over: neither the
