@@ -544,10 +544,12 @@ is never written over, and recording carries on beside it:
   for that file wait in memory. The server never opens the file a second time or
   gives up on the write, so two writes cannot mix in it. After 30 seconds an
   `[archive]` line names the service's folder and the file, and another says how
-  long the write took once it answers. The rows land then; a stop or restart
-  before that keeps them for the next start ([Stopping and
-  restarting](#stopping-and-restarting)). A disk that answers no write at all
-  holds up every service on it.
+  long the write took once it answers, and the rows land then. Leave the server
+  running until it does: the rows are kept over a restart ([Stopping and
+  restarting](#stopping-and-restarting)), but the old server can fail to exit and
+  the new one reads the same file before it opens its pages, so neither may be
+  there. Four files stuck at once hold up every other file the server reads or
+  writes, and so does a disk that answers nothing.
 - **Nothing is decided from the gap.** While any service record cannot be read,
   the data archive's export, inspect and import refuse (an import took that
   service for new and replaced it), and so does the History workbook; a
@@ -572,8 +574,8 @@ rather than over st1-p1-t1.json, because …
 [archive] 2026-10-18_st1-p1-t1/spl.csv could not be read (EACCES). Recording spl
 into the next file beside it, and leaving this one as it is.
 [archive] 2026-10-18_st1-p1-t1: a write to spl.csv has not answered for 30 s. Its
-rows wait in memory; nothing else writes that file. If it does not clear, restart
-the server.
+rows wait in memory; nothing else writes that file. Check the disk, and do not
+restart the server until it answers: a restart waits on the same file.
 [archive] 2026-10-18_st1-p1-t1: the write to spl.csv answered after 47 s.
 ```
 

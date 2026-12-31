@@ -169,7 +169,7 @@ test("a reading whose write does not answer is said as Resi's, and so is the ans
   answer();
   await store.read(1, NOON + MIN);
   assert.deepEqual(said.text(), [
-    "[resi] history: a write to 2026-03-08.csv has not answered for 30 s. Its rows wait in memory; nothing else writes that file. If it does not clear, restart the server.",
+    "[resi] history: a write to 2026-03-08.csv has not answered for 30 s. Its rows wait in memory; nothing else writes that file. Check the disk, and do not restart the server until it answers: a restart waits on the same file.",
     "[resi] history: the write to 2026-03-08.csv answered after 40 s.",
   ]);
 });

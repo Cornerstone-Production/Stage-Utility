@@ -26,6 +26,8 @@ export class CsvAppender {
   /** Files this appender could not read or append to. Not tried again until
    *  the server restarts: one that fails on every row would log on every row. */
   private passedOver = new Set<string>();
+  /** The file the write under way is about, which is not `activeFile` while one is being opened. */
+  private touching: string;
   /** The file whose write has been out for UNANSWERED_MS and is still out; null when there is none. */
   unanswered: string | null = null;
 
@@ -36,7 +38,9 @@ export class CsvAppender {
     private readonly lost: (why: string) => void = (why) => console.error(`[archive] ${base}: ${why}`),
     /** What the lines about an unanswered write start with. */
     private readonly tag = `[archive] ${path.basename(dir)}:`,
-  ) {}
+  ) {
+    this.touching = `${base}.csv`;
+  }
 
   /**
    * Queue a row. Resolves true once it has landed, false when it could not be
@@ -71,10 +75,10 @@ export class CsvAppender {
   private async timedWrite(headers: string[], row: (string | number | null)[]): Promise<void> {
     const since = Date.now();
     const timer = setTimeout(() => {
-      this.unanswered = this.activeFile ?? `${this.base}.csv`;
+      this.unanswered = this.touching;
       console.warn(
         `${scrub(this.tag)} a write to ${scrub(this.unanswered)} has not answered for ${UNANSWERED_MS / 1000} s. ` +
-          "Its rows wait in memory; nothing else writes that file. If it does not clear, restart the server.",
+          "Its rows wait in memory; nothing else writes that file. Check the disk, and do not restart the server until it answers: a restart waits on the same file.",
       );
     }, UNANSWERED_MS);
     timer.unref();
@@ -145,6 +149,7 @@ export class CsvAppender {
     for (let i = 1; i <= MAX_ROLL; i++) {
       const name = i === 1 ? `${this.base}.csv` : `${this.base}.${i}.csv`;
       if (this.passedOver.has(name)) continue;
+      this.touching = name;
       const file = path.join(this.dir, name);
       let existing: FileHead | null;
       try {

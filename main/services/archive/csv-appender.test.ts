@@ -322,7 +322,9 @@ test("an empty file gets its header and says nothing", async (t) => {
 function answerByHand(t: TestContext) {
   const real = fsp.appendFile;
   const waiting: (() => void)[] = [];
+  let issued = 0;
   t.mock.method(fsp, "appendFile", (async (...args: Parameters<typeof real>) => {
+    issued++;
     await new Promise<void>((resolve) => waiting.push(resolve));
     return real(...args);
   }) as never);
@@ -334,7 +336,7 @@ function answerByHand(t: TestContext) {
   const out = async () => {
     while (waiting.length === 0) await new Promise((resolve) => setImmediate(resolve));
   };
-  return { out, answer: () => waiting.shift()!() };
+  return { out, answer: () => waiting.shift()!(), issued: () => issued };
 }
 
 test("a write that does not answer is said once at 30 s and once when it answers, and so is the next one", { timeout: 10_000 }, async (t) => {
@@ -344,7 +346,7 @@ test("a write that does not answer is said once at 30 s and once when it answers
   const disk = answerByHand(t);
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const a = new CsvAppender(dir, "spl");
-  const stuck = `[archive] ${path.basename(dir)}: a write to spl.csv has not answered for 30 s. Its rows wait in memory; nothing else writes that file. If it does not clear, restart the server.`;
+  const stuck = `[archive] ${path.basename(dir)}: a write to spl.csv has not answered for 30 s. Its rows wait in memory; nothing else writes that file. Check the disk, and do not restart the server until it answers: a restart waits on the same file.`;
 
   const first = a.append(["at", "db"], ["t1", 90]);
   const behind = a.append(["at", "db"], ["t2", 91]);
@@ -356,6 +358,8 @@ test("a write that does not answer is said once at 30 s and once when it answers
   assert.deepEqual(said.text("warn"), [stuck]);
   assert.equal(a.unanswered, "spl.csv");
   t.mock.timers.tick(30_000);
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(disk.issued(), 1, "a second write went to a file whose first has not answered");
   assert.deepEqual(said.text(), [stuck], "said again at 60 s");
   disk.answer();
   await first;
@@ -378,6 +382,44 @@ test("a write that does not answer is said once at 30 s and once when it answers
   await second;
   assert.deepEqual(said.text(), [stuck, answered, stuck, `[archive] ${path.basename(dir)}: the write to spl.csv answered after 31 s.`]);
   assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), "at,db\nt1,90\nt2,91\nt3,92\n");
+});
+
+test("a write that does not answer while a new file is opened is said of that file", { timeout: 10_000 }, async (t) => {
+  const said = recordConsole(t);
+  const dir = scratchDir();
+  await fs.writeFile(path.join(dir, "spl.csv"), "at,other\n");
+  const disk = answerByHand(t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const a = new CsvAppender(dir, "spl");
+  const row = a.append(["at", "db"], ["t1", 90]);
+  await disk.out(); // spl.2.csv's header
+  t.mock.timers.tick(30_000);
+  assert.equal(a.unanswered, "spl.2.csv");
+  assert.match(said.text("warn")[0]!, /a write to spl\.2\.csv has not answered/);
+  disk.answer();
+  await disk.out();
+  disk.answer();
+  await row;
+});
+
+test("a write the disk refused is not said later as one that did not answer", async (t) => {
+  const said = recordConsole(t);
+  const dir = scratchDir();
+  await fs.writeFile(path.join(dir, "spl.csv"), "at,db\n");
+  t.mock.method(fsp, "appendFile", (async () => {
+    throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+  }) as never);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const a = new CsvAppender(dir, "spl");
+  assert.equal(await a.append(["at", "db"], ["t1", 90]), false);
+  t.mock.timers.tick(60_000);
+  assert.equal(a.unanswered, null);
+  assert.deepEqual(said.text("warn"), []);
 });
 
 test("a write that does not answer keeps no process alive", { timeout: 10_000 }, async (t) => {
