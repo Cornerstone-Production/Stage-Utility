@@ -1083,6 +1083,17 @@ a path or a credential. If you see one, report it.
 | `[wireless]` | A `wireless-connections.json` entry with no id or config, named with its place and left out of the connections, kept in the file by every save ([An entry a store cannot use](reliability.md#an-entry-a-store-cannot-use)); connection setup, a Test connection that failed and why, credential migration, a stored password cleared (by the operator, or because the connection's address or provider changed), a non-string credential ignored, meter-rate changes, a saved meter rate outside 100 to 60 000 ms run at the nearer end at start-up, and a connection save that failed after its credentials were written, with those credentials not put back ([When a target or rule will not save](reliability.md#when-a-target-or-rule-will-not-save)): [Wireless](../integrations/wireless.md); browser-side, a wireless connection edit (rename, provider, config, enable, remove, polling interval) that failed |
 | `[youtube]` | Live-status polling and its outages, a spent quota among them ([Connection outages](#connection-outages)), and the device-code connect flow: code issued, approved, approved but failing its first check, or refused: [YouTube](../integrations/youtube.md) |
 
+### What the log hides
+
+A user and password in a URL are taken out of a line, and a value whose name says it is a
+credential reads `<redacted>`: a name ending in `password`, `token`, `secret`, `signature`,
+`credential` and the like (`GITHUB_TOKEN=`, `X-Amz-Signature=`), an `api_key` or a
+`streamKey`, a cookie or an `Authorization` header, in a query, a form, JSON or a header. A
+`key=` or `auth=` is hidden in a URL's query and shown elsewhere, so `key=F13`, `auth: ok` and
+`serviceKey=` stay readable, as does prose after a colon (`could not read the token: ENOENT`).
+A secret under another name, or with a space in it and nothing after it to mark its end, can
+still show: read a log before sending it to anyone.
+
 ### Why a value on the page can read `\n`
 
 One record per line is what makes the page readable, and plenty of what gets
