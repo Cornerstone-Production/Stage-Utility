@@ -275,7 +275,7 @@ describe("History: Edit times in the app's zone, from a browser in another", () 
       return found;
     });
     assert.equal((post!.body as { endedAt?: string }).endedAt, "2026-11-23T00:12:00.000Z");
-    assert.equal((post!.body as { startedAt?: string | null }).startedAt, null, "the untouched Started was sent as a change");
+    assert.ok(!("startedAt" in (post!.body as object)), "the untouched Started was sent as a change");
   });
 
   test("a window the server says would delete data is sent again only once confirmed", async () => {

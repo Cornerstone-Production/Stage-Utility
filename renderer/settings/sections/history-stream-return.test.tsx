@@ -287,7 +287,7 @@ test("an item's untouched end follows the record under a typed start, and Save d
   await click(() => document.querySelector('button[aria-label^="Save"]'), "the row's Save");
   assert.deepEqual(
     net.sent("POST /api/history/item-times").map((r) => r.body),
-    [{ serviceKey: NINE, itemId: "a", sequence: 0, startedAt: iso("09:01:00"), endedAt: null }],
+    [{ serviceKey: NINE, itemId: "a", sequence: 0, startedAt: iso("09:01:00") }],
   );
 });
 

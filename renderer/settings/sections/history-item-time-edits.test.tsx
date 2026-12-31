@@ -218,11 +218,10 @@ describe("History: correcting one item's recorded times", () => {
     assert.equal(body.itemId, "vid-1");
     assert.equal(body.sequence, 0, "the RUN, not just the plan item");
     assert.equal(body.endedAt, PREROLL_FIXED_END);
-    assert.equal(
-      body.startedAt,
-      null,
-      "an untouched field must send null, not an override — the fields carry whole seconds and the " +
-        "recorder writes milliseconds, so sending Started back marks the row edited for a field nobody touched",
+    assert.ok(
+      !("startedAt" in body),
+      "an untouched field must not be sent: its value would mark the row edited for a field nobody touched, " +
+        "and null would drop a correction another desk had just made to it",
     );
   });
 
@@ -240,7 +239,7 @@ describe("History: correcting one item's recorded times", () => {
 
     const body = await eventually(() => savedBody("nothing was POSTed"));
     assert.equal(body.endedAt, null, "typing the recorded time back must CLEAR the override");
-    assert.equal(body.startedAt, null);
+    assert.ok(!("startedAt" in body), "the untouched field was sent too");
   });
 
   test("an edited row shows the marker, its recorded-vs-edited tooltip, and a Reset", async () => {

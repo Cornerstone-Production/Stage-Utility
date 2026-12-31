@@ -63,6 +63,12 @@ function startsAt(tl: Pick<ServiceTimeline, "serviceTimeStartsAt" | "startedAt">
   return fmtTime(tl.serviceTimeStartsAt ?? tl.startedAt);
 }
 
+/** One item's corrected times as they are sent: absent keeps what the server holds, null puts the recorded time back. */
+interface ItemTimesSent {
+  startedAt?: string | null;
+  endedAt?: string | null;
+}
+
 const isKindList = (v: unknown): v is string[] => Array.isArray(v) && v.every((k) => typeof k === "string");
 
 /**
@@ -1532,7 +1538,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
      * than the push, still sees its row change. An answer for a service the
      * page has since left is dropped: that page's own read shows the truth.
      */
-    function setItemTimes(run: { itemId: string; sequence: number; startedAt: string | null; endedAt: string | null }) {
+    function setItemTimes(run: { itemId: string; sequence: number } & ItemTimesSent) {
       const key = det.serviceKey;
       return applyReplyUnlessPushed(
         "service-timeline:history",
@@ -1554,7 +1560,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
      * row already commits on its own for the same reason.
      */
     async function saveItemTimes(it: ServiceTimelineItem) {
-      const d = draftFor(it);
+      // Only the fields typed in, and the server keeps the other as it stands: the
+      // record here can be older than another desk's edit of it.
+      const { start, end } = itemTimeDraft[rowKey(it)] ?? {};
       // The RECORDED stamps — what the fields are compared against, and the anchor
       // for the date an HH:MM:SS is put back onto.
       const wasStart = it.editedFrom?.startedAt ?? it.startedAt;
@@ -1581,7 +1589,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         if (recorded != null && typed === itemTimeInput(recorded)) return null;
         return fromZonedTimeInput(typed, Date.parse(recorded ?? it.startedAt), editZone) ?? null;
       };
-      await commitRow(it, field(d.start, wasStart), field(d.end, wasEnd), "Item times updated", "Couldn't update this item");
+      const times: ItemTimesSent = {};
+      if (start !== undefined) times.startedAt = field(start, wasStart);
+      if (end !== undefined) times.endedAt = field(end, wasEnd);
+      await commitRow(it, times, "Item times updated", "Couldn't update this item");
     }
 
     /**
@@ -1590,11 +1601,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
      * the record — for Reset, "put it back" has to work mid-edit, which is
      * exactly when an operator wants it.
      */
-    async function commitRow(it: ServiceTimelineItem, startedAt: string | null, endedAt: string | null, done: string, failed: string) {
+    async function commitRow(it: ServiceTimelineItem, times: ItemTimesSent, done: string, failed: string) {
       const key = rowKey(it);
       await oneRowWrite(key, async () => {
         try {
-          await setItemTimes({ itemId: it.itemId, sequence: it.sequence, startedAt, endedAt });
+          await setItemTimes({ itemId: it.itemId, sequence: it.sequence, ...times });
           setItemTimeDraft((prev) => {
             const next = { ...prev };
             delete next[key];
@@ -1813,7 +1824,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
                       className={cn("ml-2 rounded-md border border-line-strong px-1.5 py-px align-middle text-caption2 text-fg-muted hover:bg-fill", wideOnly)}
                       disabled={saving}
                       aria-label={`Reset times — ${it.title || "item"}`}
-                      onClick={() => void commitRow(it, null, null, "Item times reset to the recording", "Couldn't reset this item")}
+                      onClick={() => void commitRow(it, { startedAt: null, endedAt: null }, "Item times reset to the recording", "Couldn't reset this item")}
                     >
                       Reset
                     </button>

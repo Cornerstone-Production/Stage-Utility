@@ -837,7 +837,8 @@ all follow. A corrected row is marked **edited**, with the recorded times in its
 tooltip and a **Reset** beside it that puts them back. Each item saves with
 its own **Save**; the form's Save, Cancel, Merge, a second Edit times or
 **All services** with an item's times typed but not saved asks before dropping
-them.
+them. Save sends only the time you typed, so the other keeps whatever another
+screen has set it to.
 
 The correction is an overlay, not a rewrite. The recorded stamps stay exactly as
 the recorder wrote them, so Reset always has something to restore. Neighbouring
