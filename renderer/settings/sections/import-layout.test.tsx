@@ -110,7 +110,7 @@ afterEach(() => {
 const posted = () => net.sent("POST /api/views/import").map((r) => r.body as Record<string, unknown>);
 
 /** The render handle. */
-function mount(file: unknown, over: Partial<typeof PAGE> = {}) {
+function mount(file: unknown, over: Partial<ComponentProps<typeof ImportLayout>> = {}) {
   const r = render(
     React.createElement(
       RouterContextProvider as unknown as React.FunctionComponent<Record<string, unknown>>,
@@ -162,6 +162,18 @@ describe("the service type picker", () => {
     await m.take();
     assert.equal(chosenTypeId(), "st-other");
     assert.ok(!!screen.queryByText("No type here has that id; pick one."));
+    m.unmount();
+  });
+
+  test("does not start on a current type this machine no longer lists", async () => {
+    // A gone type is drawn "not found" and a Confirm would land the board under it.
+    const m = mount(planFile({ plan: { serviceTypeId: "st-elsewhere", serviceTypeName: "Sunday AM", slotsScope: "type" } }), { currentServiceTypeId: "st-gone" });
+    await m.take();
+    assert.notEqual(chosenTypeId(), "st-gone");
+    assert.ok(TYPES.some((t) => t.id === chosenTypeId()), chosenTypeId());
+    fireEvent.click(screen.getByRole("button", { name: /^Import \d+ view/ }));
+    await waitFor(() => assert.equal(posted().length, 1));
+    assert.ok(TYPES.some((t) => t.id === posted()[0].serviceTypeId), JSON.stringify(posted()[0].serviceTypeId));
     m.unmount();
   });
 

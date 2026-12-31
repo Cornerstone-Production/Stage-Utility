@@ -244,7 +244,9 @@ export function PlanReview({ bundle, serviceTypes, serviceTypesRead, currentServ
   // Worked out each render until the operator picks, so types that arrive after Retry
   // are the default too.
   const [picked, setLandUnder] = useState<string | null>(null);
-  const landUnder = picked ?? (typeIsHere ? plan.serviceTypeId : currentServiceTypeId ?? serviceTypes[0]?.id ?? "");
+  // The current type counts only while the list has it: a gone one reads "not found" and would take the board.
+  const currentIsHere = serviceTypes.some((t) => t.id === currentServiceTypeId);
+  const landUnder = picked ?? (typeIsHere ? plan.serviceTypeId : currentIsHere ? currentServiceTypeId! : serviceTypes[0]?.id ?? "");
   const typesUnread = serviceTypesRead && listLoadState({ ...serviceTypesRead, noun: "the service types" });
   const [onClash, setOnClash] = useState<"keep" | "replace">("keep");
 

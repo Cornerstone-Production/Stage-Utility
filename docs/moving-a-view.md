@@ -144,7 +144,7 @@ service type on it, and the review adds two decisions:
 - **Import as service type.** Which type on *this* machine the boards and the
   patch assignment land under. It starts on the id the file names when this
   machine has it, and on the type this machine is currently running when it does
-  not. At *every type on those views* scope, only the exported type's board is
+  not, or on the first type listed when Planning Center no longer lists that one. At *every type on those views* scope, only the exported type's board is
   re-keyed; the others land under their own ids. When this machine's types cannot be
   read it says "Couldn’t load the service types." with **Retry**.
 - **Keep mine where they clash** / **Replace mine.** Keep is the default.
