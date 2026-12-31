@@ -166,7 +166,7 @@ export async function removeMergedFiles(asArchived: ReadonlyMap<string, ArchiveS
           const file = path.join(archiveRoot(), f.file);
           sampleArchive.beginWrite(file);
           await fs.rm(file);
-          open.delete(f); // before endWrite, which throws when the deadline passed meanwhile
+          open.delete(f); // before endWrite, which may stop the work: what is open then is said to be kept
           sampleArchive.endWrite();
           console.log(`[archive] import: removed ${scrub(f.file)} (${scrub(f.twice)} rows), which a merge here had moved in: every row of it is in ${scrub(key)}, which came back.`);
         }
