@@ -1,7 +1,9 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 
 import { CsvAppender } from "./csv-appender.js";
 import { recordConsole } from "../fixtures/console-record.js";
@@ -310,4 +312,84 @@ test("an empty file gets its header and says nothing", async (t) => {
   assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), "at,db\nt1,90\n");
   // Says nothing at any level, which takes in the warn this test was written for.
   assert.deepEqual(said.text(), []);
+});
+
+// A write the disk never answers was silent: the rows behind it waited in memory
+// and nothing on /log said so. The clock is mocked; the writes are real files,
+// each let through by the test.
+
+/** Every append waits for `answer()`, which lets the oldest one through. */
+function answerByHand(t: TestContext) {
+  const real = fsp.appendFile;
+  const waiting: (() => void)[] = [];
+  t.mock.method(fsp, "appendFile", (async (...args: Parameters<typeof real>) => {
+    await new Promise<void>((resolve) => waiting.push(resolve));
+    return real(...args);
+  }) as never);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const out = async () => {
+    while (waiting.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  };
+  return { out, answer: () => waiting.shift()!() };
+}
+
+test("a write that does not answer is said once at 30 s and once when it answers, and so is the next one", { timeout: 10_000 }, async (t) => {
+  const said = recordConsole(t);
+  const dir = scratchDir();
+  await fs.writeFile(path.join(dir, "spl.csv"), "at,db\n");
+  const disk = answerByHand(t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const a = new CsvAppender(dir, "spl");
+  const stuck = `[archive] ${path.basename(dir)}: a write to spl.csv has not answered for 30 s. Its rows wait in memory; nothing else writes that file. If it does not clear, restart the server.`;
+
+  const first = a.append(["at", "db"], ["t1", 90]);
+  const behind = a.append(["at", "db"], ["t2", 91]);
+  await disk.out();
+  t.mock.timers.tick(29_999);
+  assert.deepEqual(said.text(), []);
+  assert.equal(a.unanswered, null);
+  t.mock.timers.tick(1);
+  assert.deepEqual(said.text("warn"), [stuck]);
+  assert.equal(a.unanswered, "spl.csv");
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(said.text(), [stuck], "said again at 60 s");
+  disk.answer();
+  await first;
+  const answered = `[archive] ${path.basename(dir)}: the write to spl.csv answered after 60 s.`;
+  assert.deepEqual(said.text(), [stuck, answered]);
+  assert.equal(a.unanswered, null);
+
+  // The row behind it takes 29 s of its own: not said, though it has waited 89 s in all.
+  await disk.out();
+  t.mock.timers.tick(29_000);
+  disk.answer();
+  await behind;
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(said.text(), [stuck, answered], "a write that took 29 s was said, or its timer outlived it");
+
+  const second = a.append(["at", "db"], ["t3", 92]);
+  await disk.out();
+  t.mock.timers.tick(31_000);
+  disk.answer();
+  await second;
+  assert.deepEqual(said.text(), [stuck, answered, stuck, `[archive] ${path.basename(dir)}: the write to spl.csv answered after 31 s.`]);
+  assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), "at,db\nt1,90\nt2,91\nt3,92\n");
+});
+
+test("a write that does not answer keeps no process alive", { timeout: 10_000 }, async (t) => {
+  // getActiveResourcesInfo lists the timers that would hold the process open.
+  const timers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
+  const dir = scratchDir();
+  await fs.writeFile(path.join(dir, "spl.csv"), "at,db\n");
+  const disk = answerByHand(t);
+  const before = timers();
+  const row = new CsvAppender(dir, "spl").append(["at", "db"], ["t1", 90]);
+  await disk.out();
+  assert.equal(timers(), before);
+  disk.answer();
+  await row;
 });

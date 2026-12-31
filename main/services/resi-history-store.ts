@@ -59,7 +59,7 @@ export class ResiHistoryStore {
     if (!this.due(now)) return;
     this.lastAt = now;
     const day = dayOf(now);
-    if (this.file?.day !== day) this.file = { day, rows: new CsvAppender(historyDir(), day, (why) => this.lost(why)) };
+    if (this.file?.day !== day) this.file = { day, rows: new CsvAppender(historyDir(), day, (why) => this.lost(why), "[resi] history:") };
     const { rows } = this.file;
     for (const device of devices) {
       const cells = cellsOf(device);

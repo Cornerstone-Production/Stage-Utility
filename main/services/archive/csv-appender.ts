@@ -16,6 +16,9 @@ import { completeRowsEnd, encodeRow, parseRows } from "../csv.js";
 /** Guard against an unbounded scan if a directory somehow fills with rolled files. */
 export const MAX_ROLL = 1000;
 
+/** A write out this long is said: a slow card answers in seconds. */
+const UNANSWERED_MS = 30_000;
+
 export class CsvAppender {
   private chain: Promise<void> = Promise.resolve();
   private activeHeaders: string[] | null = null;
@@ -23,12 +26,16 @@ export class CsvAppender {
   /** Files this appender could not read or append to. Not tried again until
    *  the server restarts: one that fails on every row would log on every row. */
   private passedOver = new Set<string>();
+  /** The file whose write has been out for UNANSWERED_MS and is still out; null when there is none. */
+  unanswered: string | null = null;
 
   constructor(
     private readonly dir: string,
     private readonly base: string,
     /** Says a row was lost, and why, already scrubbed. For a caller whose log lines carry another tag. */
     private readonly lost: (why: string) => void = (why) => console.error(`[archive] ${base}: ${why}`),
+    /** What the lines about an unanswered write start with. */
+    private readonly tag = `[archive] ${path.basename(dir)}:`,
   ) {}
 
   /**
@@ -38,7 +45,7 @@ export class CsvAppender {
    */
   append(headers: string[], row: (string | number | null)[]): Promise<boolean> {
     const landed = this.chain
-      .then(() => this.write(headers, row))
+      .then(() => this.timedWrite(headers, row))
       .then(
         () => true,
         (err: unknown) => {
@@ -53,6 +60,33 @@ export class CsvAppender {
   /** Resolves when every queued append has landed. */
   settled(): Promise<void> {
     return this.chain;
+  }
+
+  /**
+   * One row's write, said once if it is out for UNANSWERED_MS and once more when
+   * it answers. Only said: nothing here gives up on it, so the rows behind it
+   * wait and no second write reaches its file. Timed from when it is handed to
+   * the disk, so a long queue on a slow disk that answers is not taken for one.
+   */
+  private async timedWrite(headers: string[], row: (string | number | null)[]): Promise<void> {
+    const since = Date.now();
+    const timer = setTimeout(() => {
+      this.unanswered = this.activeFile ?? `${this.base}.csv`;
+      console.warn(
+        `${scrub(this.tag)} a write to ${scrub(this.unanswered)} has not answered for ${UNANSWERED_MS / 1000} s. ` +
+          "Its rows wait in memory; nothing else writes that file. If it does not clear, restart the server.",
+      );
+    }, UNANSWERED_MS);
+    timer.unref();
+    try {
+      await this.write(headers, row);
+    } finally {
+      clearTimeout(timer);
+      if (this.unanswered) {
+        console.log(`${scrub(this.tag)} the write to ${scrub(this.unanswered)} answered after ${scrub(Math.round((Date.now() - since) / 1000))} s.`);
+        this.unanswered = null;
+      }
+    }
   }
 
   private async write(headers: string[], row: (string | number | null)[]): Promise<void> {

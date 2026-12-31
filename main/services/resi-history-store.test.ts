@@ -2,6 +2,8 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { beforeEach, describe, test } from "node:test";
 import { recordConsole } from "./fixtures/console-record.js";
@@ -138,6 +140,38 @@ test("readings that cannot be saved are said once, as Resi's", async (t) => {
   const lines = said.text("log", "warn", "error");
   assert.equal(lines.length, 1, lines.join("\n"));
   assert.match(lines[0]!, /^\[resi\] history: a reading could not be saved \(/);
+});
+
+test("a reading whose write does not answer is said as Resi's, and so is the answer", { timeout: 10_000 }, async (t) => {
+  const store = recorder();
+  store.record([slate], NOON);
+  await store.read(1, NOON); // the day's file is open
+  const said = recordConsole(t);
+  const real = fsp.appendFile;
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  const out = new Promise<void>((reached) => {
+    t.mock.method(fsp, "appendFile", (async (...args: Parameters<typeof real>) => {
+      reached();
+      await answered;
+      return real(...args);
+    }) as never);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  store.record([slate], NOON + MIN);
+  await out;
+  t.mock.timers.tick(40_000);
+  answer();
+  await store.read(1, NOON + MIN);
+  assert.deepEqual(said.text(), [
+    "[resi] history: a write to 2026-03-08.csv has not answered for 30 s. Its rows wait in memory; nothing else writes that file. If it does not clear, restart the server.",
+    "[resi] history: the write to 2026-03-08.csv answered after 40 s.",
+  ]);
 });
 
 test("a day goes once its last sample is more than 30 days old", async (t) => {

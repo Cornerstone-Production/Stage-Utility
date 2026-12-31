@@ -542,8 +542,10 @@ is never written over, and recording carries on beside it:
 - **A raw CSV whose write never answers** holds up its own service and no
   other: every other service is recorded and closed as usual. Its own later rows
   for that file wait in memory. The server never opens the file a second time or
-  gives up on the write, so two writes cannot mix in it. The rows land once the
-  write answers; a stop or restart keeps them for the next start ([Stopping and
+  gives up on the write, so two writes cannot mix in it. After 30 seconds an
+  `[archive]` line names the service's folder and the file, and another says how
+  long the write took once it answers. The rows land then; a stop or restart
+  before that keeps them for the next start ([Stopping and
   restarting](#stopping-and-restarting)). A disk that answers no write at all
   holds up every service on it.
 - **Nothing is decided from the gap.** While any service record cannot be read,
@@ -558,7 +560,7 @@ is never written over, and recording carries on beside it:
   its stored record rather than rebuilding from the rows that did read. An
   import merging into one leaves it as it is and lists it as not written.
 
-Each is on `/log`, once per file:
+Each is on `/log`, once per file, or once per write for one that does not answer:
 
 ```
 [attendance-history] st1-p1-t1.json in attendance-history could not be read
@@ -569,6 +571,10 @@ until the server restarts. Fix the file, then restart.
 rather than over st1-p1-t1.json, because …
 [archive] 2026-10-18_st1-p1-t1/spl.csv could not be read (EACCES). Recording spl
 into the next file beside it, and leaving this one as it is.
+[archive] 2026-10-18_st1-p1-t1: a write to spl.csv has not answered for 30 s. Its
+rows wait in memory; nothing else writes that file. If it does not clear, restart
+the server.
+[archive] 2026-10-18_st1-p1-t1: the write to spl.csv answered after 47 s.
 ```
 
 Fix the cause, then restart. A file passed over in the raw archive is read with
