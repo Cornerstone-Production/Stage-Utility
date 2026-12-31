@@ -5,7 +5,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
-import { installRenderDom, unmountAndTeardown, mountInAct } from "../test-dom.js";import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
+import { installRenderDom, unmountAndTeardown, mountInAct } from "../test-dom.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 
 
 const teardown = installRenderDom();

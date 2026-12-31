@@ -25,7 +25,8 @@ import type { TestContext } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import postcss from "postcss";
 
-import { installRenderDom } from "../test-dom.js";import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
+import { installRenderDom } from "../test-dom.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 
 import { RundownTable } from "./rundown-table";
 import { buildServiceCueColumns, resolveServiceCueSpec } from "./servicecue-columns";

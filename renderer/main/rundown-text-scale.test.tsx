@@ -16,7 +16,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
-import { installRenderDom, unmountAndTeardown, mountInAct } from "../test-dom.js";import { stubSizes } from "../test-fixtures/element-size.js";
+import { installRenderDom, unmountAndTeardown, mountInAct } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 
 
