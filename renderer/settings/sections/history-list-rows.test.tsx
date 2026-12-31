@@ -28,14 +28,10 @@ import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork, reply, type FakeRequest, type Route } from "@main/services/fixtures/fake-network";
 import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord, without } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
-(globalThis as unknown as { EventSource: unknown }).EventSource = class {
-  readyState = 1;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-};
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const DAY = "2026-09-13";
 const iso = (hhmmss: string) => new Date(`${DAY}T${hhmmss}`).toISOString();

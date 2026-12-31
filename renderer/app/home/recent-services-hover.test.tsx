@@ -30,16 +30,11 @@ import { after, before, describe, test } from "node:test";
 import { eventually, installDom, settle } from "../../test-dom.js";
 import { WEEKEND_ATTENDANCE } from "../../test-fixtures/weekend-attendance.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
-class StubEventSource {
-  readyState = 0;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 fakeNetwork({
   "GET /api/attendance/history?summary": WEEKEND_ATTENDANCE,

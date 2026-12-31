@@ -20,15 +20,12 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, unmountAndTeardown } from "../test-dom.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
 /** jsdom ships no EventSource, and useStageState subscribes to one. */
-(globalThis as unknown as { EventSource: unknown }).EventSource = class {
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-};
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const PLAN_ID = "plan-alpha";
 const OTHER_PLAN = "plan-bravo";

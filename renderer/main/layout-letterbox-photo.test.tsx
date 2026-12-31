@@ -18,6 +18,7 @@ import { after, describe, test } from "node:test";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, settle } from "../test-dom.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
@@ -46,11 +47,7 @@ const STATE = {
 
 // The grid reads the live item beside its slots; this file is about neither.
 fakeNetwork({ ...idleReads("GET /api/pco/live"), "GET /api/state": () => STATE });
-(globalThis as unknown as { EventSource: unknown }).EventSource = class {
-  addEventListener() {}
-  removeEventListener() {}
-  close() {}
-};
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;

@@ -21,15 +21,10 @@ import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 
-class FakeEventSource {
-  readyState = 1;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, cleanup, screen } = await appProviders();

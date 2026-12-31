@@ -24,6 +24,7 @@ import { installRenderDom, settle } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
 const { client, render, screen, cleanup, fireEvent, act, within } = await appProviders();
@@ -34,13 +35,7 @@ const { toast } = await import("../../components/ui/toast.js");
 const g = globalThis as unknown as Record<string, unknown>;
 const realEventSource = g.EventSource;
 before(() => {
-  g.EventSource = class {
-    static readonly CLOSED = 2;
-    readyState = 1;
-    addEventListener() {}
-    removeEventListener() {}
-    close() {}
-  };
+  g.EventSource = FakeEventSource;
 });
 after(() => {
   g.EventSource = realEventSource;

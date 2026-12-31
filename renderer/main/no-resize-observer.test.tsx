@@ -45,13 +45,7 @@ fakeNetwork({
   "GET /api/pco/plan-items": () => ITEMS,
 });
 const { DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
-(globalThis as unknown as { EventSource: unknown }).EventSource = class {
-  static readonly CONNECTING = 0;
-  readyState = 0;
-  addEventListener() {}
-  removeEventListener() {}
-  close() {}
-};
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const { Readout } = await import("./readout.js");
@@ -60,6 +54,7 @@ const { ScoresObject } = await import("./scores-object.js");
 const { LayoutRenderer } = await import("./layout-renderer.js");
 import type { PvpLayerDTO, PvpStatusDTO } from "@main/types/pvp";
 import type { LayoutObjectConfig } from "@main/types/stage";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const g = globalThis as unknown as { ResizeObserver?: unknown; HTMLElement: { prototype: object }; window: Window };
 const RealRO = g.ResizeObserver;

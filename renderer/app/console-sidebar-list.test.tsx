@@ -24,16 +24,10 @@ import { fakeNetwork, reply, type Route } from "@main/services/fixtures/fake-net
 import { eventually, installDom, resetClientCaches } from "../test-dom.js";
 import type { View } from "../../main/types/views.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 
-/** api.ts opens an SSE stream on first use; nothing here pushes on it. */
-class FakeEventSource {
-  readyState = 1;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const {

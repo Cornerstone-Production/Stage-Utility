@@ -38,16 +38,11 @@ import { attendanceRecord, older, olderItem, timelineRecord } from "@main/servic
 import { eventually, installDom, readLedger, settle } from "../test-dom.js";
 import { encoder } from "../test-fixtures/resi-devices.js";
 import { pvpView } from "../test-fixtures/pvp-view.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
-class StubEventSource {
-  readyState = 0;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 // ── The data, in two flavours ────────────────────────────────────────────────
 // "Something happening" and "nothing happening". Every widget under test reads

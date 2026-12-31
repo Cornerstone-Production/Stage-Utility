@@ -38,18 +38,13 @@ import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fa
 import { eventually, installDom, readLedger, settle } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
 import type { UpdateStatus } from "@main/types/state";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
 // jsdom ships no EventSource, and this panel subscribes to four channels on
 // mount so the lock indicator stays fresh while a service starts or ends.
-class StubEventSource {
-  readyState = 0;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 /** What GET /api/update/lock answers with. Swapped per test. */
 let lockReply: { active: boolean; reasons: string[] } = { active: false, reasons: [] };
@@ -456,7 +451,6 @@ describe("Switch track refused because the chosen track has no signed release", 
     }
   });
 });
-
 
 // update.sh moves the checkout before it builds, so a failed build left the panel
 // reading the new release as running and "Up to date", with nothing offered.

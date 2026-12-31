@@ -19,22 +19,11 @@ import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom, mountInAct } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
-class StubEventSource {
-  static readonly CONNECTING = 0;
-  static readonly OPEN = 1;
-  static readonly CLOSED = 2;
-  readyState = 0;
-  onmessage: unknown = null;
-  onerror: unknown = null;
-  onopen: unknown = null;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 fakeNetwork({
   ...idleReads("GET /api/messages"),
