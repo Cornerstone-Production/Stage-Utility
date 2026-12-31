@@ -291,11 +291,18 @@ forgets the merge. The log says what went and where its rows are:
 ```
 
 On any doubt the file stays, whole: a row of it that is nowhere else, a file that does not
-read, a service in between that the archive lacks. The screen then says `Kept 1 raw file
-merged into "Morning" earlier, so 12 readings may show twice`, and an `[archive] import:
-kept` line for each says why. While one is kept, or after an import that was cut short,
-choosing the same archive again offers **Check raw files**, which goes over them once
-more. Nothing else in an import deletes a raw file.
+read, a service in between that the archive lacks. The screen says what became of them:
+
+- `Import done: removed 2 files of extra copies from "Morning", whose readings are still in "Fragment".`
+- `Kept 1 file of readings merged into "Morning" earlier: it also holds readings that the service it came from does not. 12 readings may show twice.` An `[archive] import: kept` line names each such file.
+
+An import that was cut short can leave extra copies with every service here and
+unchanged. Choosing the same archive again then says `An earlier import or merge may have
+left readings that show twice. Importing this file again removes the extra copies.` and
+offers **Remove extra copies**. It is offered only while there is a copy that would go,
+never for a file that has to stay. The import compares the files again before it removes
+one. If none is left by then, it says `found no extra copies to remove`. Nothing else in an
+import deletes a raw file.
 
 A merge gives files new numbers, so an archive can hold a raw file this machine has under
 another name, or in another service: `spl.101.csv` of a service merged on another server,

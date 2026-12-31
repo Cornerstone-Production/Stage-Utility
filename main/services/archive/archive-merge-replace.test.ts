@@ -15,7 +15,7 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("archive-merge-replace-", { home: true });
 
-const { DATE, at, ctx, dirOf, errno, filesIn: everyFile, marksOnDisk, merge, onFsCall, recorded, recordsOf, rowsIn } = await import("../fixtures/merge-pair.js");
+const { DATE, MARKS, WRITES, at, ctx, dirOf, errno, filesIn: everyFile, marksOnDisk, merge, onFsCall, recorded, recordsOf, rowsIn } = await import("../fixtures/merge-pair.js");
 const { buildArchive, importArchive, inspectArchive } = await import("./archive-bundle.js");
 const { markOf, mergeMarks, setMark } = await import("./merge-marks.js");
 const { holdLimits, sampleArchive } = await import("./sample-archive.js");
@@ -48,23 +48,25 @@ const deleted = (key: string) => deleteServiceRecords(key);
 for (const a of ["a", "z"]) {
   test(`replace: a service merged away here, ${a === "a" ? "before" : "after"} its target in the archive, comes back, and the files the merge moved go: each row once, each file as the archive has it`, async (t) => {
     const said = recordConsole(t);
-    await recorded("t", 0);
-    await recorded(a, 20);
+    await recorded("t", 0, { title: "Morning" });
+    await recorded(a, 20, { title: "Fragment" });
     const [zip, files, rows] = [await buildArchive(), await filesIn(a, "t"), [await rowsIn(a), await rowsIn("t")]];
     assert.deepEqual(rows.map((r) => r.length), [8, 8]);
     await merged(a, "t");
     assert.equal((await rowsIn("t")).length, 16);
     // Nothing has come back yet, for this archive or for one made since the merge.
-    for (const file of [zip, await buildArchive()]) assert.equal((await inspectArchive(file)).mergesToSettle, 0);
+    for (const file of [zip, await buildArchive()]) assert.equal((await inspectArchive(file)).extraCopies, 0);
     for (let run = 0; run < 2; run++) {
       said.lines.length = 0;
       const done = await importArchive(zip, { mode: "replace" });
       assert.deepEqual([done.added, done.replaced, done.leftOut, done.mergedFilesKept, done.rawFilesFailed], [run ? [] : [a], run ? [] : ["t"], [], [], []]);
       assert.deepEqual([await rowsIn(a), await rowsIn("t")], rows, `import ${run + 1}`);
       assert.deepEqual([await filesIn(a, "t"), await marksOnDisk()], [files, []]);
-      const removed = [["spl.101", 3], ["spl.102", 1], ["attendance.101", 1], ["events.101", 1], ["baptism.101", 2]]
-        .map(([name, n]) => `[archive] import: removed ${folder("t")}/${name}.csv (${n} rows), which a merge here had moved in: every row of it is in ${a}, which came back.`);
-      assert.deepEqual(said.matching("import: removed").sort(), run ? [] : removed.sort());
+      const removedFiles = [["spl.101", 3], ["spl.102", 1], ["attendance.101", 1], ["events.101", 1], ["baptism.101", 2]]
+        .filter(() => run === 0)
+        .map(([name, rows]) => ({ file: `${folder("t")}/${name}.csv`, serviceKey: "t", label: "Morning", rows, heldBy: { serviceKey: a, label: "Fragment" } }));
+      assert.deepEqual(done.mergedFilesRemoved, removedFiles);
+      assert.deepEqual(said.matching("import: removed"), removedFiles.map((f) => `[archive] import: removed ${f.file} (${f.rows} rows), which a merge here had moved in: every row of it is in ${a}, which came back.`));
     }
     // Nothing is left of the merge: the same one can be made again.
     await merged(a, "t");
@@ -116,7 +118,7 @@ interface Case {
   mode?: (typeof MODES)[number];
   /** Fail this call, as `call.text` says it. */
   fails?: string;
-  kept: [file: string, twice: number | null, reason: string][];
+  kept: [file: string, twice: number | null, why: string, reason: string][];
   /** No row of it is its source's, so the mark need not wait for it. */
   notIts?: true;
 }
@@ -134,9 +136,9 @@ const CASES: Case[] = [
       await recorded("a", 20, { raw: sound("a", 20) });
       return without;
     },
-    kept: [["spl.101.csv", 0, UNKNOWN]],
+    kept: [["spl.101.csv", 0, "nowhere-else", UNKNOWN]],
   },
-  { what: "no mark says where it came from", change: () => setMark("a", () => undefined), kept: [["spl.101.csv", null, UNKNOWN]] },
+  { what: "no mark says where it came from", change: () => setMark("a", () => undefined), kept: [["spl.101.csv", null, "unknown", UNKNOWN]] },
   {
     what: "its source is here, but not as the archive has it",
     change: async () => {
@@ -144,23 +146,23 @@ const CASES: Case[] = [
       await recorded("a", 20, { title: "Again", raw: sound("a", 20) });
     },
     mode: "skip",
-    kept: [["spl.101.csv", null, UNKNOWN]],
+    kept: [["spl.101.csv", null, "unknown", UNKNOWN]],
   },
-  { what: "it has one row that its source has not", change: addTo("t", "spl.101.csv", `${at(9)},a,x,99\n`), kept: [["spl.101.csv", 3, "not every row of it is in a; 3 may show twice"]] },
-  { what: "it has one more copy of a row than its source", change: addTo("t", "spl.101.csv", `${at(20)},a,x,80\n`), kept: [["spl.101.csv", 3, "not every row of it is in a; 3 may show twice"]] },
-  { what: "a row of it has a cell its source's has not", change: addTo("t", "spl.101.csv", `${at(20)},a,x,80,7\n`), kept: [["spl.101.csv", 3, "not every row of it is in a; 3 may show twice"]] },
-  { what: "it ends in half a row", change: addTo("t", "spl.101.csv", `${at(20)},a`), kept: [["spl.101.csv", 3, "not every row of it is in a; 3 may show twice"]] },
-  { what: "it has the same cells under other columns", change: async () => fsp.writeFile(file("t", "spl.101.csv"), (await fsp.readFile(file("t", "spl.101.csv"), "utf8")).replace("dbA", "dbC")), notIts: true, kept: [["spl.101.csv", 0, "not every row of it is in a; 0 may show twice"]] },
-  { what: "it holds a header alone", change: () => fsp.writeFile(file("t", "spl.101.csv"), "at,itemId,item,dbA\n"), notIts: true, kept: [["spl.101.csv", 0, "not every row of it is in a; 0 may show twice"]] },
+  { what: "it has one row that its source has not", change: addTo("t", "spl.101.csv", `${at(9)},a,x,99\n`), kept: [["spl.101.csv", 3, "own-rows", "not every row of it is in a; 3 may show twice"]] },
+  { what: "it has one more copy of a row than its source", change: addTo("t", "spl.101.csv", `${at(20)},a,x,80\n`), kept: [["spl.101.csv", 3, "own-rows", "not every row of it is in a; 3 may show twice"]] },
+  { what: "a row of it has a cell its source's has not", change: addTo("t", "spl.101.csv", `${at(20)},a,x,80,7\n`), kept: [["spl.101.csv", 3, "own-rows", "not every row of it is in a; 3 may show twice"]] },
+  { what: "it ends in half a row", change: addTo("t", "spl.101.csv", `${at(20)},a`), kept: [["spl.101.csv", 3, "own-rows", "not every row of it is in a; 3 may show twice"]] },
+  { what: "it has the same cells under other columns", change: async () => fsp.writeFile(file("t", "spl.101.csv"), (await fsp.readFile(file("t", "spl.101.csv"), "utf8")).replace("dbA", "dbC")), notIts: true, kept: [["spl.101.csv", 0, "other-rows", "no row of it is in a"]] },
+  { what: "it holds a header alone", change: () => fsp.writeFile(file("t", "spl.101.csv"), "at,itemId,item,dbA\n"), notIts: true, kept: [["spl.101.csv", 0, "other-rows", "no row of it is in a"]] },
   {
     what: "two files of the target would lean on one copy",
     change: () => fsp.copyFile(file("t", "spl.101.csv"), file("t", "spl.102.csv")),
-    kept: [["spl.101.csv", 3, NOT_ENOUGH], ["spl.102.csv", 3, NOT_ENOUGH]],
+    kept: [["spl.101.csv", 3, "one-copy", NOT_ENOUGH], ["spl.102.csv", 3, "one-copy", NOT_ENOUGH]],
   },
-  { what: "its source does not reach the disk", fails: "open a/spl.csv", kept: [["spl.101.csv", null, `${COULD_NOT}EIO: injected`]] },
-  { what: "its source does not read", fails: "readFile a/spl.csv", kept: [["spl.101.csv", null, `${COULD_NOT}spl.csv in archive folder ${folder("a")} could not be read (EIO)`]] },
-  { what: "it does not read", fails: "readFile t/spl.101.csv", kept: [["spl.101.csv", null, `${COULD_NOT}EIO: injected`]] },
-  { what: "it cannot be removed", fails: "rm t/spl.101.csv", kept: [["spl.101.csv", 3, `${COULD_NOT}EIO: injected`]] },
+  { what: "its source does not reach the disk", fails: "open a/spl.csv", kept: [["spl.101.csv", null, "failed", `${COULD_NOT}EIO: injected`]] },
+  { what: "its source does not read", fails: "readFile a/spl.csv", kept: [["spl.101.csv", null, "failed", `${COULD_NOT}spl.csv in archive folder ${folder("a")} could not be read (EIO)`]] },
+  { what: "it does not read", fails: "readFile t/spl.101.csv", kept: [["spl.101.csv", null, "failed", `${COULD_NOT}EIO: injected`]] },
+  { what: "it cannot be removed", fails: "rm t/spl.101.csv", kept: [["spl.101.csv", 3, "failed", `${COULD_NOT}EIO: injected`]] },
 ];
 for (const { what, zip: made, change, mode = "replace", fails, notIts, kept } of CASES) {
   test(`a merged-in file stays as it is, and is said, when ${what}`, async (t) => {
@@ -178,19 +180,104 @@ for (const { what, zip: made, change, mode = "replace", fails, notIts, kept } of
       throw errno("EIO");
     }, () => importArchive(zip, { mode }));
     assert.equal(failed > 0, fails !== undefined);
-    assert.deepEqual(done.mergedFilesKept, kept.map(([name, twice, reason]) => ({ file: `${folder("t")}/${name}`, serviceKey: "t", label: "Morning", twice, reason })));
+    assert.deepEqual(done.mergedFilesKept, kept.map(([name, twice, why, reason]) => ({ file: `${folder("t")}/${name}`, serviceKey: "t", label: "Morning", twice, why, reason })));
     assert.deepEqual(await filesIn("t"), before);
     assert.deepEqual(await marksOnDisk(), notIts ? [] : marks, "the mark went while a file could still be its source's");
-    assert.deepEqual(said.matching("import: kept"), kept.map(([name, , reason]) => `[archive] import: kept ${folder("t")}/${name}, which a merge here had moved in and the archive does not have: ${reason}`));
-    assert.deepEqual(said.matching("import: removed"), []);
-    if (!fails) return;
+    assert.deepEqual(said.matching("import: kept"), kept.map(([name, , , reason]) => `[archive] import: kept ${folder("t")}/${name}, which a merge here had moved in and the archive does not have: ${reason}`));
+    assert.deepEqual([said.matching("import: removed"), done.mergedFilesRemoved], [[], []]);
+    // A file that must stay is not offered: that button would do nothing, every time.
+    if (!fails) return assert.equal((await inspectArchive(zip)).extraCopies, 0);
     // What failed is settled by the same import again, which the page offers.
-    assert.equal((await inspectArchive(zip)).mergesToSettle, 1);
+    assert.equal((await inspectArchive(zip)).extraCopies, 1);
     const next = await importArchive(zip, { mode });
     assert.deepEqual([next.mergedFilesKept, Object.keys(await filesIn("a", "t")), await marksOnDisk()], [[], ["a/spl.csv", "t/spl.csv"], []]);
-    assert.equal((await inspectArchive(zip)).mergesToSettle, 0);
+    assert.equal((await inspectArchive(zip)).extraCopies, 0);
   });
 }
+
+/** A and T back as the archive has them, with T's merged-in file not removed yet: what an import cut short leaves. */
+async function cutShort(): Promise<Uint8Array> {
+  await recorded("t", 0, { raw: sound("t", 0), title: "Morning" });
+  await recorded("a", 20, { raw: sound("a", 20) });
+  const zip = await buildArchive();
+  await merged("a", "t");
+  await importStopped(zip);
+  return zip;
+}
+/** Replace, with T's merged-in file not to be removed. */
+const importStopped = (zip: Uint8Array) =>
+  onFsCall(["rm"], ["a", "t"], (call) => (call.text === "rm t/spl.101.csv" ? Promise.reject(errno("EIO")) : call.act()), () => importArchive(zip, { mode: "replace" }));
+
+test("the look before an import finds the extra copies the import removes, and changes nothing: no file, no mark, no folder held", async (t) => {
+  recordConsole(t);
+  const zip = await cutShort();
+  const held: string[] = [];
+  const before = [await everyFile("a", "t"), await fsp.readFile(MARKS, "utf8")];
+  const calls: string[] = [];
+  const plan = await onFsCall([...WRITES, "readFile"], ["a", "t"], (call) => {
+    calls.push(call.text);
+    for (const key of ["a", "t"]) if (sampleArchive.isHeld(ctx(key))) held.push(key);
+    return call.act();
+  }, () => inspectArchive(zip));
+  assert.equal(plan.extraCopies, 1);
+  assert.ok(calls.includes("readFile t/spl.101.csv"), "it was not compared");
+  assert.deepEqual([calls.filter((c) => !c.startsWith("readFile ")), held], [[], []]);
+  assert.deepEqual([await everyFile("a", "t"), await fsp.readFile(MARKS, "utf8")], before);
+  const done = await importArchive(zip, { mode: "skip" });
+  assert.deepEqual([done.mergedFilesRemoved.length, (await inspectArchive(zip)).extraCopies], [1, 0]);
+});
+
+test("what the look found is not trusted by the import: a reading that came since keeps the file", async (t) => {
+  recordConsole(t);
+  const zip = await cutShort();
+  assert.equal((await inspectArchive(zip)).extraCopies, 1);
+  await addTo("t", "spl.101.csv", `${at(9)},a,x,99\n`)();
+  const done = await importArchive(zip, { mode: "skip" });
+  assert.deepEqual([done.mergedFilesRemoved, done.mergedFilesKept.map((k) => k.why), (await rowsIn("t")).length], [[], ["own-rows"], 7]);
+});
+
+test("the look lists and reads no folder of a recording no merge joins to another that is back", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0, { raw: sound("t", 0) });
+  await recorded("a", 20, { raw: sound("a", 20) });
+  await recorded("b", 40, { raw: sound("b", 40) });
+  const readsOf = async (zip: Uint8Array) => {
+    const reads: string[] = [];
+    await onFsCall(["readdir", "readFile"], ["a", "b", "t"], (call) => {
+      if (/ [abt](\/.*csv)?$/.test(call.text)) reads.push(call.text);
+      return call.act();
+    }, () => inspectArchive(zip));
+    return reads.sort();
+  };
+  const before = await buildArchive();
+  assert.deepEqual(await readsOf(before), [], "no merge");
+  await merged("a", "t");
+  assert.deepEqual(await readsOf(await buildArchive()), [], "the merged-away one is not back");
+  await importStopped(before);
+  assert.deepEqual([...new Set(await readsOf(before))], ["readFile a/spl.csv", "readFile t/spl.101.csv", "readdir a", "readdir t"], "a and t alone");
+});
+
+test("an extra copy whose readings cannot be compared now is not offered, and the log says so", async (t) => {
+  const said = recordConsole(t);
+  const zip = await cutShort();
+  const plan = await onFsCall(["readFile"], ["a", "t"], (call) => (call.text === "readFile a/spl.csv" ? Promise.reject(errno("EIO")) : call.act()), () => inspectArchive(zip));
+  assert.equal(plan.extraCopies, 0);
+  assert.equal(said.matching("could not tell which spl files are extra copies").length, 1);
+});
+
+test("a file with rows of one recording that came back and none of another's is said to be from the first alone", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0, { raw: sound("t", 0) });
+  await recorded("a", 20, { raw: sound("a", 20) });
+  await recorded("b", 40, { raw: { "spl.csv": `at,itemId,item,dbA\n${at(40)},b,x,80\n` } });
+  const zip = await buildArchive();
+  await merged("a", "t");
+  await merged("b", "t");
+  await addTo("t", "spl.101.csv", `${at(9)},a,x,99\n`)();
+  const done = await importArchive(zip, { mode: "replace" });
+  assert.deepEqual(done.mergedFilesKept.map((k) => [k.file, k.reason]), [[`${folder("t")}/spl.101.csv`, "not every row of it is in a; 3 may show twice"]]);
+  assert.deepEqual(done.mergedFilesRemoved.map((k) => [k.file, k.heldBy.serviceKey]), [[`${folder("t")}/spl.102.csv`, "b"]]);
+});
 
 test("two recordings a merge led through each hold a file with the source's rows, and it has one copy: both files stay, and both marks", async (t) => {
   recordConsole(t);
@@ -207,6 +294,7 @@ test("two recordings a merge led through each hold a file with the source's rows
   assert.deepEqual(done.mergedFilesKept.map((k) => [k.serviceKey, k.twice, k.reason]).sort(), [["t", 3, NOT_ENOUGH], ["t2", 3, NOT_ENOUGH]]);
   assert.deepEqual([(await rowsIn("a")).length, (await rowsIn("t")).length, (await rowsIn("t2")).length], [3, 6, 6]);
   assert.deepEqual((await marksOnDisk()).length, 2);
+  assert.equal((await inspectArchive(zip)).extraCopies, 0);
 });
 
 // B went into A, and A into T. A's copy of B's rows is itself a file this step may take,
@@ -270,6 +358,7 @@ test("the target's folder does not list, or its file is slow to read: nothing go
   const saved = holdLimits.importServiceMs;
   t.after(() => void (holdLimits.importServiceMs = saved));
   for (const slow of [false, true]) {
+    said.lines.length = 0;
     await recorded("t", 0, { raw: sound("t", 0) });
     await recorded("a", 20, { raw: sound("a", 20) });
     const zip = await buildArchive();
@@ -286,8 +375,13 @@ test("the target's folder does not list, or its file is slow to read: nothing go
     }, () => importArchive(zip, { mode: "replace" }));
     await new Promise((resolve) => setTimeout(resolve, slow ? 700 : 0)); // what the stop left behind has ended
     assert.equal(said.matching("import: kept").length, slow ? 1 : 0);
-    assert.deepEqual(done.mergedFilesKept.map((k) => k.reason), slow ? [`${COULD_NOT}the disk was too slow to answer`] : []);
-    assert.equal(said.matching("could not look for files a merge here had moved into t").length > 0, true);
+    assert.deepEqual(
+      done.mergedFilesKept.map((k) => [k.file, k.twice, k.why, k.reason]),
+      slow
+        ? [[`${folder("t")}/spl.101.csv`, null, "failed", `${COULD_NOT}the disk was too slow to answer`]]
+        : [[folder("t"), null, "failed", `its folder could not be listed, so import the archive again: The archive folder ${folder("t")} could not be read (EIO)`]],
+    );
+    assert.equal(said.matching("could not look for files a merge here had moved into t").length, slow ? 0 : 1);
     assert.deepEqual([(await filesIn("t"))["t/spl.101.csv"], await marksOnDisk()], [before, marks]);
     holdLimits.importServiceMs = saved;
     await importArchive(zip, { mode: "replace" });
@@ -344,6 +438,7 @@ test("a mark that could not be saved is said, and the next import of the archive
     return call.act();
   }, () => importArchive(zip, { mode: "replace" }));
   assert.equal(said.matching(/a came back, but the mark of its merge could not be dropped/).length, 1);
+  assert.equal((await inspectArchive(zip)).extraCopies, 0, "offered with no file to remove");
   assert.deepEqual([(await rowsIn("a")).length, (await rowsIn("t")).length, await marksOnDisk()], [3, 3, ["a into t: finished"]]);
   await importArchive(zip, { mode: "replace" });
   assert.deepEqual([(await rowsIn("a")).length, (await rowsIn("t")).length, await marksOnDisk()], [3, 3, []]);

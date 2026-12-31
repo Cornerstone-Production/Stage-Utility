@@ -11,6 +11,7 @@
 // something, Replace mine, is the exception: it asks, and says what goes.
 
 import { errorMessage } from "@main/services/errors";
+import type { MergedFileKept, MergedFileRemoved } from "@main/services/archive/import-merges";
 import { plural } from "@main/services/plural";
 import { DownloadIcon, UploadIcon } from "lucide-react";
 import { useRef, useState, type ChangeEvent } from "react";
@@ -53,6 +54,8 @@ type LeftOut = ServiceMeta & { newBaptismSessions?: number } & (
     | { reason: "merged"; into: Pick<ServiceMeta, "serviceKey" | "label">; notHere: number | null }
   );
 
+type KeptFile = Pick<MergedFileKept, "serviceKey" | "label" | "twice" | "why">;
+
 interface ImportPlan {
   newServices: ServiceMeta[];
   identicalServices: ServiceMeta[];
@@ -60,9 +63,10 @@ interface ImportPlan {
   /** Services the import would leave out: `inEveryMode` ones whatever the
    *  choice, the rest as wouldLeaveOut says. */
   openServices?: (LeftOut & { inEveryMode?: boolean })[];
-  /** Identical services missing a raw file here, which an import brings in; and merges whose moved files it looks at. */
+  /** Identical services missing a raw file here, which an import brings in. */
   identicalMissingFiles?: number;
-  mergesToSettle?: number;
+  /** Services here with readings that show twice, whose extra copies an import removes. */
+  extraCopies?: number;
   newBaptismSessions: number;
 }
 
@@ -80,8 +84,10 @@ interface ImportOutcome {
   /** `stopped`: left out because the import stopped, not a failed write. */
   /** `keptHere`: the write failed over a file this machine had, which keeps its own copy. */
   rawFilesFailed?: { file: string; reason: string; stopped?: true; keptHere?: true }[];
+  /** Files merged in here earlier that it removed: every reading in one is in `heldBy` too. */
+  mergedFilesRemoved?: Pick<MergedFileRemoved, "serviceKey" | "label" | "heldBy">[];
   /** Files merged in here earlier that it kept; `twice`: how many of their rows may show twice, null when not known. */
-  mergedFilesKept?: { serviceKey: string; label: string | null; twice: number | null }[];
+  mergedFilesKept?: KeptFile[];
   /** Readers not told of rows written when the import let a folder go: the import is done, a page may be stale. */
   readersNotTold?: string[];
   /** The archive's item time corrections the import did not keep, and this machine's own it removed. */
@@ -188,11 +194,36 @@ function leftOutText(services: LeftOut[], when: "done" | "would"): string {
 }
 
 /** The files merged in earlier that an import kept: into which services, and how many readings may show twice. */
-function mergedFilesText(files: NonNullable<ImportOutcome["mergedFilesKept"]>): string {
-  const into = [...new Set(files.map((f) => `"${f.label ?? f.serviceKey}"`))].join(" and ");
-  const known = files.reduce((n, f) => n + (f.twice ?? 0), 0);
-  const twice = files.some((f) => f.twice === null) ? "some readings" : known > 0 && plural(known, "reading");
-  return `Kept ${plural(files.length, "raw file")} merged into ${into} earlier${twice ? `, so ${twice} may show twice` : ""}; the server log says why.`;
+function keptText(files: KeptFile[]): string {
+  return Object.keys(KEPT_WHY)
+    .map((why) => {
+      const group = files.filter((f) => f.why === why);
+      if (group.length === 0) return "";
+      const known = group.reduce((n, f) => n + (f.twice ?? 0), 0);
+      const twice = group.some((f) => f.twice === null) ? "Some readings" : known > 0 && plural(known, "reading");
+      const [one, several] = KEPT_WHY[why as KeptFile["why"]];
+      return (
+        `Kept ${plural(group.length, "file")} of readings merged into ${serviceNames(group)} earlier: ` +
+        `${group.length === 1 ? one : several}.${twice ? ` ${twice} may show twice.` : ""}`
+      );
+    })
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** Why a merged-in file was kept, for one and for several. The server log names each file and has the detail. */
+const KEPT_WHY: Record<KeptFile["why"], [one: string, several: string]> = {
+  "own-rows": ["it also holds readings that the service it came from does not", "they also hold readings that the service they came from does not"],
+  "one-copy": ["another file holds the same readings, and the service they came from has them only once", "they hold the same readings, and the service they came from has them only once"],
+  "other-rows": ["its readings are in none of the services that came back", "their readings are in none of the services that came back"],
+  "nowhere-else": ["its readings are nowhere else", "their readings are nowhere else"],
+  unknown: ["the service it came from is not known, or is not here as this archive has it", "the service they came from is not known, or is not here as this archive has it"],
+  failed: ["it could not be checked or removed; import this archive again", "they could not be checked or removed; import this archive again"],
+};
+
+/** `"Morning" and "Evening"`, each once. */
+function serviceNames(services: { serviceKey: string; label: string | null }[]): string {
+  return [...new Set(services.map((s) => `"${s.label ?? s.serviceKey}"`))].join(" and ");
 }
 
 export function DataArchivePanel() {
@@ -246,13 +277,18 @@ export function DataArchivePanel() {
         headers: { "X-Archive-Mode": choice },
         failure: "Import failed.",
       });
+      const copiesRemoved = body.mergedFilesRemoved ?? [];
+      const mergedFiles = body.mergedFilesKept ?? [];
       const parts = [
         body.added.length > 0 && `added ${plural(body.added.length, "service")}`,
         body.merged.length > 0 && `merged ${body.merged.length}`,
         body.replaced.length > 0 && `replaced ${body.replaced.length}`,
         (body.filled?.length ?? 0) > 0 && `brought in the missing raw files of ${plural(body.filled!.length, "service")}`,
         (body.baptismSessionsAdded ?? 0) > 0 && `added ${plural(body.baptismSessionsAdded!, "baptism session")}`,
-        settling > 0 && `checked the raw files of ${plural(settling, "earlier merge")}`,
+        copiesRemoved.length > 0 &&
+          `removed ${plural(copiesRemoved.length, "file")} of extra copies from ${serviceNames(copiesRemoved)}, whose readings are still in ${serviceNames(copiesRemoved.map((f) => f.heldBy))}`,
+        // Offered, and gone by the time the import looked.
+        extraCopies > 0 && copiesRemoved.length === 0 && mergedFiles.length === 0 && "found no extra copies to remove",
       ].filter(Boolean);
       // A raw-file failure does not abort the import — the summary records are
       // already applied — but it must not read as a clean success either. On a
@@ -308,8 +344,7 @@ export function DataArchivePanel() {
         ? " Its time corrections could not all be checked once the import finished, so they are kept as they came; the server log says which."
         : "";
       const leftOut = body.leftOut ?? [];
-      const mergedFiles = body.mergedFilesKept ?? [];
-      const leftOutNote = (leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "") + (mergedFiles.length > 0 ? ` ${mergedFilesText(mergedFiles)}` : "");
+      const leftOutNote = (leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "") + (mergedFiles.length > 0 ? ` ${keptText(mergedFiles)}` : "");
       if (failed.length > 0) {
         toast.error(
           `Import finished, but ${plural(failed.length, "raw sample file")} could not be written ` +
@@ -390,10 +425,10 @@ export function DataArchivePanel() {
   const affected = choice === "skip" ? 0 : replacing.length;
   const newKeys = new Set(pending?.plan.newServices.map((s) => s.serviceKey));
   const missingFiles = pending?.plan.identicalMissingFiles ?? 0;
-  const settling = pending?.plan.mergesToSettle ?? 0;
+  const extraCopies = pending?.plan.extraCopies ?? 0;
   // A left-out service's sessions are left out with it.
   const sessionsAdded = (pending?.plan.newBaptismSessions ?? 0) - leftOutNow.reduce((n, o) => n + (o.newBaptismSessions ?? 0), 0);
-  const willChange = fresh + affected + missingFiles + settling + Math.max(0, sessionsAdded);
+  const willChange = fresh + affected + missingFiles + extraCopies + Math.max(0, sessionsAdded);
 
   return (
     <FieldSet flat data-setting-id="data-archive">
@@ -434,7 +469,9 @@ export function DataArchivePanel() {
                 {identical > 0 && ` ${plural(identical, "service")} already here and unchanged.`}
                 {missingFiles > 0 &&
                   ` ${plural(missingFiles, "service here is", "services here are")} missing raw files; importing brings them in.`}
-                {settling > 0 && ` ${plural(settling, "earlier merge")} left raw files that may show twice; importing checks them.`}
+                {extraCopies > 0 &&
+                  ` An earlier import or merge may have left readings that show twice${extraCopies > 1 ? ` in ${extraCopies} recordings` : ""}. ` +
+                    "Importing this file again removes the extra copies."}
                 {sessionsAdded > 0 && ` ${plural(sessionsAdded, "baptism session")} would be added.`}
               </span>
 
@@ -480,7 +517,7 @@ export function DataArchivePanel() {
                       fresh > 0 && `Add ${fresh}`,
                       affected > 0 && `${choice === "merge" ? "merge" : "replace"} ${affected}`,
                       missingFiles > 0 && `fill in ${missingFiles}`,
-                      settling > 0 && "check raw files",
+                      extraCopies > 0 && "remove extra copies",
                       // After a count of services, the sessions name themselves; alone, they are added.
                       sessionsAdded > 0 && `${fresh > 0 || affected > 0 || missingFiles > 0 ? "" : "add "}${plural(sessionsAdded, "baptism session")}`,
                     ]

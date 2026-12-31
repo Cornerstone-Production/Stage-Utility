@@ -96,11 +96,12 @@ for (const mode of ["skip", "merge", "replace"] as const) {
         for (const [land, dead] of a === "a" ? ([[false, true]] as const) : ([[false, false], [true, false], [false, true]] as const)) {
           await merged(a, "t");
           if ((await run(n, land, dead)) === "threw") threw++;
-          // The page has an import to press unless all is as it should be: with nothing new,
-          // different or missing it shows none, and rows in both services would stay there.
+          // The page has an import to press unless every row is where it should be: with nothing
+          // new, different or missing it shows none, and rows in both services would stay there.
+          // The mark alone may be left; the next import that holds both services drops it.
           const plan = await inspectArchive(zip);
-          const offered = plan.newServices.length + plan.differingServices.length + plan.identicalMissingFiles + plan.mergesToSettle;
-          if (offered === 0) assert.deepEqual([await ended(a, "t"), await marksOnDisk()], [want, marks], `${calls[n]}: nothing to press`);
+          const offered = plan.newServices.length + plan.differingServices.length + plan.identicalMissingFiles + plan.extraCopies;
+          if (offered === 0) assert.deepEqual(await ended(a, "t"), want, `${calls[n]}: nothing to press`);
           said.lines.length = 0;
           await importArchive(zip, { mode });
           assert.deepEqual([await ended(a, "t"), await marksOnDisk()], [want, marks], `${calls[n]} ${land ? "made, then failed" : "failed"}${dead ? ", and all after it" : ""}`);

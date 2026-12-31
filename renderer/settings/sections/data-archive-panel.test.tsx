@@ -292,26 +292,76 @@ for (const [what, services, said] of [
   });
 }
 
-test("an earlier merge whose raw files are still to be checked offers the import, though every service is here and unchanged", async () => {
-  stubWith({ ...PLAN, newServices: [], differingServices: [], identicalServices: PLAN.differingServices, mergesToSettle: 1 }, { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null });
+const SAME = { ...PLAN, newServices: [], differingServices: [], identicalServices: PLAN.differingServices };
+const DONE = { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut: [] };
+const copy = (label: string | null, heldBy = "Fragment") => ({ file: "x/spl.101.csv", serviceKey: "k", label, rows: 3, heldBy: { serviceKey: "a", label: heldBy } });
+const keptFile = (label: string | null, twice: number | null, why: string) => ({ file: "x/spl.101.csv", serviceKey: "k", label, twice, why, reason: "in the log" });
+
+for (const [what, extraCopies, line, outcome, said] of [
+  [
+    "removed", 1,
+    "An earlier import or merge may have left readings that show twice. Importing this file again removes the extra copies.",
+    { mergedFilesRemoved: [copy("Morning"), copy("Morning")] },
+    'Import done: removed 2 files of extra copies from "Morning", whose readings are still in "Fragment".',
+  ],
+  [
+    "in two recordings, removed", 2,
+    "An earlier import or merge may have left readings that show twice in 2 recordings. Importing this file again removes the extra copies.",
+    { mergedFilesRemoved: [copy("Morning"), copy("Evening", "Late")] },
+    'Import done: removed 2 files of extra copies from "Morning" and "Evening", whose readings are still in "Fragment" and "Late".',
+  ],
+  [
+    "gone since", 1,
+    "An earlier import or merge may have left readings that show twice. Importing this file again removes the extra copies.",
+    { mergedFilesRemoved: [], mergedFilesKept: [] },
+    "Import done: found no extra copies to remove.",
+  ],
+  [
+    "kept after all", 1,
+    "An earlier import or merge may have left readings that show twice. Importing this file again removes the extra copies.",
+    { mergedFilesKept: [keptFile("Morning", null, "failed")] },
+    'Import done. Kept 1 file of readings merged into "Morning" earlier: it could not be checked or removed; import this archive again. Some readings may show twice.',
+  ],
+] as const) {
+  test(`extra copies of readings are offered for removal though every service is here and unchanged, and the result says what became of them: ${what}`, async () => {
+    stubWith({ ...SAME, extraCopies }, { ...DONE, ...outcome });
+    await pickFile();
+    assert.ok(pageText().includes(line), pageText());
+    fireEvent.click(within(page).getByRole("button", { name: "Remove extra copies" }));
+    await settle();
+    await settle();
+    assert.deepEqual(imports(), ["skip"]);
+    assert.ok(bodyText().includes(said), bodyText());
+  });
+}
+
+test("with services to add too, the button names both", async () => {
+  const added = [{ serviceKey: "x", serviceDate: "2026-02-01", label: null }, { serviceKey: "y", serviceDate: "2026-02-08", label: null }];
+  stubWith({ ...SAME, newServices: added, extraCopies: 1 }, DONE);
   await pickFile();
-  assert.match(pageText(), /1 earlier merge left raw files that may show twice; importing checks them\./);
-  fireEvent.click(within(page).getByRole("button", { name: "Check raw files" }));
-  await settle();
-  await settle();
-  assert.deepEqual(imports(), ["skip"]);
-  assert.match(bodyText(), /Import done: checked the raw files of 1 earlier merge\./);
+  assert.ok(within(page).getByRole("button", { name: "Add 2, remove extra copies" }));
 });
 
-const keptFile = (label: string | null, twice: number | null) => ({ file: "x/spl.101.csv", serviceKey: "k", label, twice, reason: "why" });
+test("with no extra copy to remove there is no line and no button", async () => {
+  stubWith({ ...SAME, extraCopies: 0 }, DONE);
+  await pickFile();
+  assert.doesNotMatch(pageText(), /show twice|extra copies/);
+  assert.equal(within(page).queryByRole("button", { name: /extra copies/i }), null);
+});
+
 for (const [what, mergedFilesKept, said] of [
-  ["one", [keptFile("Morning", 12)], 'Kept 1 raw file merged into "Morning" earlier, so 12 readings may show twice; the server log says why.'],
-  ["several of one service", [keptFile("Morning", 1), keptFile("Morning", 0)], 'Kept 2 raw files merged into "Morning" earlier, so 1 reading may show twice; the server log says why.'],
-  ["whose readings are nowhere else", [keptFile("Morning", 0)], 'Kept 1 raw file merged into "Morning" earlier; the server log says why.'],
-  ["of two services, one not known", [keptFile("Morning", 3), keptFile(null, null)], 'Kept 2 raw files merged into "Morning" and "k" earlier, so some readings may show twice; the server log says why.'],
+  ["it has readings of its own", [keptFile("Morning", 12, "own-rows")], 'Kept 1 file of readings merged into "Morning" earlier: it also holds readings that the service it came from does not. 12 readings may show twice.'],
+  ["several lean on one copy", [keptFile("Morning", 1, "one-copy"), keptFile("Morning", 0, "one-copy")], 'Kept 2 files of readings merged into "Morning" earlier: they hold the same readings, and the service they came from has them only once. 1 reading may show twice.'],
+  ["its readings are nowhere else", [keptFile("Morning", 0, "nowhere-else")], 'Kept 1 file of readings merged into "Morning" earlier: its readings are nowhere else.'],
+  ["they are of no service that came back", [keptFile("Morning", 0, "other-rows")], 'Kept 1 file of readings merged into "Morning" earlier: its readings are in none of the services that came back.'],
+  [
+    "two reasons, in two services",
+    [keptFile("Morning", 3, "own-rows"), keptFile(null, null, "unknown")],
+    'Kept 1 file of readings merged into "Morning" earlier: it also holds readings that the service it came from does not. 3 readings may show twice. Kept 1 file of readings merged into "k" earlier: the service it came from is not known, or is not here as this archive has it. Some readings may show twice.',
+  ],
 ] as const) {
-  test(`raw files merged in earlier that an import kept are said, with how many readings may show twice: ${what}`, async () => {
-    stubWith(PLAN, { added: ["a"], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut: [], mergedFilesKept });
+  test(`files merged in earlier that an import kept are said, with why and how many readings may show twice: ${what}`, async () => {
+    stubWith(PLAN, { ...DONE, added: ["a"], mergedFilesKept });
     await mergeAll();
     assert.ok(bodyText().includes(`Import done: added 1 service. ${said}`), bodyText());
   });
