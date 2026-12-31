@@ -6,9 +6,9 @@
 
 import assert from "node:assert/strict";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 
+import { serveOnSocket } from "../fixtures/socket-server.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-exit-route-", { home: true });
@@ -37,10 +37,9 @@ function ask(port: number, method: string, headers: Record<string, string> = {})
 }
 
 test("through the real handler: idle, held, and not a POST", async (t) => {
-  const server = http.createServer(new RemoteServer().handle);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const server = await serveOnSocket(new RemoteServer().handle);
   t.after(() => server.close());
-  const port = (server.address() as AddressInfo).port;
+  const { port } = server;
 
   // No update running: whatever is presented.
   const idle = await ask(port, "POST", { [EXIT_TOKEN_HEADER]: "FAKE-TOKEN-1" });

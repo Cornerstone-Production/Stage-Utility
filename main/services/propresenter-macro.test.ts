@@ -2,7 +2,7 @@
 // the `propresenter.macro` action, together, because they are one feature and
 // one stub serves all three.
 //
-// Every case here runs against a REAL http.createServer on an ephemeral port,
+// Every case here runs against a REAL HTTP server on an ephemeral port,
 // not a mocked fetch. The service dials ProPresenter with `http.get`, and the
 // two things most worth pinning — that a name with a space is URL-encoded into
 // ONE path segment, and that a 404 reads as "no such macro" rather than
@@ -13,9 +13,10 @@
 
 import assert from "node:assert/strict";
 import { afterEach, before, after, describe, it } from "node:test";
-import * as http from "node:http";
+import type * as http from "node:http";
 
 import { AUTOMATION_ACTIONS } from "./automation-actions.js";
+import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { until } from "./fixtures/within.js";
 import { propresenterService, propresenterManager } from "./propresenter-service.js";
 
@@ -48,9 +49,9 @@ const MACROS = [
  *  first, so serving the wrong machine's is unmistakable. */
 const OTHER_MACROS = [{ id: { uuid: "u-9", name: "OVERFLOW LIGHTS", index: 0 } }];
 
-let server: http.Server;
+let server: SocketServer;
 let port = 0;
-let otherServer: http.Server;
+let otherServer: SocketServer;
 let otherPort = 0;
 
 /** Park `/v1/macros` instead of answering it, so a case can hold a read in
@@ -69,7 +70,7 @@ function releaseMacros(): void {
 }
 
 before(async () => {
-  server = http.createServer((req, res) => {
+  server = await serveOnSocket((req, res) => {
     seen.push(req.url ?? "");
     if (req.url === "/v1/macros") {
       if (holdMacros) {
@@ -85,10 +86,9 @@ before(async () => {
     res.writeHead(triggerStatus);
     res.end();
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  port = (server.address() as { port: number }).port;
+  port = server.port;
 
-  otherServer = http.createServer((req, res) => {
+  otherServer = await serveOnSocket((req, res) => {
     if (req.url === "/v1/macros") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(OTHER_MACROS));
@@ -97,8 +97,7 @@ before(async () => {
     res.writeHead(204);
     res.end();
   });
-  await new Promise<void>((r) => otherServer.listen(0, "127.0.0.1", r));
-  otherPort = (otherServer.address() as { port: number }).port;
+  otherPort = otherServer.port;
 });
 
 /** The read a holding case started, so the case after it never counts a
@@ -123,10 +122,10 @@ afterEach(async () => {
   readInFlight = null;
 });
 
-after(() => {
+after(async () => {
   unholdMacros();
-  server.close();
-  otherServer.close();
+  await server.close();
+  await otherServer.close();
 });
 
 /**

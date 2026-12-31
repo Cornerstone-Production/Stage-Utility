@@ -5,7 +5,8 @@
 
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it, mock } from "node:test";
-import * as http from "node:http";
+import type * as http from "node:http";
+import { serveOnSocket, type SocketServer } from "../fixtures/socket-server.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 // proxy-routes pulls in the stage controller, which resolves the data directory
@@ -16,7 +17,7 @@ const { proxyRoutes } = await import("./proxy-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { propresenterManager, propresenterService } = await import("../propresenter-service.js");
 
-let server: http.Server;
+let server: SocketServer;
 let port = 0;
 let seen: string[] = [];
 /** How the stub answers; each test that needs another answer sets its own. */
@@ -27,18 +28,16 @@ const jpeg: typeof answer = (_req, res) => {
 };
 
 before(async () => {
-  server = http.createServer((req, res) => {
+  server = await serveOnSocket((req, res) => {
     seen.push(req.url ?? "");
     answer(req, res);
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  port = (server.address() as { port: number }).port;
+  port = server.port;
 });
 
 after(async () => {
   mock.restoreAll();
-  server.closeAllConnections();
-  await new Promise<void>((r) => server.close(() => r()));
+  await server.close();
 });
 
 beforeEach(() => {

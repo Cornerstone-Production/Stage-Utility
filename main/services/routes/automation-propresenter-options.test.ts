@@ -12,8 +12,8 @@
 
 import assert from "node:assert/strict";
 import { describe, it, before, after, afterEach } from "node:test";
-import * as http from "node:http";
 import { recordConsole } from "../fixtures/console-record.js";
+import { serveOnSocket, type SocketServer } from "../fixtures/socket-server.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-prop-macro-opts-", { home: true });
@@ -27,7 +27,7 @@ const MACROS = [
   { id: { uuid: "u-2", name: "SONG INTRO", index: 1 } },
 ];
 
-let server: http.Server;
+let server: SocketServer;
 let port = 0;
 
 /** A port nothing listens on — a booth machine that is off. */
@@ -39,7 +39,7 @@ interface Option {
 }
 
 before(async () => {
-  server = http.createServer((req, res) => {
+  server = await serveOnSocket((req, res) => {
     if (req.url === "/v1/macros") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(MACROS));
@@ -48,13 +48,10 @@ before(async () => {
     res.writeHead(204);
     res.end();
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  port = (server.address() as { port: number }).port;
+  port = server.port;
 });
 
-after(async () => {
-  server.close();
-});
+after(() => server.close());
 
 afterEach(() => {
   propresenterManager.apply(null, []);

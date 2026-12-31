@@ -7,13 +7,13 @@
 // because the bug it pins is a request that never settles.
 
 import assert from "node:assert/strict";
-import * as http from "node:http";
-import type { AddressInfo } from "node:net";
+import type * as http from "node:http";
 import { describe, it, type TestContext } from "node:test";
 
 import { ProdComService } from "./prodcom-service.js";
 import { eventually } from "./fixtures/prodcom-stub.js";
 import { recordConsole } from "./fixtures/console-record.js";
+import { serveOnSocket } from "./fixtures/socket-server.js";
 
 class TestProdCom extends ProdComService {
   protected override get requestTimeoutMs(): number {
@@ -28,13 +28,9 @@ class TestProdCom extends ProdComService {
 }
 
 async function peer(t: TestContext, handle: http.RequestListener): Promise<number> {
-  const server = http.createServer(handle);
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  return (server.address() as AddressInfo).port;
+  const server = await serveOnSocket(handle);
+  t.after(() => server.close());
+  return server.port;
 }
 
 describe("requests to ProdCom are bounded", () => {

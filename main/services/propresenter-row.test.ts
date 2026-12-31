@@ -11,16 +11,17 @@
 // `setEnabled` the routes call, and reads `getStates()` — the exact array the
 // panel renders.
 //
-// Nothing here contacts a real ProPresenter: the stub is an `http.createServer`
+// Nothing here contacts a real ProPresenter: the stub is a real HTTP server on loopback
 // on an ephemeral port on 127.0.0.1, and every other integration is left
 // unconfigured and switched off.
 
 import assert from "node:assert/strict";
-import * as http from "node:http";
+import type * as http from "node:http";
 import { after, before, describe, it } from "node:test";
 import { recordConsole } from "./fixtures/console-record.js";
 import { fakeNetwork } from "./fixtures/fake-network.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { sleep, until } from "./fixtures/within.js";
 
 // Before the module graph loads, so every store reads an empty tree instead of
@@ -42,14 +43,14 @@ setSubscriberCheck(() => false);
 
 // ── The stub ─────────────────────────────────────────────────────────────────
 
-let server: http.Server;
+let server: SocketServer;
 let port = 0;
 /** Held subscription responses, so the test can see a stream is really up. */
 let streams: http.ServerResponse[] = [];
 let heartbeats: ReturnType<typeof setInterval>[] = [];
 
 before(async () => {
-  server = http.createServer((req, res) => {
+  server = await serveOnSocket((req, res) => {
     if (req.url === "/version") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ host_description: "ProPresenter 21.3", api_version: "v1" }));
@@ -76,8 +77,7 @@ before(async () => {
     res.writeHead(404);
     res.end();
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  port = (server.address() as { port: number }).port;
+  port = server.port;
 });
 
 after(async () => {
@@ -85,7 +85,7 @@ after(async () => {
   propresenterManager.apply(null, []);
   for (const t of heartbeats) clearInterval(t);
   for (const s of streams) s.destroy();
-  await new Promise<void>((r) => server.close(() => r()));
+  await server.close();
 });
 
 // ── The row ──────────────────────────────────────────────────────────────────

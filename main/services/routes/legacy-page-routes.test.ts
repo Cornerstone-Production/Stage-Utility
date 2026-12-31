@@ -10,17 +10,17 @@
 
 import assert from "node:assert/strict";
 import * as http from "node:http";
-import type { AddressInfo } from "node:net";
 import { after, before, describe, test } from "node:test";
 
 import { EARLY_ROUTE_MODULES } from "../remote-server.js";
+import { serveOnSocket, type SocketServer } from "../fixtures/socket-server.js";
 import { cleanUrlsMiddleware } from "./dev-clean-urls.js";
 
-let server: http.Server;
+let server: SocketServer;
 let port = 0;
 
 before(async () => {
-  server = http.createServer((req, res) => {
+  server = await serveOnSocket((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       for (const routeModule of EARLY_ROUTE_MODULES) {
@@ -33,10 +33,9 @@ before(async () => {
       res.end("fell through");
     })();
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  port = (server.address() as AddressInfo).port;
+  port = server.port;
 });
-after(() => new Promise<void>((r) => server.close(() => r())));
+after(() => server.close());
 
 interface Reply {
   status: number;
@@ -167,19 +166,18 @@ describe("an /api/scriptview address redirects to /api/servicecue with the metho
 // is driven here is the middleware it installs, on a real HTTP server; the one
 // line in vite.config.ts that installs it is not covered by a test.
 describe("the dev server's middleware gives the same answer", () => {
-  let dev: http.Server;
+  let dev: SocketServer;
   let devPort = 0;
   before(async () => {
-    dev = http.createServer((req, res) => {
+    dev = await serveOnSocket((req, res) => {
       cleanUrlsMiddleware(req, res, () => {
         res.writeHead(200, { "Content-Type": "text/plain" });
         res.end(`next:${req.url}`);
       });
     });
-    await new Promise<void>((r) => dev.listen(0, "127.0.0.1", r));
-    devPort = (dev.address() as AddressInfo).port;
+    devPort = dev.port;
   });
-  after(() => new Promise<void>((r) => dev.close(() => r())));
+  after(() => dev.close());
 
   test("a /scriptview address is a 301 to /servicecue, query kept, and never cached", async () => {
     const r = await request("GET", "/scriptview/weekend/audio?text=150&plan=1", devPort);

@@ -22,10 +22,10 @@
 
 import assert from "node:assert/strict";
 import { describe, it, before, after, beforeEach } from "node:test";
-import * as http from "node:http";
 
 import type { DeviceStatus } from "../types/devices.js";
 import type { Rule } from "../types/automation.js";
+import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { sleep } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -67,11 +67,11 @@ async function setRules(rules: Partial<Rule>[]): Promise<void> {
 //
 // A real server on a real socket, so connect() takes its SUCCESS path — the only
 // path that reaches the cadence decision under test.
-let gear: http.Server;
+let gear: SocketServer;
 let gearPort = 0;
 
 before(async () => {
-  gear = http.createServer((req, res) => {
+  gear = await serveOnSocket((req, res) => {
     if ((req.url ?? "").startsWith("/_/TRANSPORT")) {
       res.writeHead(200, { "content-type": "text/plain" });
       res.end("TRANSPORT\t5\t12.5\t0\t0:12\t1.1\n");
@@ -80,15 +80,13 @@ before(async () => {
     res.writeHead(200, { "content-type": "application/json" });
     res.end("{}");
   });
-  await new Promise<void>((resolve) => gear.listen(0, "127.0.0.1", resolve));
-  const addr = gear.address();
-  gearPort = typeof addr === "object" && addr ? addr.port : 0;
+  gearPort = gear.port;
   await automationEngine.init();
 });
 
 after(async () => {
   reaperService.stop();
-  await new Promise<void>((resolve) => gear.close(() => resolve()));
+  await gear.close();
 });
 
 // ── Gate 1: the polling cadence ──────────────────────────────────────────────
