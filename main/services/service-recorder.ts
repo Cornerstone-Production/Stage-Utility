@@ -4,7 +4,7 @@
 import type { LiveReadFor, PcoLiveDTO, ServiceOccurrence, ServiceTimelineItem } from "../types/stage.js";
 import { isReadFor } from "../types/live.js";
 import { clockOf } from "./app-timezone.js";
-import { runLengthSec } from "./history-item-times.js";
+import { SERVICE_GAP_MS, isStepBackTo, itemLiveSinceMs, lastItemEntry, runLengthSec, type RecordedItem } from "./history-item-runs.js";
 import { interruptedEnd, interruptedRun, plannedBetween, type InterruptedEnd } from "./interrupted-item.js";
 import { inLiveItem, serviceDateKey, serviceRunning, shouldRecordLive } from "./live-service-gate.js";
 import { pcoServicesApi } from "./pco-services-api.js";
@@ -12,8 +12,7 @@ import { scrub, scrubError } from "./scrub.js";
 import { stageController } from "./stage-controller.js";
 import { armTimeout, cleared, settles } from "./timers.js";
 
-/** Ticks closer than this belong to one service when the gap is the only evidence. See shouldHoldThroughServiceTimeChange for back-to-back occurrences. */
-export const SERVICE_GAP_MS = 10 * 60_000;
+export { SERVICE_GAP_MS, isStepBackTo, itemLiveSinceMs, lastItemEntry, plannedLengthSec, type RecordedItem } from "./history-item-runs.js";
 
 /** Did a recorder's last running tick (0: none yet) fall within SERVICE_GAP_MS of `nowMs`? isRecording and the update lock both ask it. */
 export const tickedWithinGap = (lastLiveAt: number, nowMs: number): boolean => lastLiveAt !== 0 && nowMs - lastLiveAt < SERVICE_GAP_MS;
@@ -69,40 +68,6 @@ interface Airing {
   liveStartAt: string | null;
 }
 
-/** One entry in a record's per-item list, as the lookups below need to see it. */
-export interface RecordedItem {
-  itemId: string;
-  endedAt: string | null;
-}
-
-/**
- * The LAST entry for `itemId`, or undefined.
- *
- * A plan item can legitimately appear more than once in a record — a song
- * reprised, or a second service's pre-service item landing in the record before
- * the occurrence split catches up. Entries are pushed in the order they went
- * live, so the last match is the current run; `items.find` returns the FIRST,
- * which is how a re-run rewrote a run that had already finished hours earlier.
- */
-export function lastItemEntry<T extends RecordedItem>(items: T[], itemId: string): T | undefined {
-  for (let i = items.length - 1; i >= 0; i -= 1) if (items[i]!.itemId === itemId) return items[i];
-  return undefined;
-}
-
-/** Reopen an open run or one closed less than SERVICE_GAP_MS before the PCO airing began. Using PCO's clock preserves a continuous airing across a restart. */
-export function isStepBackTo(entry: RecordedItem, goingLiveAtMs: number): boolean {
-  if (!entry.endedAt) return true;
-  const endedMs = Date.parse(entry.endedAt);
-  if (!Number.isFinite(endedMs) || !Number.isFinite(goingLiveAtMs)) return true; // no clock to judge by
-  return goingLiveAtMs - endedMs < SERVICE_GAP_MS;
-}
-
-/** Use PCO's live start for both recorders, falling back to now when PCO has no readable stamp. */
-export function itemLiveSinceMs(live: { liveStartAt: string | null }): number {
-  const parsed = live.liveStartAt ? Date.parse(live.liveStartAt) : NaN;
-  return Number.isFinite(parsed) ? parsed : Date.now();
-}
-
 /** A live tick with a plan item on air. */
 export type LiveItemTick = PcoLiveDTO & { currentItemId: string };
 
@@ -114,11 +79,6 @@ export type LiveItemTick = PcoLiveDTO & { currentItemId: string };
  */
 export function liveItemTitle(live: PcoLiveDTO): string {
   return live.label ?? live.currentItemTitle ?? "";
-}
-
-/** The live item's planned length in seconds, or null when the plan gives none. */
-export function plannedLengthSec(live: PcoLiveDTO): number | null {
-  return typeof live.lengthSec === "number" && live.lengthSec > 0 ? live.lengthSec : null;
 }
 
 /**

@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { makeLive } from "../../main/services/fixtures/live-dto.js";
 import { timelineItem, timelineRecord } from "../../main/services/fixtures/history-records.js";
 import { servicePacing } from "./service-pacing.js";
 
@@ -146,7 +147,7 @@ describe("servicePacing: a live edit to the item's length", () => {
   // Welcome ran 13:03 against 10:00, so +3:03 is carried into the 30:00 sermon.
   const welcome = item({ itemId: "welcome", startedAt: at(0), endedAt: at(783), plannedLengthSec: 600, actualDurationSec: 783 });
   const SERMON_START = 783;
-  const live = (lengthSec: number | null, currentItemId = "sermon") => ({ currentItemId, lengthSec });
+  const live = (lengthSec: number | null, currentItemId = "sermon") => makeLive({ mode: "item", currentItemId, lengthSec });
   const sermonLive = tl([welcome, item({ itemId: "sermon", startedAt: at(SERMON_START), plannedLengthSec: 1800 })]);
   /** Pacing `sec` seconds into the sermon, with Live's length as given. */
   const during = (sec: number, lengthSec: number | null) => servicePacing(sermonLive, T0 + (SERMON_START + sec) * 1000, live(lengthSec)).deltaSec;

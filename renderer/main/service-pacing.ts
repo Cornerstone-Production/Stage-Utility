@@ -4,7 +4,53 @@
 //
 // `ServiceTimeline` is ambient — see renderer/types.d.ts.
 
+import { isStepBackTo, itemLiveSinceMs, lastItemEntry, plannedLengthSec, runLengthSec } from "../../main/services/history-item-runs.js";
+import { serviceRunning } from "../../main/services/live-service-gate.js";
 import { projectedEndShiftSec } from "../../main/services/projected-end-shift.js";
+
+/**
+ * The timeline's items as they stand at this Live reading.
+ *
+ * An item change reaches a page as two messages, Live's reading and then the
+ * timeline the recorder wrote from it, which waits on the disk when a record
+ * closes or splits. When Live has moved off the item the timeline still has
+ * open, this makes the change service-timeline-recorder.ts is about to, by the
+ * same rules (history-item-runs.ts): that item ends, and the one on air opens,
+ * or carries on its last run after a step back. The timeline's own answer
+ * replaces it when it lands.
+ *
+ * A reading from before the timeline's last change is the older of the two (the
+ * messages can land in either order), and changes nothing.
+ */
+function itemsAt(items: ServiceTimelineItem[], live: PcoLiveDTO | null | undefined): ServiceTimelineItem[] {
+  const open = items.find((it) => it.endedAt == null);
+  if (!live || !open || (serviceRunning(live) && live.currentItemId === open.itemId)) return items;
+  const changedMs = Math.max(...items.map((it) => Date.parse(it.endedAt ?? it.startedAt)));
+  if (!(Date.parse(live.serverNow) > changedMs)) return items;
+
+  const closed = items.map((it) => (it === open ? { ...it, endedAt: live.serverNow, actualDurationSec: runLengthSec(it.startedAt, live.serverNow) } : it));
+  if (!serviceRunning(live) || !live.currentItemId) return closed;
+
+  const liveSinceMs = itemLiveSinceMs(live, Date.parse(live.serverNow));
+  const planned = plannedLengthSec(live);
+  const onAir = { endedAt: null, actualDurationSec: null };
+  const last = lastItemEntry(closed, live.currentItemId);
+  if (last && isStepBackTo(last, liveSinceMs)) {
+    return closed.map((it) => (it === last ? { ...it, ...onAir, plannedLengthSec: planned ?? it.plannedLengthSec } : it));
+  }
+  return [
+    ...closed,
+    {
+      ...onAir,
+      itemId: live.currentItemId,
+      title: live.label ?? "",
+      sequence: closed.length,
+      plannedLengthSec: planned,
+      startedAt: new Date(liveSinceMs).toISOString(),
+      preService: live.beforeServiceStart === true,
+    },
+  ];
+}
 
 /**
  * Live cumulative drift: how far ahead/behind the whole schedule is right NOW.
@@ -23,6 +69,7 @@ import { projectedEndShiftSec } from "../../main/services/projected-end-shift.js
  * so a completed item is judged actual - planned like any other. Not applied to
  * an item that was live through a pacing reset: the reset re-budgets it from the
  * reset instant, and an edit measured from the item's own start would undo that.
+ * A reading newer than the timeline is brought into it first: see itemsAt.
  * Without `pcoLive`, the math is the recorded timeline's alone.
  *
  * Reproduces the widget's original math exactly when `tl.pacingResetAt` is
@@ -40,7 +87,7 @@ import { projectedEndShiftSec } from "../../main/services/projected-end-shift.js
 export function servicePacing(
   tl: ServiceTimeline | null,
   serverNowMs: number,
-  pcoLive?: Pick<PcoLiveDTO, "currentItemId" | "lengthSec"> | null,
+  pcoLive?: PcoLiveDTO | null,
 ): { deltaSec: number | null } {
   if (!tl) return { deltaSec: null };
 
@@ -49,7 +96,7 @@ export function servicePacing(
 
   // Counted items only — exclude pre-service/buffer padding (a per-item
   // override wins, else default to not-pre-service), mirroring History.
-  const items = tl.items.filter((it) => (typeof it.counted === "boolean" ? it.counted : !(it.preService ?? false)));
+  const items = itemsAt(tl.items, pcoLive).filter((it) => (typeof it.counted === "boolean" ? it.counted : !(it.preService ?? false)));
 
   // The reset rule: an item that had already ENDED before the reset no longer
   // counts. The currently live item is never dropped this way — only its
