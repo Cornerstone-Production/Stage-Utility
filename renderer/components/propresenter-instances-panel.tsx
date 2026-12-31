@@ -13,7 +13,7 @@ import {
   NumberInput,
   InfoHint,
 } from "./ui";
-import { PlusIcon, TrashIcon, Loader2Icon } from "lucide-react";
+import { PlusIcon, TrashIcon } from "lucide-react";
 import { ConnectionBadge } from "./connection-badge";
 import { feedId, useRepeaterRows } from "./integration-panel-helpers";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
@@ -58,7 +58,7 @@ export function ProPresenterInstancesPanel({
   state: IntegrationState;
   onStateChange: (next: IntegrationState) => void;
 }) {
-  const { rows, update, remove, add, save, saving } = useRepeaterRows<PropInstanceRow>({
+  const { rows, update, remove, add } = useRepeaterRows<PropInstanceRow>({
     integrationId: "propresenter",
     configKey: "instances",
     state,
@@ -169,9 +169,6 @@ export function ProPresenterInstancesPanel({
       <div className="flex items-center gap-2">
         <Button variant="transparent" size="small" onClick={addInstance}>
           <PlusIcon className="size-3.5" /> Add instance
-        </Button>
-        <Button variant="filled" size="small" onClick={save} disabled={saving}>
-          {saving ? <Loader2Icon className="size-3.5 animate-spin" /> : null} Save instances
         </Button>
       </div>
     </div>

@@ -11,7 +11,7 @@ import {
   NumberInput,
   InfoHint,
 } from "./ui";
-import { PlusIcon, TrashIcon, Loader2Icon } from "lucide-react";
+import { PlusIcon, TrashIcon } from "lucide-react";
 import { feedId, useRepeaterRows } from "./integration-panel-helpers";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
 
@@ -47,7 +47,7 @@ export function RossTslFeedsPanel({
 }) {
   const people = usePeopleCountState();
   const zones = people?.zones ?? [];
-  const { rows: feeds, update, remove, add, save, saving } = useRepeaterRows<TslFeed>({
+  const { rows: feeds, update, remove, add } = useRepeaterRows<TslFeed>({
     integrationId: "ross-tsl",
     configKey: "feeds",
     state,
@@ -114,9 +114,6 @@ export function RossTslFeedsPanel({
       <div className="flex items-center gap-2">
         <Button variant="transparent" size="small" onClick={addFeed}>
           <PlusIcon className="size-3.5" /> Add feed
-        </Button>
-        <Button variant="filled" size="small" onClick={save} disabled={saving}>
-          {saving ? <Loader2Icon className="size-3.5 animate-spin" /> : null} Save feeds
         </Button>
       </div>
     </div>

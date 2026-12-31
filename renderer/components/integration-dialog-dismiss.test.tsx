@@ -244,7 +244,7 @@ describe("dismissing a dialog with unsaved changes", () => {
 // The rule has to hold for work the dialog does not itself hold.
 //
 // ProPresenter's extra instances live in ProPresenterInstancesPanel's own
-// useState behind a "Save instances" button, and `instances` is not in the
+// useState, and `instances` is not in the
 // descriptor's configSchema — so the dialog's form-vs-saved comparison was blind
 // to them and Escape closed without asking, unmounting the buffer with the
 // dialog. Every suite above drives OBS, which has no sub-panel at all; that is
@@ -300,6 +300,29 @@ const instancesSaved = (): { name?: string }[] => {
   const last = configPosts().at(-1)?.body as { config?: { instances?: { name?: string }[] } } | undefined;
   return last?.config?.instances ?? [];
 };
+
+describe("the footer's Save and Discard over a sub-panel's rows", () => {
+  test("Save lights up for a row, writes it, and stays open", async () => {
+    const o = await openProPresenter();
+    assert.equal(button(propSettings(), "Save").disabled, true);
+    await addInstance("Overflow");
+    fireEvent.click(button(propSettings(), "Save"));
+    await settleFor(60);
+    assert.deepEqual(instancesSaved().map((r) => r.name), ["Overflow"]);
+    assert.equal(configPosts().length, 1, "the form was written too, with nothing changed in it");
+    assert.equal(o.closes, 0);
+  });
+
+  test("Discard takes the row away and writes nothing", async () => {
+    await openProPresenter();
+    await addInstance("Overflow");
+    fireEvent.click(button(propSettings(), "Discard"));
+    await settle();
+    assert.equal(propSettings().querySelector('[aria-label="Instance name"]') === null, true);
+    assert.equal(button(propSettings(), "Save").disabled, true);
+    assert.deepEqual(configPostsAnywhere(), []);
+  });
+});
 
 describe("dismissing a dialog whose sub-panel holds unsaved rows", () => {
   test("Escape raises the confirm and does not close", async () => {

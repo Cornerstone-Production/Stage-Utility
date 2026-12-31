@@ -36,7 +36,7 @@ import { idleReads } from "../test-fixtures/idle-reads.js";
 const teardown = installDom();
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const { installQuietEventSource, integrationsServer, withQueryClient, integrationCard, until, actUntil, settleFor, actIdle } = await import(
+const { installQuietEventSource, integrationsServer, withQueryClient, integrationCard, actUntil, settleFor, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { INTEGRATION_DESCRIPTOR_FIXTURE } = await import("../test-fixtures/integration-descriptors.js");
@@ -310,15 +310,15 @@ async function save(id: string): Promise<Record<string, unknown>> {
   const configPosts = () => net.sent("POST /api/integrations/:id/config").filter((p) => p.path === `/api/integrations/${id}/config`);
   const before = configPosts().length;
   fireEvent.click(button);
-  await until(
+  await actUntil(
     () => configPosts().length > before,
     () => `no config POST for ${id}; saw ${net.requests.filter((r) => r.method !== "GET").map((r) => r.path).join(", ") || "nothing"}`,
   );
   // BOTH, and the label is the half that matters. `disabled` alone is true for
-  // the whole of a save in flight as well (`disabled={!schemaDirty || isSaving}`),
+  // the whole of a save in flight as well (`disabled={!dirty || savingAll}`),
   // so waiting on it returned the instant the request went out — and the next
   // edit the test made was then overwritten by handleSave's own re-seed landing
-  // late. The label going back to "Save" says isSaving is false; `disabled`
+  // late. The label going back to "Save" says savingAll is false; `disabled`
   // saying so too says the form and the state the server answered with agree.
   await actUntil(
     () => saveButton()?.disabled === true && saveButton()?.textContent?.trim() === "Save",
