@@ -25,7 +25,7 @@ import { useEffect, useState, type FocusEvent, type ReactNode } from "react";
 import { AppLink } from "../../app/app-link";
 import { appZoneOf } from "../../lib/app-zone";
 import { pcoConnected, useStageState } from "../../main/use-stage-state";
-import { useUpdateStatus } from "../../app/queries";
+import { settledServiceTypes, useServiceTypes, useUpdateStatus } from "../../app/queries";
 import { QrHint } from "../../components/qr-hint";
 import { Button, ErrorNote, Input, Switch, confirm } from "../../components/ui";
 import { SkeletonRows } from "../../components/ui/skeleton";
@@ -48,7 +48,7 @@ import { goneTypes } from "./pco-options";
 import { byOrder } from "./servicecue-layouts-model";
 import { formatAge } from "../../lib/age-label";
 import { joinWithAnd } from "../../lib/join-with-and";
-import type { ServiceCueConfig, ServiceCueLayout, ServiceTypeDTO } from "../../../main/types/pco.js";
+import type { ServiceCueConfig, ServiceCueLayout } from "../../../main/types/pco.js";
 import type {
   PublishProblem,
   PublishSettingsDTO,
@@ -232,23 +232,18 @@ export function usePublishScope(): {
 } {
   const stage = useStageState();
   const pcoConfigured = pcoConnected(stage.state, stage.error);
-  const reads = useFailedReads<"layouts" | "config" | "types">("servicecue");
+  const reads = useFailedReads<"layouts" | "config">("servicecue");
   const layouts = useQuery({ queryKey: ["servicecue:listLayouts"], queryFn: () => invoke<ServiceCueLayout[]>("servicecue:listLayouts") });
   const config = useQuery({ queryKey: ["servicecue:getConfig"], queryFn: () => invoke<ServiceCueConfig>("servicecue:getConfig") });
-  const types = useQuery({
-    queryKey: ["stage:listServiceTypes"],
-    queryFn: () => invoke<ServiceTypeDTO[]>("stage:listServiceTypes"),
-    enabled: pcoConfigured === true,
-  });
+  const types = useServiceTypes(pcoConfigured === true);
   useReadFailure(reads, "layouts", "the layouts the public link lists", layouts.error);
   useReadFailure(reads, "config", "the service types the public link lists", config.error);
-  useReadFailure(reads, "types", "the service type names the public link lists", types.error);
   const shown = new Set(config.data?.serviceTypeIds ?? []);
   return {
     typeNames: (types.data ?? []).filter((t) => shown.has(t.id)).map((t) => t.name),
-    goneTypeNames: goneTypes([...shown], types.error ? null : (types.data ?? null)).map((t) => t.name),
+    goneTypeNames: goneTypes([...shown], settledServiceTypes(types)).map((t) => t.name),
     // A switched-off query stays pending, so it is waited for only while Planning Center is or may be connected.
-    typesLoading: (config.isPending && !config.error) || (pcoConfigured !== false && types.isPending && !types.error),
+    typesLoading: config.isPending || (pcoConfigured !== false && types.isPending),
     layoutNames: byOrder(layouts.data ?? []).map((l) => l.name),
     timeZone: appZoneOf(stage.state),
     failed: { layouts: !!layouts.error, types: !!config.error || !!types.error },

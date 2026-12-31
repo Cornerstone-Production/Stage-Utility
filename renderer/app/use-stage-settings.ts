@@ -180,7 +180,7 @@ export function useStageSettings(pinnedViewId?: string) {
 
   const { state: liveState, isLoading: stageLoading } = useStageState();
   const stageState = liveState ?? undefined;
-  const serviceTypesQuery = useServiceTypes(stageState);
+  const serviceTypesQuery = useServiceTypes(!!stageState?.pcoConfigured);
   const serviceTypes = serviceTypesQuery.data ?? [];
   const plansQuery = usePlans(stageState);
   const plans = plansQuery.data ?? [];

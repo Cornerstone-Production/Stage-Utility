@@ -11,7 +11,7 @@
 // loudly — no error, no failed request, just a panel that stops reflecting
 // reality. queries.test.ts asserts the exact strings for that reason.
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { invoke as ipc } from "../lib/api";
 import { logReadFailure } from "../lib/client-log";
 import { STAGE_STATE_KEY } from "../main/use-stage-state";
@@ -45,18 +45,26 @@ export const QUERY_KEYS = {
 };
 
 /**
- * All service types. Gated on PCO being configured, as the plan and
- * team-position queries below already are: without credentials the request can
- * only fail, and ungated it retried on every load — filling the server log with
- * "PCO not configured" handler errors on a machine that simply has not been set
- * up yet.
+ * All service types. `enabled` is whether Planning Center is configured, which the
+ * caller says (usually `!!stageState?.pcoConfigured`): without credentials the
+ * request can only fail, and ungated it retried on every load — filling the
+ * server log with "PCO not configured" handler errors on a machine that simply
+ * has not been set up yet.
  */
-export function useServiceTypes(stageState: StageState | undefined, enabled = !!stageState?.pcoConfigured) {
+export function useServiceTypes(enabled: boolean) {
   return useQuery({
     queryKey: QUERY_KEYS.serviceTypes,
     queryFn: () => loggedRead("the service types", () => ipc<ServiceTypeDTO[]>("stage:listServiceTypes")),
     enabled,
   });
+}
+
+/**
+ * The list a saved service type may be judged gone against, or null. Only one that has landed says
+ * anything: not a list being read again (an account change), nor one kept from a read that failed.
+ */
+export function settledServiceTypes(q: Pick<UseQueryResult<ServiceTypeDTO[]>, "data" | "isFetching" | "isError">): ServiceTypeDTO[] | null {
+  return q.isFetching || q.isError ? null : (q.data ?? null);
 }
 
 /** Plans for the selected service type. */

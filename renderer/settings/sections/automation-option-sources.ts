@@ -26,7 +26,7 @@ import type { ParamDef } from "@main/types/automation";
 import { EVERYONE } from "@main/types/messages";
 import { invoke, type IpcChannel } from "../../lib/api";
 import { useQuery } from "@tanstack/react-query";
-import { useServiceTypes } from "../../app/queries";
+import { settledServiceTypes, useServiceTypes } from "../../app/queries";
 import { useStageState } from "../../main/use-stage-state";
 import { messagingConfigQuery } from "../../lib/messaging-config";
 import { goneTypes } from "./pco-options";
@@ -104,6 +104,8 @@ export interface OptionSourceAnswers {
   serviceTypes?: { id: string; name: string }[];
   /** The service types read failed and nothing has landed. A refresh that fails leaves the list it had. */
   serviceTypesFailed?: boolean;
+  /** The list a saved type may be judged gone against (settledServiceTypes): null while it is read again or after a failed read. */
+  serviceTypesSettled?: { id: string }[] | null;
   /** Whether Planning Center has credentials at all. `undefined` while stage
    *  state is still in flight, which is NOT the same as false: reading it as
    *  false would flash "Planning Center is not set up" on every page load. */
@@ -157,7 +159,7 @@ export function buildOptionSources(a: OptionSourceAnswers): OptionSources {
             : undefined,
       // The bare id until the list has been read: only an answer can say a type is gone.
       missingLabel: (id) =>
-        goneTypes([id], a.pcoConfigured && Array.isArray(a.serviceTypes) ? a.serviceTypes : null)[0]?.name ?? id,
+        goneTypes([id], a.pcoConfigured ? (a.serviceTypesSettled ?? null) : null)[0]?.name ?? id,
     },
     // The VALUE is the OUTPUT ID, not the name on the card: display-presence.ts
     // keys its connected set by output id and `display.connected` matches
@@ -245,7 +247,9 @@ export function useOptionSources({ resi = false }: { resi?: boolean } = {}): Opt
     staleTime: OPTION_SOURCE_STALE_MS,
   });
   const stageState = useStageState().state ?? undefined;
-  const { data: serviceTypes, isError: serviceTypesFailed } = useServiceTypes(stageState);
+  const serviceTypesRead = useServiceTypes(!!stageState?.pcoConfigured);
+  const { data: serviceTypes, isError: serviceTypesFailed } = serviceTypesRead;
+  const serviceTypesSettled = settledServiceTypes(serviceTypesRead);
 
   const outputs = stageState?.outputs;
   const pcoConfigured = stageState?.pcoConfigured;
@@ -261,6 +265,7 @@ export function useOptionSources({ resi = false }: { resi?: boolean } = {}): Opt
         resiEncoders,
         serviceTypes,
         serviceTypesFailed,
+        serviceTypesSettled,
         outputs,
         pcoConfigured,
         messagingConfig,
@@ -276,6 +281,7 @@ export function useOptionSources({ resi = false }: { resi?: boolean } = {}): Opt
       resiEncoders,
       serviceTypes,
       serviceTypesFailed,
+      serviceTypesSettled,
       outputs,
       pcoConfigured,
       messagingConfig,

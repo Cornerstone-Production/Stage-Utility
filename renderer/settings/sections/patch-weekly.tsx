@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-import { useServiceTypes } from "../../app/queries";
+import { settledServiceTypes, useServiceTypes } from "../../app/queries";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import { pcoConnected, useStageState } from "../../main/use-stage-state";
 import { ErrorNote, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
@@ -37,7 +37,7 @@ export function PatchWeekly({
   // pcoConnected).
   const pcoConfigured = pcoConnected(stage.state, stage.error);
   // The shared query: the app refreshes it when Planning Center connects again, which is what an account change is.
-  const typesRead = useServiceTypes(stage.state ?? undefined, pcoConfigured === true);
+  const typesRead = useServiceTypes(pcoConfigured === true);
   const types = typesRead.data ?? null;
   // A failed filter read is not "the Plan tab enables every type": said here on this panel's tag,
   // and taken back when a state arrives.
@@ -46,12 +46,10 @@ export function PatchWeekly({
     if (stage.state) clear("allowed");
     else if (stage.error) fail("allowed", "which service types the Plan tab enables", stage.error);
   }, [stage.state, stage.error, fail, clear]);
-  // Only a list that has landed says a type is gone: not one being read again, or kept from a read that failed.
-  const listed = typesRead.isFetching || typesRead.isError ? null : types;
   const visibleTypes = !types ? [] : allowed.length === 0 ? types : types.filter((t) => allowed.includes(t.id));
   // An assigned type that is switched off on the Plan tab, or that Planning Center no longer lists, keeps a row, so it can be cleared.
   const assigned = Object.keys(assignments.byServiceType);
-  const rows = [...visibleTypes, ...inactiveTypes(assigned, types ?? [], allowed), ...goneTypes(assigned, listed)];
+  const rows = [...visibleTypes, ...inactiveTypes(assigned, types ?? [], allowed), ...goneTypes(assigned, settledServiceTypes(typesRead))];
 
   function setStanding(stId: string, variantId: string) {
     onChange((a) => {

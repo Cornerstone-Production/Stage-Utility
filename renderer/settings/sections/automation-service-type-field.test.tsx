@@ -59,7 +59,7 @@ const net = fakeNetwork({
   "GET /api/state": () => ({ pcoConfigured, outputs: [] }),
 });
 
-const { render, fireEvent, screen, within } = await appProviders();
+const { render, fireEvent, screen, within, client, act } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 const { resetClientCaches } = await import("../../test-dom.js");
 
@@ -123,3 +123,15 @@ for (const [when, set] of [
     assert.equal(says(/Couldn.t load the service types/), false);
   });
 }
+
+test("when the account changes, the saved type is only its id while the new list is read, and gone again only on a list that lacks it", async () => {
+  await open();
+  await eventually(() => assert.deepEqual(options(), ["|Pick one…", "11|Weekend", "*99|99 (not in Planning Center)"]));
+  let land: (types: unknown) => void = () => {};
+  serviceTypes = () => new Promise((resolve) => (land = resolve));
+  await act(async () => void client().invalidateQueries({ queryKey: ["stage:listServiceTypes"] }));
+  await settle();
+  assert.deepEqual(options(), ["|Pick one…", "11|Weekend", "*99|99"], "a type was called gone on the last account's list");
+  await act(async () => land([{ id: "12", name: "Youth" }]));
+  await eventually(() => assert.deepEqual(options(), ["|Pick one…", "12|Youth", "*99|99 (not in Planning Center)"]));
+});

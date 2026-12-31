@@ -25,7 +25,7 @@ import type { SectionHandlers } from "../types.js";
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, fireEvent } = await appProviders();
+const { render, screen, fireEvent, client, act } = await appProviders();
 const React = await import("react");
 const { RouterContextProvider } = await import("@tanstack/react-router");
 const { routerAt } = await import("../../test-fixtures/router.js");
@@ -46,18 +46,22 @@ const LAYOUTS: ServiceCueLayout[] = [
   { id: "l-light", name: "Lighting", order: 1, columnRoles: [] },
 ];
 const TYPES = [{ id: "sun", name: "Sunday Morning" }, { id: "wed", name: "Wednesday Night" }];
+let typesNow: (() => unknown) | null = null;
+afterEach(() => void (typesNow = null));
 const HOST_NAMES = "GET /api/security/host-names";
 const ORIGIN = "https://servicecue.example-account.example";
 
 /** The server's publish settings, which a write changes as the real route does. `refuse` are the reads that fail,
  *  `hostNames` what the page's host names read answers, `ticked` the landing page's service types. */
-function publishServer(t: TestContext, refuse: readonly ("layouts" | "config" | "types" | "types-unanswered")[] = [], hostNames: unknown = idleReads(HOST_NAMES)[HOST_NAMES], ticked: string[] = ["sun"]) {
+function publishServer(t: TestContext, refuse: readonly ("layouts" | "config" | "types" | "types-unanswered")[] = [], hostNames: unknown = idleReads(HOST_NAMES)[HOST_NAMES], ticked: string[] = ["sun"], pcoConfigured = true) {
   let dto = { enabled: false, url: "", token: "", status: { enabled: false, state: "off", lastSentAt: null, lastError: null, sourceProblem: null, counts: { types: 0, plans: 0, layouts: 0 }, now: 0 }, deploy: { state: "off" } };
   const saves: Record<string, unknown>[] = [];
-  const server = serviceCueSettingsServer({ layouts: LAYOUTS, shown: ticked, types: TYPES });
+  const server = serviceCueSettingsServer({ layouts: LAYOUTS, shown: ticked, types: TYPES, pcoConfigured });
   const net = fakeNetwork(
     {
       ...server.routes,
+      // The list, answered as a test says from `typesNow` on (an account change).
+      "GET /api/service-types": () => typesNow?.() ?? TYPES,
       // What the Advanced page reads beside the card it shows.
       ...idleReads("GET /api/update/status"),
       [HOST_NAMES]: () => hostNames,
@@ -197,6 +201,37 @@ test("service types still being read are not drawn as none yet", async (t) => {
   const summary = await publishingWithout(t, ["types-unanswered"]);
   assert.ok(summary.includes("Loading service types…"), summary);
   assert.equal(summary.includes("No service types yet"), false, "the types line was drawn before the read answered");
+});
+
+test("with Planning Center off, the types line is not left loading", async (t) => {
+  publishServer(t, [], undefined, ["sun"], false);
+  mount("public-link");
+  await waitFor(() => assert.ok(sw()));
+  fireEvent.change(screen.getByLabelText(/^Page address/), { target: { value: ORIGIN } });
+  fireEvent.change(screen.getByLabelText(/^Publishing token/), { target: { value: "t".repeat(40) } });
+  fireEvent.click(sw());
+  const region = () => screen.getByRole("region", { name: "Public link" }).textContent ?? "";
+  await waitFor(() => assert.ok(region().includes("What the public sees"), region()));
+  assert.equal(region().includes("Loading service types"), false);
+  assert.ok(region().includes("No service types yet"), region());
+});
+
+test("when the account changes, a ticked type is not called gone on the old list while the new one is read", async (t) => {
+  publishServer(t, [], undefined, ["99", "sun"]);
+  mount("public-link");
+  await waitFor(() => assert.ok(sw()));
+  fireEvent.change(screen.getByLabelText(/^Page address/), { target: { value: ORIGIN } });
+  fireEvent.change(screen.getByLabelText(/^Publishing token/), { target: { value: "t".repeat(40) } });
+  fireEvent.click(sw());
+  const region = () => screen.getByRole("region", { name: "Public link" }).textContent ?? "";
+  await waitFor(() => assert.ok(region().includes("99 (not in Planning Center)"), region()));
+  let land: (types: unknown) => void = () => {};
+  typesNow = () => new Promise((resolve) => (land = resolve));
+  await act(async () => void client().invalidateQueries({ queryKey: ["stage:listServiceTypes"] }));
+  await waitFor(() => assert.equal(region().includes("not in Planning Center"), false, region()));
+  await act(async () => land([...TYPES, { id: "99", name: "Ninety-nine" }]));
+  await waitFor(() => assert.ok(region().includes("Ninety-nine"), region()));
+  assert.equal(region().includes("not in Planning Center"), false, region());
 });
 
 test("a service types read that fails says so, and the types line is not drawn as if there were none", async (t) => {

@@ -129,6 +129,20 @@ describe("runtime option sources", () => {
     assert.deepEqual(sources["displays"].options, [{ value: "out-1", label: "Lobby Wall" }]);
   });
 
+  test("a failed service types read is said only while there is no list; a list kept from a failed refresh is offered without a notice", () => {
+    const notice = (a: Parameters<typeof buildOptionSources>[0]) => buildOptionSources(a)["service-types"].notice;
+    assert.equal(notice({ pcoConfigured: true, serviceTypesFailed: true }), "Couldn't load the service types.");
+    assert.equal(notice({ pcoConfigured: true, serviceTypesFailed: true, serviceTypes: [{ id: "st-1", name: "Sunday" }] }), undefined);
+  });
+
+  test("a saved service type is called gone only against a settled list", () => {
+    const label = (a: Parameters<typeof buildOptionSources>[0]) => buildOptionSources(a)["service-types"].missingLabel?.("99");
+    const list = [{ id: "st-1", name: "Sunday" }];
+    assert.equal(label({ pcoConfigured: true, serviceTypes: list, serviceTypesSettled: list }), "99 (not in Planning Center)");
+    assert.equal(label({ pcoConfigured: true, serviceTypes: list, serviceTypesSettled: null }), "99", "a list being read again or kept from a failed read judged");
+    assert.equal(label({ pcoConfigured: false, serviceTypes: list, serviceTypesSettled: list }), "99");
+  });
+
   test("message groups list Everyone first, then each group in the config's order, by id", () => {
     // `POST /api/messages` takes group ids in `to`, and Everyone is the built-in
     // id, not a stored group. The config's order is kept, not sorted by name.
