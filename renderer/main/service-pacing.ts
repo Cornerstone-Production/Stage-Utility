@@ -4,6 +4,7 @@
 //
 // `ServiceTimeline` is ambient — see renderer/types.d.ts.
 
+import { isStepBackTo, itemLiveSinceMs, lastItemEntry, plannedLengthSec, runLengthSec } from "../../main/services/history-item-runs.js";
 import { serviceRunning } from "../../main/services/live-service-gate.js";
 import { projectedEndShiftSec } from "../../main/services/projected-end-shift.js";
 
@@ -11,10 +12,11 @@ import { projectedEndShiftSec } from "../../main/services/projected-end-shift.js
  * The timeline's items as they stand at this Live reading.
  *
  * An item change reaches a page as two messages, Live's reading and then the
- * timeline the recorder wrote from it, and a slow disk widens the gap. When
- * Live has moved off the item the timeline still has open, this makes the
- * change service-timeline-recorder.ts is about to: that item ends, and the one
- * on air opens, or reopens after a step back. The timeline's own answer
+ * timeline the recorder wrote from it, which waits on the disk when a record
+ * closes or splits. When Live has moved off the item the timeline still has
+ * open, this makes the change service-timeline-recorder.ts is about to, by the
+ * same rules (history-item-runs.ts): that item ends, and the one on air opens,
+ * or carries on its last run after a step back. The timeline's own answer
  * replaces it when it lands.
  *
  * A reading from before the timeline's last change is the older of the two (the
@@ -26,13 +28,16 @@ function itemsAt(items: ServiceTimelineItem[], live: PcoLiveDTO | null | undefin
   const changedMs = Math.max(...items.map((it) => Date.parse(it.endedAt ?? it.startedAt)));
   if (!(Date.parse(live.serverNow) > changedMs)) return items;
 
-  const actualDurationSec = Math.max(0, (Date.parse(live.liveStartAt ?? live.serverNow) - Date.parse(open.startedAt)) / 1000);
-  const closed = items.map((it) => (it === open ? { ...it, endedAt: live.serverNow, actualDurationSec } : it));
+  const closed = items.map((it) => (it === open ? { ...it, endedAt: live.serverNow, actualDurationSec: runLengthSec(it.startedAt, live.serverNow) } : it));
   if (!serviceRunning(live) || !live.currentItemId) return closed;
 
+  const liveSinceMs = itemLiveSinceMs(live, Date.parse(live.serverNow));
+  const planned = plannedLengthSec(live);
   const onAir = { endedAt: null, actualDurationSec: null };
-  const back = closed.map((it) => it.itemId).lastIndexOf(live.currentItemId);
-  if (back >= 0) return closed.map((it, i) => (i === back ? { ...it, ...onAir } : it));
+  const last = lastItemEntry(closed, live.currentItemId);
+  if (last && isStepBackTo(last, liveSinceMs)) {
+    return closed.map((it) => (it === last ? { ...it, ...onAir, plannedLengthSec: planned ?? it.plannedLengthSec } : it));
+  }
   return [
     ...closed,
     {
@@ -40,8 +45,8 @@ function itemsAt(items: ServiceTimelineItem[], live: PcoLiveDTO | null | undefin
       itemId: live.currentItemId,
       title: live.label ?? "",
       sequence: closed.length,
-      plannedLengthSec: live.lengthSec != null && live.lengthSec > 0 ? live.lengthSec : null,
-      startedAt: live.liveStartAt ?? live.serverNow,
+      plannedLengthSec: planned,
+      startedAt: new Date(liveSinceMs).toISOString(),
       preService: live.beforeServiceStart === true,
     },
   ];

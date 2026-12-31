@@ -13,6 +13,8 @@ import { after, afterEach, beforeEach, describe, test, type TestContext } from "
 
 import { makeLive, readForState } from "@main/services/fixtures/live-dto";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { recordConsole } from "@main/services/fixtures/console-record";
+import { rng } from "@main/services/fixtures/rng";
 import { tempDataDir } from "@main/services/fixtures/temp-data-dir";
 import { installRenderDom, pinPageClock, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
@@ -32,6 +34,7 @@ const { splRecorder } = await import("@main/services/spl-recorder");
 const { stageController } = await import("@main/services/stage-controller");
 const { render, cleanup, act } = await import("@testing-library/react");
 const { Profiler } = await import("react");
+const { servicePacing } = await import("./service-pacing.js");
 const { LayoutRenderer } = await import("./layout-renderer.js");
 
 type Frame = [channel: string, payload: unknown];
@@ -76,7 +79,7 @@ afterEach(async () => {
 after(() => unmountAndTeardown(cleanup, teardown));
 
 /** Planning Center on `id`, live since `since`, with Live's length for it. */
-const onItem = (id: string, since: number, lengthSec: number, over: Partial<PcoLiveDTO> = {}): Partial<PcoLiveDTO> => ({
+const onItem = (id: string, since: number, lengthSec: number | null, over: Partial<PcoLiveDTO> = {}): Partial<PcoLiveDTO> => ({
   mode: "item", currentItemId: id, label: id, currentItemTitle: id, lengthSec, liveStartAt: iso(since), ...over,
 });
 
@@ -199,6 +202,32 @@ describe("the message ends and the next item goes live", () => {
     assert.deepEqual(await s.deliver(frames), ["−5:00"]);
   });
 
+  // [what is on air again, the first run's length and minutes, the other item's length and minutes, Live's length the second time, the figure].
+  for (const [what, first, ran, other, otherRan, again, figure] of [
+    ["10 minutes or more after it ended: another run of it", 30, 10, 5, 12, 30, "−13:00"],
+    ["and a short run reprised 11 minutes later", 20, 3, 5, 11, 20, "−11:00"],
+    ["with no length, 40 minutes later", null, 5, 40, 40, null, "0:00"],
+    ["within 10 minutes, at the length Live gives it now", 30, 22, 5, 4, 20, "+1:00"],
+    ["within 10 minutes, at the length it had when Live gives none", 30, 32, 5, 1, null, "−2:00"],
+  ] as const) {
+    test(`an item on air again, ${what}`, async (t) => {
+      const len = (m: number | null) => (m == null ? null : min(m));
+      const s = service(t);
+      await s.open();
+      await s.deliver(await s.poll(0, onItem("message", 0, len(first))));
+      await s.deliver(await s.poll(min(ran), onItem("response", min(ran), len(other))));
+      const back = ran + otherRan;
+      assert.deepEqual(await s.deliver(await s.poll(min(back), onItem("message", min(back), len(again)))), [figure]);
+    });
+  }
+
+  test("an item with no length ends, read a moment after it did: one figure", async (t) => {
+    const s = service(t);
+    await s.open();
+    await s.deliver(await s.poll(0, onItem("message", 0, null)));
+    assert.deepEqual(await s.deliver(await s.poll(min(10) + 8, onItem("response", min(10), min(5)))), ["−0:08"], "both items hold the 8 seconds before the change was read, as the recorder writes it");
+  });
+
   for (const order of ["Live first", "timeline first"]) {
     test(`a page whose stream was down over the change, snapshots ${order}`, async (t) => {
       const s = await onMessage(t, 20, 20);
@@ -219,5 +248,113 @@ describe("the message ends and the next item goes live", () => {
     assert.equal(s.figure(), "−10:00", "the response, inside its 5:00");
     await s.at(min(27));
     assert.equal(s.figure(), "−8:00", "and 2:00 past it");
+  });
+});
+
+// The page works out ahead of the recorder what the recorder is about to write. This holds the two
+// together over changes nobody thought to list: whatever the recorder then holds, the page had it.
+//
+// Two things are fixed on purpose. The recorder's clock is the reading's serverNow: it closes an item
+// some milliseconds later, which the page cannot know. And a run ends when the service does: what
+// goes live after that may belong to another record, so a page draws a dash until the timeline says.
+describe("the page's answer is the recorder's", () => {
+  const SEED = 20261108;
+  const RUNS = 150;
+  const CHANGES = 14;
+
+  test(`over ${RUNS} generated services`, async (t) => {
+    const said = recordConsole(t);
+    t.mock.timers.enable({ apis: ["Date"], now: T0 });
+    const seen = { reopened: 0, again: 0, ended: 0, numbers: 0 };
+    for (let run = 0; run < RUNS; run += 1) {
+      const seed = SEED + run;
+      const random = rng(seed);
+      const pick = <T,>(of: readonly T[]): T => of[Math.floor(random() * of.length)]!;
+      const between = (lo: number, hi: number) => lo + Math.floor(random() * (hi - lo + 1));
+      const planned = Array.from({ length: 7 }, () => pick([null, between(30, 300), between(300, 2400)]));
+      const serviceStart = pick([0, 0, 2]);
+      const planId = `generated-${seed}`;
+      Object.assign(stageController, { getState: () => ({ ...DEFAULT_STAGE_STATE, serviceTypeId: "75953", planId }) });
+      const recorder = serviceTimelineRecorder;
+      const stamps = new Map<number, number>();
+      const steps: string[] = [];
+      let nowSec = 0;
+      let on = 0;
+
+      /** Live on item `i`, gone live `lagSec` before this reading, with an operator's offset on its length or not. */
+      const reading = (i: number, startSec: number, over: Partial<PcoLiveDTO> = {}) => {
+        const offset = pick([0, 0, between(-900, 900)]);
+        const base = planned[i]!;
+        const lengthSec = base == null && offset === 0 ? null : (base ?? 0) + offset;
+        steps.push(`${nowSec}s: item ${i} since ${startSec}s, length ${lengthSec}${over.serviceEnded ? ", past SERVICE END" : ""}`);
+        return makeLive({
+          serviceTimeId: "occ", serviceTimeStartsAt: iso(0), serverNow: iso(nowSec),
+          ...onItem(`i${i}`, startSec, lengthSec, { beforeServiceStart: i < serviceStart, ...over }),
+        });
+      };
+      const tick = async (live: PcoLiveDTO) => {
+        t.mock.timers.setTime(T0 + nowSec * 1000);
+        await recorder.onLiveTick(live, readForState(stageController.getState()));
+      };
+      const held = () => structuredClone(recorder.getCurrent()!);
+
+      let live = reading(0, 0);
+      stamps.set(0, 0);
+      await tick(live);
+      for (let change = 0; change < CHANGES; change += 1) {
+        const lagSec = pick([0, 0.4, 1, 2.6]);
+        nowSec += lagSec + pick([between(3, 40), between(40, 500), 600, between(590, 610), between(610, 2400)]);
+
+        // What an operator may do to the record while an item runs.
+        const record = recorder.getCurrent()!;
+        if (random() < 0.15) {
+          const { itemId } = pick(record.items);
+          const counted = random() < 0.5;
+          for (const it of record.items) if (it.itemId === itemId) it.counted = counted;
+          steps.push(`  ${itemId} set ${counted ? "" : "not "}counted`);
+        }
+        if (random() < 0.05) {
+          record.pacingResetAt = iso(nowSec - between(0, 30));
+          steps.push(`  pacing reset at ${record.pacingResetAt}`);
+        }
+
+        const before = held();
+        const earlier = live;
+        const ending = change === CHANGES - 1;
+        if (ending && random() < 0.5) {
+          live = makeLive({ serviceTimeId: "occ", serviceTimeStartsAt: iso(0), serverNow: iso(nowSec) });
+          steps.push(`${nowSec}s: Live left the plan`);
+        } else if (ending) {
+          // Parked on a later item, or the SERVICE END header moved above the one on air.
+          const i = pick([on, (on + 1) % planned.length]);
+          live = reading(i, i === on ? stamps.get(on)! : nowSec - lagSec, { serviceEnded: true });
+        } else {
+          const next = random() < 0.55 ? (on + 1) % planned.length : pick(planned.map((_, i) => i).filter((i) => i !== on));
+          // Planning Center's start for an item stepped back to: a new one, or the one it had.
+          const startSec = stamps.has(next) && random() < 0.2 ? stamps.get(next)! : nowSec - lagSec;
+          stamps.set(next, startSec);
+          on = next;
+          live = reading(next, startSec);
+        }
+        await tick(live);
+        const after = held();
+
+        const why = `seed ${seed}, change ${change}:\n${steps.join("\n")}\n`;
+        for (const laterSec of [0, 7, 290, 2500]) {
+          const at = T0 + (nowSec + laterSec) * 1000;
+          const { deltaSec } = servicePacing(after, at, live);
+          assert.equal(servicePacing(before, at, live).deltaSec, deltaSec, `Live first, ${laterSec}s on; ${why}`);
+          assert.equal(servicePacing(after, at, earlier).deltaSec, servicePacing(after, at).deltaSec, `timeline first, ${laterSec}s on; ${why}`);
+          if (deltaSec != null) seen.numbers += 1;
+        }
+        if (ending) seen.ended += 1;
+        else if (after.items.length === before.items.length) seen.reopened += 1;
+        else if (before.items.some((it) => it.itemId === live.currentItemId)) seen.again += 1;
+      }
+      recorder.forget(`75953:${planId}:occ`);
+      said.lines.length = 0;
+    }
+    // It went where the rules differ, often.
+    assert.ok(Math.min(...Object.values(seen)) >= 100, JSON.stringify(seen));
   });
 });

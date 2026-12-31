@@ -19,6 +19,7 @@ import type { ServiceItemTimeEdit, ServiceTimeline, ServiceTimelineItem } from "
 import { correctionFits, pairRuns } from "./archive/merge-records.js";
 import { broadcast } from "./broadcaster.js";
 import { clockOf, zonedDateKey } from "./app-timezone.js";
+import { runLengthSec } from "./history-item-runs.js";
 import { scrub } from "./scrub.js";
 
 /** A run's identity as a map key. JSON rather than a joined string: an itemId is
@@ -35,20 +36,6 @@ function runKey(run: { itemId: string; sequence: number }): string {
 function readableEdits(record: ServiceTimeline): ServiceItemTimeEdit[] {
   const edits: unknown = record.itemTimeEdits;
   return Array.isArray(edits) ? edits.filter((e): e is ServiceItemTimeEdit => isRecord(e)) : [];
-}
-
-/**
- * How long a run lasted, in whole seconds and never negative (Planning Center's
- * live_start_at can sit a moment ahead of this host's clock), or null when it
- * has no end or a stamp cannot be read. The one length rule: the recorders'
- * close, a rebuild, a window edit and an item-time correction all use it.
- */
-export function runLengthSec(startedAt: string, endedAt: string | null): number | null {
-  if (endedAt == null) return null;
-  const s = Date.parse(startedAt);
-  const e = Date.parse(endedAt);
-  if (!Number.isFinite(s) || !Number.isFinite(e)) return null;
-  return Math.max(0, Math.round((e - s) / 1000));
 }
 
 /** Undo an overlay already applied so feeding an overlaid record back in gives the same result. */
