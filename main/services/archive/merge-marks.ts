@@ -110,8 +110,12 @@ export async function finishedMerges(): Promise<Map<string, ServiceCtx[]>> {
   const out = new Map<string, ServiceCtx[]>();
   for (const source of targets.keys()) {
     const path = new Map<string, ServiceCtx>();
+    let at = targets.get(source);
     // Each recording once: a damaged file can hold a loop.
-    for (let at = targets.get(source); at && at.serviceKey !== source && !path.has(at.serviceKey); at = targets.get(at.serviceKey)) path.set(at.serviceKey, at);
+    while (at && at.serviceKey !== source && !path.has(at.serviceKey)) {
+      path.set(at.serviceKey, at);
+      at = targets.get(at.serviceKey);
+    }
     out.set(source, [...path.values()]);
   }
   return out;
