@@ -12,8 +12,9 @@
 
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
-import * as http from "node:http";
+import type * as http from "node:http";
 
+import { serveOnSocket } from "../fixtures/socket-server.js";
 import { json } from "./context.js";
 
 /** The dispatcher's fall-through loop, exactly as remote-server.ts runs it. */
@@ -30,14 +31,12 @@ async function dispatch(
 
 /** Spin up a one-request server wired to `handler`, and return the status + body. */
 async function once(handler: (res: http.ServerResponse) => Promise<void>) {
-  const server = http.createServer((_req, res) => void handler(res));
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  const { port } = server.address() as { port: number };
+  const server = await serveOnSocket((_req, res) => void handler(res));
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/`);
+    const r = await fetch(`http://${server.host}/`);
     return { status: r.status, body: await r.text() };
   } finally {
-    server.close();
+    await server.close();
   }
 }
 

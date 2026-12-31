@@ -404,7 +404,6 @@ BASES.push(
     word: "createServer",
     byHandIn: makesHttpServer,
     byHand: [
-      "main/services/capped-download.test.ts",
       "main/services/demand-gating.test.ts",
       "main/services/integration-test-switched-off.test.ts",
       "main/services/prodcom-request-limits.test.ts",
@@ -413,10 +412,7 @@ BASES.push(
       "main/services/propresenter-row.test.ts",
       "main/services/propresenter-stream.test.ts",
       "main/services/routes/automation-propresenter-options.test.ts",
-      "main/services/routes/dispatch.test.ts",
-      "main/services/routes/json-gzip.test.ts",
       "main/services/routes/kiosk-helper-download-route.test.ts",
-      "main/services/routes/kiosk-launcher-after-move.test.ts",
       "main/services/routes/legacy-page-routes.test.ts",
       "main/services/routes/propresenter-thumbnail-route.test.ts",
       "main/services/routes/video-proxy-listen.test.ts",
@@ -424,7 +420,6 @@ BASES.push(
       "main/services/update/exit-for-update-route.test.ts",
       "scripts/kiosk-install-macos.test.ts",
       "scripts/kiosk-windows-update.test.ts",
-      "scripts/stage-native-modules.test.ts",
     ],
     exceptions: {
       "main/services/fixtures/http-fixture.ts": "the shell fake-cloudflare and publish-receiver share: it hands the handler the whole body first",
@@ -444,7 +439,6 @@ BASES.push(
     word: "createServer",
     byHandIn: closesAServerForItsPort,
     byHand: [
-      "main/providers/wireless/tls-certificate.test.ts",
       "main/services/integration-test-switched-off.test.ts",
       "main/services/obs-lifecycle.test.ts",
       "main/services/outage-once.test.ts",

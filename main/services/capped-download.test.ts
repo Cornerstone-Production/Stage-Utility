@@ -6,13 +6,13 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as http from "node:http";
-import type { AddressInfo } from "node:net";
+import type * as http from "node:http";
 import * as path from "node:path";
 import { beforeEach, describe, it, type TestContext } from "node:test";
 
 import { HttpStatusError, commitPart, downloadWatchdog, httpGetText, readCapped, sha256OfFile, streamToPart } from "./capped-download.js";
 import { scratchDir } from "./fixtures/scratch-dir.js";
+import { serveOnSocket } from "./fixtures/socket-server.js";
 
 let dir: string;
 beforeEach((t) => {
@@ -219,13 +219,9 @@ describe("downloadWatchdog", () => {
 
 /** A local server answering every request with `handle`, closed when the test ends. */
 async function lanPeer(t: TestContext, handle: http.RequestListener): Promise<number> {
-  const server = http.createServer(handle);
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  return (server.address() as AddressInfo).port;
+  const server = await serveOnSocket(handle);
+  t.after(() => server.close());
+  return server.port;
 }
 const get = (port: number, extra: { timeoutMs?: number; maxBytes?: number } = {}) =>
   httpGetText({ host: "127.0.0.1", port, path: "/", timeoutMs: extra.timeoutMs ?? 2000, maxBytes: extra.maxBytes });

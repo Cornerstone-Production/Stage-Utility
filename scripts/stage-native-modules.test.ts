@@ -4,12 +4,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import * as http from "node:http";
 import * as path from "node:path";
 import { gzipSync } from "node:zlib";
 import { describe, test } from "node:test";
 
 import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
+import { serveOnSocket } from "../main/services/fixtures/socket-server.ts";
 import { download, integrityProblem, nativePackages, specialEntries, unpackInto, unsafeEntries, type LockEntry } from "./stage-native-modules.ts";
 
 const lock = (JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8")) as { packages: Record<string, LockEntry> }).packages;
@@ -118,19 +118,17 @@ describe("unpacking a tarball from memory", () => {
   });
 
   test("a download that never answers ends at its timeout, naming the URL; one that answers is read", async () => {
-    const server = http.createServer((req, res) => {
+    const server = await serveOnSocket((req, res) => {
       if (req.url === "/ok") return void res.end("bytes");
       res.writeHead(200);
       res.write("a start, and then nothing"); // headers and a first chunk sent, the body never finishes
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const base = `http://${server.host}`;
     try {
       assert.equal((await download(`${base}/ok`, 2000)).toString(), "bytes");
       await assert.rejects(download(`${base}/stall`, 300), /127\.0\.0\.1:\d+\/stall did not finish within 0\.3 s/);
     } finally {
-      server.closeAllConnections();
-      server.close();
+      await server.close();
     }
   });
 

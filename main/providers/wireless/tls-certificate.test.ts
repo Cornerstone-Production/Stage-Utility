@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 import ts from "typescript";
 
+import { tcpPort } from "../../services/fixtures/free-port.js";
 import { makeCertificate, startSelfSignedServer, type CertificatePair, type SelfSignedServer } from "../../services/fixtures/self-signed-page.js";
 import * as https from "node:https";
 import { certificateFromPem, PinnedAgent, presentedInstead, readPresentedCertificate, storedPinKey, type PresentedCertificate } from "./tls-certificate.js";
@@ -82,10 +83,7 @@ describe("reading a presented certificate", () => {
   });
 
   it("rejects at once on a closed port", async () => {
-    const closed = net.createServer();
-    await new Promise<void>((resolve) => closed.listen(0, resolve));
-    const port = (closed.address() as net.AddressInfo).port;
-    await new Promise<void>((resolve) => closed.close(() => resolve()));
+    const port = await tcpPort();
     await assert.rejects(readPresentedCertificate("localhost", port, 5_000), (err: NodeJS.ErrnoException) => err.code === "ECONNREFUSED");
   });
 

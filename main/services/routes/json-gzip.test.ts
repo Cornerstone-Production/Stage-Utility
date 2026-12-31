@@ -10,27 +10,24 @@ import { strict as assert } from "node:assert";
 import { after, before, describe, test } from "node:test";
 import * as http from "node:http";
 import * as zlib from "node:zlib";
-import type { AddressInfo } from "node:net";
 
+import { serveOnSocket, type SocketServer } from "../fixtures/socket-server.js";
 import { json, GZIP_MIN_BYTES } from "./context.js";
 
 const BIG = { rows: Array.from({ length: 2000 }, (_, i) => ({ t: 1_700_000_000_000 + i * 15_000, attendance: i, occupancy: i % 400 })) };
 const SMALL = { ok: true };
 
-let server: http.Server;
-let port = 0;
+let server: SocketServer;
 
 before(async () => {
-  server = http.createServer((req, res) => json(res, req.url === "/big" ? BIG : SMALL));
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  port = (server.address() as AddressInfo).port;
+  server = await serveOnSocket((req, res) => json(res, req.url === "/big" ? BIG : SMALL));
 });
-after(() => new Promise<void>((r) => server.close(() => r())));
+after(() => server.close());
 
 /** A raw request, so nothing on the client side decompresses behind our back. */
 function get(path: string, acceptEncoding?: string): Promise<{ headers: http.IncomingHttpHeaders; body: Buffer }> {
   return new Promise((resolve, reject) => {
-    const req = http.get({ host: "127.0.0.1", port, path, headers: acceptEncoding ? { "accept-encoding": acceptEncoding } : {} }, (res) => {
+    const req = http.get({ host: "127.0.0.1", port: server.port, path, headers: acceptEncoding ? { "accept-encoding": acceptEncoding } : {} }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (c: Buffer) => chunks.push(c));
       res.on("end", () => resolve({ headers: res.headers, body: Buffer.concat(chunks) }));

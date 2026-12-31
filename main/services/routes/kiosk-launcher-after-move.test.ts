@@ -6,13 +6,13 @@
 import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
-import * as http from "node:http";
-import type { AddressInfo } from "node:net";
+import type * as http from "node:http";
 import * as path from "node:path";
 import { after, before, test } from "node:test";
 
 import { recordConsole } from "../fixtures/console-record.js";
 import { scratchDir } from "../fixtures/scratch-dir.js";
+import { serveOnSocket, type SocketServer } from "../fixtures/socket-server.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { testSigningKey } from "../fixtures/test-signing-key.js";
 
@@ -36,28 +36,30 @@ process.env.STAGE_UTILITY_ROOT = root;
 process.env.STAGE_UTILITY_TEST_SIGNING_KEY_FILE = key.publicFile();
 const { kioskDeviceRoutes } = await import("./kiosk-device-routes.js");
 
-const listen = (server: http.Server) =>
-  new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)));
-const app = http.createServer((req, res) => {
+const appHandler: http.RequestListener = (req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
   void kioskDeviceRoutes({ req, res, url, pathname: url.pathname, method: req.method ?? "GET" });
-});
+};
 /** GitHub, holding the running version's release: the signature of its launcher. */
-const github = http.createServer((req, res) => {
+const githubHandler: http.RequestListener = (req, res) => {
   const sig = "kiosk-windows.ps1.sig";
   if (req.url === `/v1.2.3/${sig}`) res.end(signature);
   else if (req.url === "/api/releases/tags/v1.2.3") res.end(JSON.stringify({ assets: [{ name: sig, digest: `sha256:${sha(signature)}` }] }));
   else res.writeHead(404).end();
-});
+};
+let app: SocketServer;
+let github: SocketServer;
 let base: string;
 
 before(async () => {
-  base = await listen(app);
-  process.env.STAGE_UTILITY_TEST_RELEASE_BASE = await listen(github);
+  app = await serveOnSocket(appHandler);
+  github = await serveOnSocket(githubHandler);
+  base = `http://${app.host}`;
+  process.env.STAGE_UTILITY_TEST_RELEASE_BASE = `http://${github.host}`;
 });
-after(() => {
-  app.close();
-  github.close();
+after(async () => {
+  await app?.close();
+  await github?.close();
 });
 
 test("a Windows kiosk that asks after an update moved the files and before the restart gets a launcher its signature fits", async () => {
