@@ -9,7 +9,7 @@ import * as path from "node:path";
 
 import { StoreReadError } from "../data-store.js";
 import { isNotFound } from "../errors.js";
-import { cellsUnder, parseRows } from "../csv.js";
+import { cellsUnder, completeRowsEnd, parseRows } from "../csv.js";
 import { ioTurn } from "../timers.js";
 
 /** Every source a merge must move. archive-sources.test.ts holds the list: a
@@ -66,13 +66,14 @@ export async function filesAlreadyIn(dir: string, other: string, base: string): 
 /** The rows of one service's raw files of one kind, to ask whether another's are among them. */
 export class RawRows {
   private counts: Map<string, number> | undefined;
-  constructor(private readonly texts: string[]) {}
+  /** `exact`, for what is deleted on the strength of it: a row is every cell, extra ones too, under one header, and a torn last line is one. */
+  constructor(private readonly texts: string[], private readonly exact = false) {}
 
   /** How many rows these texts hold, and how many of them are not here, counting copies. */
   async compare(texts: string[]): Promise<{ rows: number; missing: number }> {
-    this.counts ??= await rowCounts(this.texts);
+    this.counts ??= await rowCounts(this.texts, this.exact);
     let [rows, missing] = [0, 0];
-    for (const [row, n] of await rowCounts(texts)) {
+    for (const [row, n] of await rowCounts(texts, this.exact)) {
       rows += n;
       missing += Math.max(0, n - (this.counts.get(row) ?? 0));
     }
@@ -105,14 +106,15 @@ const rawText = (dir: string, name: string): Promise<string> =>
  * were widened reads as the same. A day's sound is 50 MB, so the server takes other
  * work as this goes.
  */
-async function rowCounts(texts: string[]): Promise<Map<string, number>> {
+async function rowCounts(texts: string[], exact: boolean): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   for (const text of texts) {
     const [header = [], ...rows] = parseRows(text);
+    if (exact && completeRowsEnd(text) < text.length) rows.push([text.slice(completeRowsEnd(text))]);
     const columns = [...header.entries()].sort(([, a], [, b]) => (a < b ? -1 : 1));
     for (const [at, row] of rows.entries()) {
       if (at % 20_000 === 0) await ioTurn();
-      const key = JSON.stringify(columns.flatMap(([i, name]) => (row[i] ? [name, row[i]] : [])));
+      const key = JSON.stringify(exact ? [header, row] : columns.flatMap(([i, name]) => (row[i] ? [name, row[i]] : [])));
       out.set(key, (out.get(key) ?? 0) + 1);
     }
   }

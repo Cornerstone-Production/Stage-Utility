@@ -58,7 +58,7 @@ interface ImportPlan {
   identicalServices: ServiceMeta[];
   differingServices: ServiceMeta[];
   /** Services the import would leave out: `inEveryMode` ones whatever the
-   *  choice, the rest as wouldLeaveOut says. */
+   *  choice, the rest under some (leftOutNow). */
   openServices?: (LeftOut & { inEveryMode?: boolean })[];
   /** Identical services missing a raw file here, which an import brings in. */
   identicalMissingFiles?: number;
@@ -79,6 +79,8 @@ interface ImportOutcome {
   /** `stopped`: left out because the import stopped, not a failed write. */
   /** `keptHere`: the write failed over a file this machine had, which keeps its own copy. */
   rawFilesFailed?: { file: string; reason: string; stopped?: true; keptHere?: true }[];
+  /** Files merged in here earlier that it kept; `twice`: how many of their rows may show twice, null when not known. */
+  mergedFilesKept?: { serviceKey: string; label: string | null; twice: number | null }[];
   /** Readers not told of rows written when the import let a folder go: the import is done, a page may be stale. */
   readersNotTold?: string[];
   /** The archive's item time corrections the import did not keep, and this machine's own it removed. */
@@ -162,11 +164,6 @@ function leftOutWhy(group: LeftOut[]): string {
       );
     }
   }
-}
-
-/** Whether this choice leaves the service out. A merged-away one comes back only with a Replace that sets back what it went into. */
-function wouldLeaveOut(o: LeftOut & { inEveryMode?: boolean }, choice: Choice): boolean {
-  return o.inEveryMode || (o.reason === "merged" ? choice !== "replace" : choice !== "skip");
 }
 
 /** One sentence per reason, in a fixed order: "Left out 1 service: it is
@@ -296,7 +293,10 @@ export function DataArchivePanel() {
         ? " Its time corrections could not all be checked once the import finished, so they are kept as they came; the server log says which."
         : "";
       const leftOut = body.leftOut ?? [];
-      const leftOutNote = leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "";
+      const files = body.mergedFilesKept ?? [];
+      const twice = files.some((f) => f.twice === null) ? "some readings" : plural(files.reduce((n, f) => n + f.twice!, 0), "reading");
+      const keptNote = ` Kept ${plural(files.length, "raw file")} merged into ${[...new Set(files.map((f) => `"${f.label ?? f.serviceKey}"`))].join(" and ")} earlier, so ${twice} may show twice; the server log says why.`;
+      const leftOutNote = (leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "") + (files.length > 0 ? keptNote : "");
       if (failed.length > 0) {
         toast.error(
           `Import finished, but ${plural(failed.length, "raw sample file")} could not be written ` +
@@ -344,7 +344,7 @@ export function DataArchivePanel() {
             `${body.recordsFlagged.length === 1 ? "was" : "were"} stored as ${body.recordsFlagged.length === 1 ? "it" : "they"} came ` +
             `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote,
         );
-      } else if (leftOut.length > 0 || notToldNote || checkNote) {
+      } else if (leftOutNote || notToldNote || checkNote) {
         toast.error(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote);
       } else if (correctionsNote) {
         toast.info(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + splNote + correctionsNote);
@@ -366,10 +366,10 @@ export function DataArchivePanel() {
   }
 
   const text = settingText("data-archive");
-  // One that would be left out is not counted as added or changed.
+  // Not counted as added or changed. One merged away here comes back only with a Replace.
   const open = pending?.plan.openServices ?? [];
   const isOpen = (s: ServiceMeta) => open.some((o) => o.serviceKey === s.serviceKey);
-  const leftOutNow = open.filter((o) => wouldLeaveOut(o, choice));
+  const leftOutNow = open.filter((o) => o.inEveryMode || choice !== (o.reason === "merged" ? "replace" : "skip"));
   const fresh = pending?.plan.newServices.filter((s) => !leftOutNow.some((o) => o.serviceKey === s.serviceKey)).length ?? 0;
   const identical = pending?.plan.identicalServices.length ?? 0;
   const differing = pending?.plan.differingServices ?? [];

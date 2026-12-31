@@ -280,6 +280,22 @@ server without either service. If the two could not be compared it says that is 
 known. Deleting the target releases the service merged into it, and so does
 recording it again: it is then imported like any other.
 
+When the service merged away and the one it went into are both here as the archive has
+them, after **Replace mine** or once the target was deleted, the raw files the merge had
+moved into the target are a second copy. The import removes each one whose every row is
+also in the files of the service that came back, counting copies, and the server then
+forgets the merge. The log says what went and where its rows are:
+
+```text
+[archive] import: removed 2026-09-20_100:200:1002/spl.101.csv (3120 rows), which a merge here had moved in: every row of it is in 100:200:1001, which came back.
+```
+
+On any doubt the file stays, whole: a row of it that is nowhere else, a file that does not
+read, a service in between that the archive lacks. The screen then says `Kept 1 raw file
+merged into "Morning" earlier, so 12 readings may show twice`, and an `[archive] import:
+kept` line for each says why. If a file could not be read or removed, import the archive
+again. Nothing else in an import deletes a raw file.
+
 A merge gives files new numbers, so an archive can hold a raw file this machine has under
 another name, or in another service: `spl.101.csv` of a service merged on another server,
 where this one still has the two apart. A numbered file of a service already here, when
@@ -295,9 +311,7 @@ A server knows only the merges made since it began to remember them, in
 not import an archive from before it**: the service merged away arrives as new, while
 its rows also live in the one it was merged into. Deleting the returned service in
 History removes it from History and trends, but its raw samples stay in the archive and
-nothing in the app removes them. Export a fresh archive after merging. Nor use
-**Replace mine** with an archive from before a merge: the target keeps the raw files
-merged into it, so their rows are in both services.
+nothing in the app removes them. Export a fresh archive after merging.
 
 Finish a merge that [stopped part-way](#a-merge-that-stopped-part-way) before
 importing an archive: until it has finished, an import leaves both its services

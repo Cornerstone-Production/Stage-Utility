@@ -239,7 +239,7 @@ interface FileMove {
 }
 
 /** Where the files a merge brings in start: a recorder numbers its own from 1 and never gets there, so two servers' files of one name are one file. */
-const FIRST_MERGED = 101;
+export const FIRST_MERGED = 101;
 
 /** What a stopped merge says to the operator, and the [archive] line with it. */
 export const MERGE_STOPPED =
@@ -1083,16 +1083,16 @@ class SampleArchive {
         continue;
       }
       const { serviceKey } = kept;
-      if (!into.has(serviceKey)) {
+      let target = into.get(serviceKey);
+      if (target === undefined) {
         // A merge that ended before its mark said so is settled first.
-        into.set(serviceKey, await partWayMerges().then(() => mergedInto(serviceKey)).catch((err: unknown) => {
+        target = await partWayMerges().then(() => mergedInto(serviceKey)).catch((err: unknown) => {
           console.error(`[archive] ${scrub(serviceKey)}: whether it was merged away could not be read, so its rows left from the last shutdown are not written yet: ${scrubCause(errorMessage(err))}`);
           return "unknown" as const;
-        }));
-        const target = into.get(serviceKey);
+        });
+        into.set(serviceKey, target);
         if (target && target !== "unknown") console.log(`[archive] ${scrub(serviceKey)} was merged into ${scrub(target.serviceKey)}, so its rows left from the last shutdown go there.`);
       }
-      const target = into.get(serviceKey);
       if (target === "unknown") {
         out.failed++;
         continue;
@@ -1323,7 +1323,7 @@ class SampleArchive {
 }
 
 /** Every raw file of `base` in `dir` on disk to stay, and the names that lead to it. */
-async function syncRows(dir: string, base: string): Promise<void> {
+export async function syncRows(dir: string, base: string): Promise<void> {
   for (const file of await rolledFiles(dir, base)) {
     const fh = await fs.open(path.join(dir, file), process.platform === "win32" ? "r+" : "r"); // Windows syncs only what it may write
     await fh.sync().finally(() => fh.close());

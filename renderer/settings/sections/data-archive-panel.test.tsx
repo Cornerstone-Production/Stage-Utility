@@ -292,6 +292,19 @@ for (const [what, services, said] of [
   });
 }
 
+const keptFile = (label: string | null, twice: number | null) => ({ file: "x/spl.101.csv", serviceKey: "k", label, twice, reason: "why" });
+for (const [what, mergedFilesKept, said] of [
+  ["one", [keptFile("Morning", 12)], 'Kept 1 raw file merged into "Morning" earlier, so 12 readings may show twice; the server log says why.'],
+  ["several of one service", [keptFile("Morning", 1), keptFile("Morning", 0)], 'Kept 2 raw files merged into "Morning" earlier, so 1 reading may show twice; the server log says why.'],
+  ["of two services, one not known", [keptFile("Morning", 3), keptFile(null, null)], 'Kept 2 raw files merged into "Morning" and "k" earlier, so some readings may show twice; the server log says why.'],
+] as const) {
+  test(`raw files merged in earlier that an import kept are said, with how many readings may show twice: ${what}`, async () => {
+    stubWith(PLAN, { added: ["a"], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut: [], mergedFilesKept });
+    await mergeAll();
+    assert.ok(bodyText().includes(`Import done: added 1 service. ${said}`), bodyText());
+  });
+}
+
 test("before the import, a merged-away service that Replace would bring back is left out under the other two choices, and counted as added under it", async () => {
   stubWith(
     { ...PLAN, newServices: [{ serviceKey: "z", serviceDate: "2026-01-04", label: "Fragment" }], openServices: [{ ...mergedAway("z", "t", 0), newBaptismSessions: 0, inEveryMode: false }] },

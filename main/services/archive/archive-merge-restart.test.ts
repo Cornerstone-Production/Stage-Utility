@@ -15,6 +15,7 @@ tempDataDir("archive-merge-restart-", { home: true });
 
 const { WRITES, at, dirOf, errno, marksOnDisk, merge, onFsCall, recorded, recordsOf, rowsIn } = await import("../fixtures/merge-pair.js");
 const { exportArchive, importArchive } = await import("./archive-bundle.js");
+const { setMark } = await import("./merge-marks.js");
 const { holdLimits } = await import("./sample-archive.js");
 const { attendanceStore } = await import("../attendance-store.js");
 const { serviceTimelineStore } = await import("../service-timeline-store.js");
@@ -35,6 +36,7 @@ async function merged(a: string, into: string, intoRaw = raw(into, 0)): Promise<
 }
 async function clear(...keys: string[]) {
   for (const key of keys) {
+    await setMark(key, () => undefined);
     for (const store of stores) await store.delete(key);
     await fsp.rm(dirOf(key), { recursive: true, force: true });
   }
@@ -50,6 +52,11 @@ for (const mode of ["skip", "merge", "replace"] as const) {
   for (const a of mode === "replace" ? ["a", "z"] : ["z"]) {
     test(`${mode}, the merged-away service ${a === "a" ? "before" : "after"} its target in the archive: stopped at any file call or record save, the next import ends as one never stopped`, { timeout: 240_000 }, async (t) => {
       const said = recordConsole(t);
+      await clear("a", "z", "t");
+      await recorded("t", 0, { raw: raw("t", 0), title: "Into" });
+      const without = (await exportArchive()).zip;
+      await recorded(a, 20, { raw: { ...raw(a, 20), "spl.2.csv": `at,itemId,item,dbA\n${at(29)},${a},x,99\n` }, title: "Newer" });
+      const newer = (await exportArchive()).zip;
       const zip = await merged(a, "t");
       const calls: string[] = [];
       /** One import. Call number `n` (a record save counts) fails, before or after acting; `dead`: so does everything after it. */
@@ -75,23 +82,58 @@ for (const mode of ["skip", "merge", "replace"] as const) {
       await run(-1, false, false);
       const want = await ended(a, "t");
       const own = { a: Object.keys(raw(a, 20)).length + 2, t: 4 };
-      // Written out: A's four rows, T's four, and under Replace A's in both until its files are taken from T.
-      assert.deepEqual([want.a.length, want.into.length], mode === "replace" ? [own.a, own.t + own.a] : [0, own.t + own.a]);
+      // Written out: A's four rows and T's four, each once.
+      assert.deepEqual([want.a.length, want.into.length], mode === "replace" ? [own.a, own.t] : [0, own.t + own.a]);
       assert.deepEqual(want.items, mode === "replace" ? ["t0"] : ["t0", `${a}0`]);
+      const marks = mode === "replace" ? [] : [`${a} into t: finished`];
+      assert.deepEqual(await marksOnDisk(), marks);
+      // The files go, then their folder is on disk, and only then the mark goes.
+      if (mode === "replace") assert.deepEqual(calls.slice(-5).map((c) => c.replace(/tmp.*/, "tmp")), ["rm t/attendance.101.csv", `open ${a}`, "open t", "open .history-merges.json.tmp", "rename .history-merges.json.tmp"]);
       assert.ok(mode === "skip" ? calls.length === 0 : calls.length > 8, calls.join("\n"));
 
       let threw = 0;
       for (let n = 0; n < calls.length; n++) {
-        for (const [land, dead] of [[false, false], [true, false], [false, true]] as const) {
+        for (const [land, dead] of a === "a" ? ([[false, true]] as const) : ([[false, false], [true, false], [false, true]] as const)) {
           await merged(a, "t");
           if ((await run(n, land, dead)) === "threw") threw++;
           said.lines.length = 0;
           await importArchive(zip, { mode });
-          assert.deepEqual(await ended(a, "t"), want, `${calls[n]} ${land ? "made, then failed" : "failed"}${dead ? ", and all after it" : ""}`);
+          assert.deepEqual([await ended(a, "t"), await marksOnDisk()], [want, marks], `${calls[n]} ${land ? "made, then failed" : "failed"}${dead ? ", and all after it" : ""}`);
         }
       }
       assert.ok(mode === "skip" || threw > 0, "no stop ended an import");
-      assert.deepEqual((await marksOnDisk()).filter((m) => m.endsWith("started")), []);
+      if (mode !== "replace" || a === "a") return;
+
+      // Stopped among the last steps (the compare, each removal, the sync, the mark), then
+      // something else first. No row may be gone after it, and this archive still ends the same.
+      const answers = new Set<number>();
+      const next: Record<string, () => Promise<unknown>> = {
+        "an archive without the merged-away service": () => importArchive(without, { mode }),
+        "an archive with a newer one": () => importArchive(newer, { mode }),
+        "a new merge of it": async () => {
+          // Refused, with nothing changed, while the target still has all of its readings.
+          const { status, message = "" } = await merge(a, "t");
+          assert.ok(status === 200 || /is already in "Into"/.test(message), message);
+          answers.add(status);
+        },
+      };
+      const from = calls.map((c) => c.startsWith("save ")).lastIndexOf(true) + 1;
+      assert.ok(calls.slice(from).filter((c) => c.startsWith("rm ")).length === 2, calls.slice(from).join("\n"));
+      for (let n = from; n <= calls.length; n++) {
+        for (const [what, act] of Object.entries(next)) {
+          await merged(a, "t");
+          await run(n, false, true);
+          await act();
+          const [has, all] = [await rowsIn(a, "t"), [...want.a, ...want.into]];
+          for (const row of all) assert.ok(has.filter((x) => x === row).length >= all.filter((x) => x === row).length, `${calls[n]}, then ${what}: ${row} is gone`);
+          await importArchive(zip, { mode });
+          assert.deepEqual(await marksOnDisk(), [], `${calls[n]}, then ${what}`);
+          const { a: rowsA, into } = await ended(a, "t");
+          // The newer one's own second file is this machine's: an import does not take it out.
+          assert.deepEqual([rowsA.filter((x) => !x.includes(at(29))), into], [want.a, want.into], `${calls[n]}, then ${what}`);
+        }
+      }
+      assert.deepEqual([...answers].sort(), [200, 409]);
     });
   }
 }
