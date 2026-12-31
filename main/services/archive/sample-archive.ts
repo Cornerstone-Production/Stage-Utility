@@ -239,7 +239,7 @@ interface FileMove {
 }
 
 /** Where the files a merge brings in start: a recorder numbers its own from 1 and never gets there, so two servers' files of one name are one file. */
-const FIRST_MERGED = 101;
+export const FIRST_MERGED = 101;
 
 /** What a stopped merge says to the operator, and the [archive] line with it. */
 export const MERGE_STOPPED =

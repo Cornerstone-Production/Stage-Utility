@@ -64,7 +64,7 @@ import {
   recordingOpen,
   type RecordingOpen,
 } from "../history-edit.js";
-import { heldInAnother, type HeldInAnother } from "./import-merges.js";
+import { heldInAnother, rowsAlreadyIn, type HeldInAnother, type InArchive } from "./import-merges.js";
 import { finishedMerges, partWayMerges, partWayServices } from "./merge-marks.js";
 import { closeOpenRecords, repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
@@ -176,14 +176,23 @@ function sessionServices(sessions: BaptismSession[], services: ArchiveServiceMet
   return [...out.values()];
 }
 
-/** Whether the archive holds a raw file of `s` this machine does not have: what an identical service takes. */
-async function lacksARawFile(files: Bundle["files"], s: ArchiveServiceMeta): Promise<boolean> {
+/** The recording here that has every row of this raw file of `s` in the archive already, or null (rowsAlreadyIn). */
+type HolderOf = (name: string, s: ArchiveServiceMeta) => Promise<string | null>;
+
+const archiveHas = (services: ArchiveServiceMeta[], files: UnpackedArchive): InArchive => {
+  const names = new Set(files.names());
+  return (serviceKey, name) => services.some((s) => s.serviceKey === serviceKey && names.has(`archive/${s.dir}/${name}`));
+};
+
+/** Whether the archive holds a raw file of `s` this machine does not have, nor its rows (`holderOf`): what an identical service takes. */
+async function lacksARawFile(files: Bundle["files"], s: ArchiveServiceMeta, holderOf: HolderOf): Promise<boolean> {
   if (!s.dir) return false;
   const dirName = serviceDirName(s.serviceKey, s.serviceDate);
   for (const name of files.names()) {
     if (!name.startsWith(`archive/${s.dir}/`)) continue;
     const dest = rawDestination(name, dirName, true);
-    if (dest && !(await fileExists(dest))) return true;
+    // One that cannot be compared is lacking: the import tries it, and says why it could not.
+    if (dest && !(await fileExists(dest)) && !(await holderOf(name, s).catch(() => null))) return true;
   }
   return false;
 }
@@ -540,9 +549,9 @@ function open(zip: Uint8Array, dir: string): Bundle {
  * across two column sets (mergeCsv), so an archive holding one is refused
  * before anything is written rather than one side's rows being dropped. A file
  * this box does not have, or cannot read, is left to the write, which reports
- * it as not written.
+ * it as not written; one whose rows are all here already (`holderOf`) is not merged.
  */
-async function csvMergeFault(services: ArchiveServiceMeta[], files: UnpackedArchive): Promise<string | null> {
+async function csvMergeFault(services: ArchiveServiceMeta[], files: UnpackedArchive, holderOf: HolderOf): Promise<string | null> {
   for (const s of services) {
     if (!s.dir) continue;
     const prefix = `archive/${s.dir}/`;
@@ -559,7 +568,7 @@ async function csvMergeFault(services: ArchiveServiceMeta[], files: UnpackedArch
       }
       // Read from the scratch folder, one entry at a time, as the write does.
       const theirs = new TextDecoder().decode((await files.read(name))!);
-      if (existing && mergeCsv(existing, theirs, parseRows, encodeRow) === null) {
+      if (existing && mergeCsv(existing, theirs, parseRows, encodeRow) === null && !(await holderOf(name, s).catch(() => null))) {
         return `${leaf} for ${s.serviceKey}: its columns are not the ones this machine recorded, so the two cannot be merged`;
       }
     }
@@ -643,6 +652,8 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
   const openServices: ImportPlan["openServices"] = [];
   const asked = new Set<string>();
   const merging = await partWayServices();
+  const [merges, inArchive] = [await finishedMerges(), archiveHas(services, bundle.files)];
+  const holderOf: HolderOf = (name, s) => rowsAlreadyIn(name, s, bundle.files, local, merges, inArchive);
   const concerned = [...services, ...sessionServices(freshSessions, services)];
   const elsewhere = await heldInAnother(concerned, bundle.files, local, merging);
   for (const s of concerned) {
@@ -659,7 +670,7 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
     if (!entry) continue;
     const isNew = !local.has(s.serviceKey);
     const differing = !isNew && differs(s.serviceKey);
-    const inEveryMode = entry.reason === "merging" || isNew || sessions > 0 || (!differing && (await lacksARawFile(bundle.files, s)));
+    const inEveryMode = entry.reason === "merging" || isNew || sessions > 0 || (!differing && (await lacksARawFile(bundle.files, s, holderOf)));
     if (inEveryMode || differing) openServices.push({ ...entry, inEveryMode });
   }
   // An open one is in openServices already, as left out.
@@ -667,7 +678,7 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
   const missingFiles = new Set<string>();
   for (const s of present) {
     const open = openServices.some((o) => o.serviceKey === s.serviceKey);
-    if (!differs(s.serviceKey) && !open && (await lacksARawFile(bundle.files, s))) missingFiles.add(s.serviceKey);
+    if (!differs(s.serviceKey) && !open && (await lacksARawFile(bundle.files, s, holderOf))) missingFiles.add(s.serviceKey);
   }
   const identicalMissingFiles = missingFiles.size;
 
@@ -870,7 +881,15 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // was written.
   const baptismRefused = freshSessions.length > 0 ? baptismStore.refusingSaves() : null;
   if (baptismRefused) throw baptismRefused;
-  const csvFault = await csvMergeFault(touched.filter((t) => merge.has(t.serviceKey)), files);
+  // s.dir is the manifest's claim: used only to match entry names; the
+  // destination is recomputed by serviceDirName, so a crafted manifest cannot
+  // walk out of the archive root.
+  const namesOf = (s: ArchiveServiceMeta) => [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`));
+  const inArchive = archiveHas(services, files);
+  const merges = await finishedMerges();
+  const holderOf: HolderOf = (name, s) =>
+    rowsAlreadyIn(name, s, files, local, merges, inArchive, (key, file) => replace.has(key) && !leftOut.has(key) && inArchive(key, file));
+  const csvFault = await csvMergeFault(touched.filter((t) => merge.has(t.serviceKey)), files, holderOf);
   if (csvFault) throw refused(csvFault);
 
   for (const f of bundle.flagged) console.warn(`[archive] import: ${scrub(describeFlagged(f), 600)}`);
@@ -1071,10 +1090,6 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const fillsOnly = (key: string) => !wantedKeys.has(key) && !contentDiffers(key);
   /** Whether this import writes `dest`: the same test for the write and for what a stop left out. */
   const writes = async (key: string, dest: string) => touchedKeys.has(key) || (fillsOnly(key) && !(await fileExists(dest)));
-  // s.dir is the manifest's claim: used only to match entry names; the
-  // destination is recomputed by serviceDirName, so a crafted manifest cannot
-  // walk out of the archive root.
-  const namesOf = (s: ArchiveServiceMeta) => [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`));
   // Each service's folder is held while its files are written: a row the
   // recorder appended between the read of a file below and its write was
   // written over. One at a time, so a folder is held for its own files only.
@@ -1097,7 +1112,6 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const stoppedKeys = new Set<string>();
   // One a merge took away goes before each it went into: the other way round, stopped
   // between them and run again, it was left out as merged into one that was here.
-  const merges = await finishedMerges();
   const steps = (s: ArchiveServiceMeta) => merges.get(s.serviceKey)?.length ?? 0;
   for (const s of [...services].sort((x, y) => steps(y) - steps(x))) {
     const isTouched = touchedKeys.has(s.serviceKey);
@@ -1106,7 +1120,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
       const names = namesOf(s);
       const dirName = serviceDirName(s.serviceKey, s.serviceDate);
       // Held only when something is missing: a normal import of a service already here holds nothing.
-      const missing = isTouched || (await lacksARawFile(files, s));
+      const missing = isTouched || (await lacksARawFile(files, s, holderOf));
       // No await between the open check and withHold, which takes the hold before its first.
       if (missing && admit(s)) {
         let filled = 0;
@@ -1122,15 +1136,22 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
                 }
                 // Asked again under the hold: nothing can write the folder now.
                 if (!(await writes(s.serviceKey, dest))) continue;
-                // From the read of the file here to its rename, a row let in would be written over.
-                sampleArchive.beginWrite(dest);
-                attempted.add(name);
                 // Under the hold: a write that fails leaves this file as it was (atomicWrite).
                 const keptHere = await fileExists(dest);
                 try {
+                  // Merged into the file of its name, rows this machine has under another would be here twice.
+                  const holder = keptHere && !merge.has(s.serviceKey) ? null : await holderOf(name, s);
+                  attempted.add(name);
+                  if (holder !== null) {
+                    if (!keptHere || holder !== s.serviceKey) console.log(`[archive] import: did not write ${scrub(path.relative(archiveRoot(), dest))}: every row of it is in ${scrub(holder)} here already.`);
+                    continue;
+                  }
+                  // From the read of the file here to its rename, a row let in would be written over.
+                  sampleArchive.beginWrite(dest);
                   await importRawFile(files, name, dest, merge.has(s.serviceKey));
                   if (!isTouched) filled++;
                 } catch (err) {
+                  if (err instanceof HoldStoppedError) throw err;
                   // Raw-file failures are returned, not thrown: the import goes on to the records.
                   const reason = replyText(errorMessage(err));
                   // `dest` carries a bundle-supplied name: scrubbed, and kept out of the

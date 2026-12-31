@@ -7,9 +7,10 @@ import { errorMessage } from "../errors.js";
 import { scrub, scrubCause } from "../scrub.js";
 import type { ArchiveServiceMeta } from "./archive-bundle.js";
 import { serviceDirPath } from "./archive-paths.js";
-import { ARCHIVE_SOURCES, isRawFile, RawRows, rawTexts } from "./archive-rows.js";
+import { ARCHIVE_SOURCES, isRawFile, RawRows, rawTexts, rollIndex } from "./archive-rows.js";
 import type { UnpackedArchive } from "./archive-unzip.js";
 import { mergedInto } from "./merge-marks.js";
+import { FIRST_MERGED, type ServiceCtx } from "./sample-archive.js";
 
 export type ServicesHere = ReadonlyMap<string, { serviceDate: string; label: string | null }>;
 
@@ -51,4 +52,37 @@ async function countNotIn(dir: string, s: ArchiveServiceMeta, files: UnpackedArc
     count += (await ours.compare(theirs)).missing;
   }
   return count;
+}
+
+/** Whether the archive has a raw file of this name for this service. */
+export type InArchive = (serviceKey: string, name: string) => boolean;
+
+/** For each recording a merge here took away, those it led to (finishedMerges). */
+type Merges = ReadonlyMap<string, ServiceCtx[]>;
+
+/** Whether a merge moved this raw file in, and the archive has none of its name: an import may set it aside. */
+const isMergedIn = (serviceKey: string, name: string, base: string, inArchive: InArchive): boolean => rollIndex(name, base) >= FIRST_MERGED && !inArchive(serviceKey, name);
+
+/**
+ * The one recording of its date here that has every row of this numbered file of a service
+ * here, under any name. Null when none has, and for any other file. Not counted: a file this
+ * import replaces (`writtenOver`), whose rows may not stay, and one a merge moved out of this
+ * very service, whose rows are its own. Throws when a file here cannot be read.
+ */
+export async function rowsAlreadyIn(
+  name: string, s: ArchiveServiceMeta, files: UnpackedArchive, here: ServicesHere, merges: Merges, inArchive: InArchive,
+  writtenOver = (_serviceKey: string, _name: string) => false,
+): Promise<string | null> {
+  const leaf = path.basename(name);
+  const base = ARCHIVE_SOURCES.find((b) => isRawFile(leaf, b));
+  if (!base || rollIndex(leaf, base) === 1 || !here.has(s.serviceKey)) return null;
+  const text = new TextDecoder().decode(await files.read(name));
+  for (const [key, { serviceDate }] of here) {
+    if (serviceDate !== s.serviceDate) continue;
+    const cameFromIt = merges.get(s.serviceKey)?.some((into) => into.serviceKey === key);
+    const skip = (file: string) => writtenOver(key, file) || (cameFromIt === true && isMergedIn(key, file, base, inArchive));
+    const ours = new RawRows(await rawTexts(serviceDirPath(key, serviceDate), base, skip));
+    if (await ours.holds([text])) return key;
+  }
+  return null;
 }
