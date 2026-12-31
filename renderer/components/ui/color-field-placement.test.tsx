@@ -23,19 +23,11 @@ import { installDom, settle } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
 fakeNetwork({ "GET /api/state": DEFAULT_STAGE_STATE });
-class FakeEventSource {
-  static readonly CLOSED = 2;
-  readyState = 1;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {
-    this.readyState = 2;
-  }
-}
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, fireEvent } = await appProviders();

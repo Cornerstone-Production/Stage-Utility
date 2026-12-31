@@ -18,6 +18,7 @@ import type { FakeRequest } from "@main/services/fixtures/fake-network.js";
 import { appProviders } from "./app-providers";
 import { UnsavedWorkProvider, useUnsavedWork } from "../components/unsaved-work";
 import { INTEGRATION_DESCRIPTOR_FIXTURE } from "./integration-descriptors";
+import { FakeEventSource } from "./fake-event-source.js";
 
 /** The dialog's Save and Discard round one panel, for a test of that panel alone. */
 export function PanelHost({ children }: { children: ReactNode }): ReactElement {
@@ -91,21 +92,13 @@ export function integrationsServer(overrides: Record<string, Partial<Integration
 }
 
 /** jsdom ships no EventSource, and api.ts opens one the moment anything subscribes. This
- *  one never delivers an event: the tests here drive state through the writes, which is
- *  the path the operator's clicks take. Put in once at the top of a file, and put back
- *  when the file is done. */
+ *  one (FakeEventSource) is never pushed to: the tests here drive state through the writes,
+ *  which is the path the operator's clicks take. Put in once at the top of a file, and put
+ *  back when the file is done. */
 export function installQuietEventSource(): void {
   const g = globalThis as unknown as Record<string, unknown>;
   const had = Object.getOwnPropertyDescriptor(g, "EventSource");
-  g.EventSource = class {
-    static readonly CLOSED = 2;
-    readyState = 1;
-    addEventListener(): void {}
-    removeEventListener(): void {}
-    close(): void {
-      this.readyState = 2;
-    }
-  };
+  g.EventSource = FakeEventSource;
   after(() => {
     if (had) Object.defineProperty(g, "EventSource", had);
     else delete g.EventSource;
