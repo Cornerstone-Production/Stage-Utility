@@ -9,9 +9,9 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
-import type { ServiceTimeline } from "@main/types/history";
+import type { ServiceTimeline, SplServiceSummary } from "@main/types/history";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
-import { timelineRecord } from "@main/services/fixtures/history-records";
+import { splItem, splRecord, timelineRecord } from "@main/services/fixtures/history-records";
 import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
@@ -28,11 +28,13 @@ after(() => unmountAndTeardown(cleanup, teardown));
 
 type Answer = () => unknown;
 let answers: { integrations: Answer; cues: Answer; timeline: Answer };
+let summary: Answer;
 const net = fakeNetwork({
   "GET /api/integrations": () => answers.integrations(),
   "GET /api/cues/manifest?all": () => answers.cues(),
   "GET /api/service-timeline": () => answers.timeline(),
   "GET /api/attendance/history?summary": [],
+  "GET /api/spl/summary": () => summary(),
   "POST /api/log/client": {},
 });
 const PATHS = { integrations: "GET /api/integrations", cues: "GET /api/cues/manifest?all", timeline: "GET /api/service-timeline" };
@@ -104,6 +106,7 @@ beforeEach(async () => {
     cues: () => haze("on"),
     timeline: () => [tl("st:1"), tl("st:2")],
   };
+  summary = () => [level("st:1", 90)];
   mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
 });
 afterEach(() => {
@@ -257,5 +260,88 @@ describe("when the stream returns", () => {
     assert.equal(shown("failed"), "none");
     const said = net.sent("POST /api/log/client").map((r) => (r.body as { tag: string }).tag);
     assert.deepEqual(said.sort(), ["cues", "history", "status-channel"]);
+  });
+});
+
+// ── The sound summary: Trends' sound line, and Home's Recent services figure. ──
+
+const level = (serviceKey: string, max: number, endedAt: string | null = "2026-10-04T15:00:00.000Z"): SplServiceSummary => ({
+  serviceKey, serviceTypeId: "st", serviceTypeName: null, serviceDate: "2026-10-04", endedAt, metrics: { "SPL A Slow": { leq: 80, max, count: 5 } },
+});
+const sound = (serviceKey: string, max: number, endedAt: string | null = "2026-10-04T15:00:00.000Z") =>
+  splRecord({ serviceKey, endedAt, metricKey: "SPL A Slow", items: [splItem({ metrics: { "SPL A Slow": { max, avg: null, leq: 80, count: 5 } } })] });
+
+function SoundProbe({ on = true }: { on?: boolean }) {
+  const { splList, failed } = useHistoryLists({ spl: on });
+  return React.createElement(
+    React.Fragment,
+    null,
+    React.createElement("output", { "aria-label": "sound a" }, splList.map((r) => `${r.serviceKey}=${r.metrics["SPL A Slow"]?.max}${r.endedAt ? "" : " live"}`).join(",") || "none"),
+    React.createElement("output", { "aria-label": "failed a" }, [...failed].join(",") || "none"),
+  );
+}
+const summaryReads = () => net.sent("GET /api/spl/summary").length;
+async function mountSound() {
+  net.requests.length = 0;
+  render(React.createElement(SoundProbe));
+  await settle();
+  await act(async () => FakeEventSource.last!.open());
+  await settle();
+  assert.equal(shown("sound"), "st:1=90", "sanity: the summary was read");
+}
+
+describe("the sound summary", () => {
+  test("a service that finishes, is rebuilt or is deleted while the page is connected is followed, with no read", async () => {
+    await mountSound();
+    await push("spl:history", sound("st:2", 95, null));
+    assert.equal(shown("sound"), "st:2=95 live,st:1=90");
+    for (let i = 0; i < 5; i++) await push("spl:history", sound("st:2", 96));
+    assert.equal(shown("sound"), "st:2=96,st:1=90");
+    await push("service-timeline:removed", { serviceKey: "st:1" });
+    assert.equal(shown("sound"), "st:2=96");
+    await tick(10_000);
+    assert.equal(summaryReads(), 1, "a push cost a read");
+  });
+
+  test("what changed while the stream was down is read once on the return, under what the return brought", async () => {
+    await mountSound();
+    await lose();
+    summary = () => [level("st:2", 95), level("st:3", 70, null)];
+    await comeBack();
+    await push("spl:history", sound("st:3", 99));
+    await tick(2000);
+    assert.equal(shown("sound"), "st:2=95,st:3=99");
+    assert.equal(summaryReads(), 2);
+  });
+
+  test("a read that fails on the return leaves the levels on screen", async () => {
+    await mountSound();
+    await lose();
+    summary = () => { throw new TypeError("fetch failed"); };
+    await comeBack();
+    await tick(2000);
+    assert.equal(shown("sound"), "st:1=90");
+    assert.equal(shown("failed"), "none");
+    assert.deepEqual(net.logs.map((l) => `${l.tag}: ${l.message.split(":")[0]}`), ["history: could not read the sound summary"]);
+  });
+
+  test("a page opened after a service was deleted does not take its last frame as a level", async () => {
+    await mountSound();
+    await push("spl:history", sound("st:2", 95));
+    await push("service-timeline:removed", { serviceKey: "st:2" });
+    render(React.createElement(SoundProbe));
+    await settle();
+    assert.deepEqual(screen.getAllByLabelText("sound a").map((e) => e.textContent), ["st:1=90", "st:1=90"]);
+  });
+
+  test("a page drawing no sound line reads no summary, on the return either", async () => {
+    net.requests.length = 0;
+    render(React.createElement(SoundProbe, { on: false }));
+    await settle();
+    await act(async () => FakeEventSource.last!.open());
+    await lose();
+    await comeBack();
+    await tick(2000);
+    assert.equal(summaryReads(), 0);
   });
 });

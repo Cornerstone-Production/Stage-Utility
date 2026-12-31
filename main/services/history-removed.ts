@@ -13,7 +13,7 @@ export function announceRemoved(channel: HistoryRemovedChannel, serviceKey: stri
 
 /**
  * Delete a record and, when it was there, announce it on `channel`. Null for a
- * store no page keeps a live list of (SPL). Answers whether it was there; a
+ * store whose record goes with another's (SPL: a page drops the sound with the timeline). Answers whether it was there; a
  * failed delete throws and announces nothing.
  */
 export async function deleteAnnounced(

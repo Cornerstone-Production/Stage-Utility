@@ -530,7 +530,9 @@ A record removed anywhere leaves every open History page and Home card at
 once, without a reload: a Delete or a **Merge** on another screen, or a
 next-service arrival record emptied when a service went back (see
 [Back-to-back services on one plan](#back-to-back-services-on-one-plan)). A
-service open on that record goes back to the list.
+service open on that record goes back to the list. The sound line on Trends and
+on Home's Recent services follows a service that starts, finishes, is edited or
+is deleted the same way.
 
 A service opens the moment its row is clicked. The header, the rundown and, for
 the visible month, the sound come from the records the list already read, and

@@ -2,8 +2,8 @@
 // the live pushes.
 //
 // History and Home's headline cards both draw from the same three reads — the
-// timeline records, the attendance summaries and the SPL summary — and keep the
-// first two current from the same two channels. Each page had its own copy of
+// timeline records, the attendance summaries and the SPL summary — and keep them
+// current from the same channels. Each page had its own copy of
 // the reads and the upserts, and the copies had already drifted (one took a
 // null answer as an empty list, the other installed the null).
 //
@@ -18,8 +18,11 @@
 // key, a record or its removal, is what the answer gets.
 //
 // The connect-time snapshot carries the record being made now, not a record
-// finished, edited or deleted while the stream was down, so both lists are read
+// finished, edited or deleted while the stream was down, so the lists are read
 // again when the stream returns (useStreamReturn).
+//
+// The open service's own records are kept the same way (useLiveList, from
+// service-history-section.tsx), each a list of the one record.
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
@@ -27,10 +30,13 @@ import {
   ATTENDANCE_REMOVED_CHANNEL,
   TIMELINE_REMOVED_CHANNEL,
   type HistoryRecordRemoved,
+  type ServiceAttendance,
   type ServiceAttendanceSummary,
+  type ServiceSplHistory,
   type ServiceTimeline,
   type SplServiceSummary,
 } from "@main/types/history";
+import { splSummaryOf } from "@main/services/spl-leq";
 
 import { getStreamStatus, invoke, onNotification, onStreamStatusChange } from "./api";
 import { logReadFailure } from "./client-log";
@@ -93,15 +99,16 @@ function applyPush<T extends { serviceKey: string }>(prev: readonly T[], key: st
 }
 
 /** One of the lists, and what the reads behind it need. */
-interface LiveList<T extends { serviceKey: string }> {
+export interface LiveList<T extends { serviceKey: string }> {
   value: T[] | null;
   set: Dispatch<SetStateAction<T[] | null>>;
   /** Start a read: pushes from now until a read is answered are kept for it. */
   begin: () => number;
   /** Install a read's answer (null, for a failure, empties the list), with
-   *  every push kept since the first unanswered `begin` laid over it. False, and
-   *  nothing installed, for a read a newer one superseded or that outlived the page. */
-  answer: (read: number, rows: T[] | null) => boolean;
+   *  every push kept since the first unanswered `begin` laid over it, and hand back
+   *  the list as installed. Null, and nothing installed, for a read a newer one
+   *  superseded or that outlived the page. */
+  answer: (read: number, rows: T[] | null) => T[] | null;
   /** `begin`, for the read the stream's return sends. */
   beginAfterReturn: () => number;
   /** That read failed: the rows on screen stay. False when there are none to keep,
@@ -109,10 +116,21 @@ interface LiveList<T extends { serviceKey: string }> {
   keepRows: (read: number) => boolean;
 }
 
+/** Where a list's pushes come from. */
+interface LiveChannels<T> {
+  upsert: string;
+  removed: string;
+  /** The list's row for a pushed record, where the two differ. */
+  rowOf?: (pushed: never) => T;
+  /** Pass over the frame kept from before this list was mounted: no removal clears
+   *  this channel's (REMOVAL_CHANNELS), so it can be a deleted service's. */
+  skipReplay?: true;
+}
+
 /** A list read once, then kept current by the live pushes on its channel and
  *  its removal channel. */
-function useLiveList<T extends { serviceKey: string }>(
-  channels: { upsert: string; removed: string } | null,
+export function useLiveList<T extends { serviceKey: string }>(
+  channels: LiveChannels<T> | null,
   seed: T[] | null | undefined,
 ): LiveList<T> {
   const [value, set] = useState<T[] | null>(() => seed ?? null);
@@ -149,8 +167,9 @@ function useLiveList<T extends { serviceKey: string }>(
       set((prev) => (prev ? applyPush(prev, key, rec) : prev));
     };
     const offUpsert = onNotification(channels.upsert, (p, replayed) => {
-      const rec = p as T | null;
-      if (rec) take(rec.serviceKey, rec, replayed);
+      if (!p || (replayed && channels.skipReplay)) return;
+      const rec = channels.rowOf ? channels.rowOf(p as never) : (p as T);
+      take(rec.serviceKey, rec, replayed);
     });
     const offRemoved = onNotification(channels.removed, (p, replayed) => {
       // Checked, not trusted: a key that is not a string would drop nothing and
@@ -170,11 +189,12 @@ function useLiveList<T extends { serviceKey: string }>(
     return reads.current;
   }, []);
   const answer = useCallback((read: number, rows: T[] | null) => {
-    if (read !== reads.current) return false;
+    if (read !== reads.current) return null;
     const late = [...(pushed.current?.entries() ?? [])];
     pushed.current = null;
-    set(late.reduce<T[]>((acc, [key, rec]) => applyPush(acc, key, rec), rows ?? []));
-    return true;
+    const next = late.reduce<T[]>((acc, [key, rec]) => applyPush(acc, key, rec), rows ?? []);
+    set(next);
+    return next;
   }, []);
   const beginAfterReturn = useCallback(() => {
     // Mounted since the return: what its own first read has kept was heard since then too.
@@ -195,8 +215,12 @@ function useLiveList<T extends { serviceKey: string }>(
   return { value, set, begin, answer, beginAfterReturn, keepRows };
 }
 
-const TIMELINE_CHANNELS = { upsert: "service-timeline:history", removed: TIMELINE_REMOVED_CHANNEL };
-const ATTENDANCE_CHANNELS = { upsert: "attendance:history", removed: ATTENDANCE_REMOVED_CHANNEL };
+export const TIMELINE_CHANNELS: LiveChannels<ServiceTimeline> = { upsert: "service-timeline:history", removed: TIMELINE_REMOVED_CHANNEL };
+/** Pushed whole, so one channel serves the list's summaries and the open service's record. */
+export const ATTENDANCE_CHANNELS: LiveChannels<ServiceAttendance> = { upsert: "attendance:history", removed: ATTENDANCE_REMOVED_CHANNEL };
+/** The sound has no removal channel of its own: a delete or a merge takes the timeline too. */
+export const SPL_CHANNELS: LiveChannels<ServiceSplHistory> = { upsert: "spl:history", removed: TIMELINE_REMOVED_CHANNEL, skipReplay: true };
+const SPL_SUMMARY_CHANNELS: LiveChannels<SplServiceSummary> = { ...SPL_CHANNELS, rowOf: splSummaryOf };
 
 /**
  * History's lists. `spl` gates the SPL summary read: Home reads it only while a
@@ -207,7 +231,7 @@ export function useHistoryLists(opts: { spl: boolean; seed?: HistoryListsSeed })
   const { spl: wantSpl, seed } = opts;
   const timeline = useLiveList<ServiceTimeline>(TIMELINE_CHANNELS, seed?.timeline);
   const attendance = useLiveList<ServiceAttendanceSummary>(ATTENDANCE_CHANNELS, seed?.attendance);
-  const splSummary = useLiveList<SplServiceSummary>(null, seed?.spl);
+  const splSummary = useLiveList<SplServiceSummary>(wantSpl ? SPL_SUMMARY_CHANNELS : null, seed?.spl);
   const { failed, fail, clear } = useFailedReads<HistoryList>("history");
 
   const { begin: beginTl, answer: answerTl } = timeline;
@@ -238,7 +262,7 @@ export function useHistoryLists(opts: { spl: boolean; seed?: HistoryListsSeed })
   const readAgain = <T extends { serviceKey: string }>(
     live: LiveList<T>,
     which: HistoryList,
-    channel: "serviceTimeline:list" | "attendance:listSummaries",
+    channel: "serviceTimeline:list" | "attendance:listSummaries" | "spl:getSummary",
     what: string,
   ) => {
     const read = live.beginAfterReturn();
@@ -252,10 +276,11 @@ export function useHistoryLists(opts: { spl: boolean; seed?: HistoryListsSeed })
         else if (live.answer(read, null)) fail(which, what, err);
       });
   };
-  const anyFailed = useLatestRef(failed.has("timeline") || failed.has("attendance"));
+  const anyFailed = useLatestRef(failed.has("timeline") || failed.has("attendance") || (wantSpl && failed.has("spl")));
   useStreamReturn(true, anyFailed, () => {
     readAgain(timeline, "timeline", "serviceTimeline:list", "the service timings");
     readAgain(attendance, "attendance", "attendance:listSummaries", "the attendance history");
+    if (wantSpl) readAgain(splSummary, "spl", "spl:getSummary", "the sound summary");
   });
 
   const { begin: beginSpl, answer: answerSpl } = splSummary;

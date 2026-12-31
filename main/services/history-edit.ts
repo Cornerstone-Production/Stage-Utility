@@ -372,7 +372,7 @@ export const deleteServiceRecords = oneEditAtATime(async function deleteServiceR
   await assertEditable("deleted", serviceKey);
   logTaperEnded("delete", forgetAll("deleted", serviceKey));
   // Each one gone is announced, so an open History page on another screen drops
-  // the row (this one's page already has). SPL has no live list to drop it from.
+  // the row (this one's page already has). The page drops the sound with the timeline.
   const stores = [
     ["timeline", serviceTimelineStore, TIMELINE_REMOVED_CHANNEL],
     ["attendance", attendanceStore, ATTENDANCE_REMOVED_CHANNEL],
