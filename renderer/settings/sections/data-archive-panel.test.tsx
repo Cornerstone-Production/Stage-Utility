@@ -278,6 +278,34 @@ test("before the import, a service in a merge that has not finished is counted a
   assert.match(pageText(), said);
 });
 
+const mergedAway = (key: string, into: string, notHere: number | null) => ({ serviceKey: key, serviceDate: "2026-01-04", label: "Fragment", reason: "merged", into: { serviceKey: into, label: into === "t" ? "Morning" : null }, notHere });
+
+for (const [what, services, said] of [
+  ["one, with nothing the machine lacks", [mergedAway("a", "t", 0)], 'Left out 1 service: it was merged into "Morning" on this machine.'],
+  ["one, and its readings that are not here", [mergedAway("a", "t", 12)], 'Left out 1 service: it was merged into "Morning" on this machine. The archive holds 12 readings of it that are not here.'],
+  ["one that could not be compared", [mergedAway("a", "u", null)], 'Left out 1 service: it was merged into "u" on this machine. Whether the archive holds readings of it that are not here is not known.'],
+  ["several into several", [mergedAway("a", "t", 1), mergedAway("b", "u", null)], "Left out 2 services: they were merged into other services (the server log names each) on this machine. The archive holds 1 reading of them that is not here. Whether it holds more is not known."],
+] as const) {
+  test(`services merged away here are said as left out: ${what}`, async () => {
+    const text = await leftOutAfterImport([...services]);
+    assert.ok(text.includes(`Import done. ${said}`), text);
+  });
+}
+
+test("before the import, a merged-away service that Replace would bring back is left out under the other two choices, and counted as added under it", async () => {
+  stubWith(
+    { ...PLAN, newServices: [{ serviceKey: "z", serviceDate: "2026-01-04", label: "Fragment" }], openServices: [{ ...mergedAway("z", "t", 0), newBaptismSessions: 0, inEveryMode: false }] },
+    { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut: [] },
+  );
+  await pickFile();
+  const said = '1 service would be left out: it was merged into "Morning" on this machine.';
+  assert.deepEqual([pageText().includes(said), pageText().includes("1 service would be added.")], [true, false], pageText());
+  fireEvent.click(within(page).getByRole("button", { name: "Merge" }));
+  assert.deepEqual([pageText().includes(said), pageText().includes("1 service would be added.")], [true, false], pageText());
+  fireEvent.click(within(page).getByRole("button", { name: "Replace mine" }));
+  assert.deepEqual([pageText().includes(said), pageText().includes("1 service would be added.")], [false, true], pageText());
+});
+
 // A left-out service's baptism sessions are left out with it, and a service
 // with sessions to add is left out in every mode (inEveryMode): the count
 // before the import leaves them out under each choice.

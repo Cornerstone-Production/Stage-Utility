@@ -42,22 +42,23 @@ interface ServiceMeta {
  *  Keeping what this machine has is always the default. */
 type Choice = "skip" | "merge" | "replace";
 
-/** A service an import leaves out whole because its recording is open or a
- *  History merge of it has not finished (LeftOutService in archive-bundle.ts):
- *  its baptism sessions with it, and for a taper, when it ended and when the
- *  count stops (ISO). */
+/** A service an import leaves out whole because its recording is open, a
+ *  History merge of it has not finished, or one took it away here
+ *  (LeftOutService in archive-bundle.ts): its baptism sessions with it, and for a
+ *  taper, when it ended and when the count stops (ISO). */
 type LeftOut = ServiceMeta & { newBaptismSessions?: number } & (
     | { reason: "recording" | "baptism" | "merging" }
     | { reason: "taper"; endedAt: string; countingUntil: string }
+    /** `notHere`: its readings in the file that `into` lacks; null when not known. */
+    | { reason: "merged"; into: Pick<ServiceMeta, "serviceKey" | "label">; notHere: number | null }
   );
 
 interface ImportPlan {
   newServices: ServiceMeta[];
   identicalServices: ServiceMeta[];
   differingServices: ServiceMeta[];
-  /** Services recording now that the import would write something of:
-   *  `inEveryMode` ones are left out whatever the choice, the rest (which
-   *  only differ) under Merge or Replace mine. */
+  /** Services the import would leave out: `inEveryMode` ones whatever the
+   *  choice, the rest as wouldLeaveOut says. */
   openServices?: (LeftOut & { inEveryMode?: boolean })[];
   /** Identical services missing a raw file here, which an import brings in. */
   identicalMissingFiles?: number;
@@ -73,7 +74,7 @@ interface ImportOutcome {
   /** Identical services whose missing raw files it brought in. */
   filled?: string[];
   baptismSessionsAdded?: number;
-  /** Left out whole because their recording is open. */
+  /** Left out whole, each with why. */
   leftOut?: LeftOut[];
   /** `stopped`: left out because the import stopped, not a failed write. */
   /** `keptHere`: the write failed over a file this machine had, which keeps its own copy. */
@@ -149,14 +150,30 @@ function leftOutWhy(group: LeftOut[]): string {
         ? `the service ended at ${formatClock(first.endedAt)} and is still counting attendance until ${formatClock(first.countingUntil)}; import again after that.`
         : `the services have ended and are still counting attendance until ${formatClock(until)}; import again after that.`;
     }
+    case "merged": {
+      const merged = group.filter((s) => s.reason === "merged");
+      const { serviceKey, label } = merged[0]!.into;
+      const into = merged.every((s) => s.into.serviceKey === serviceKey) ? `"${label ?? serviceKey}"` : "other services (the server log names each)";
+      const known = merged.reduce((n, s) => n + (s.notHere ?? 0), 0);
+      const them = one ? "it" : "them";
+      let text = `${one ? "it was" : "they were"} merged into ${into} on this machine.`;
+      if (known > 0) text += ` The archive holds ${plural(known, "reading")} of ${them} that ${known === 1 ? "is" : "are"} not here.`;
+      if (merged.every((s) => s.notHere !== null)) return text;
+      return text + (known > 0 ? " Whether it holds more is not known." : ` Whether the archive holds readings of ${them} that are not here is not known.`);
+    }
   }
+}
+
+/** Whether this choice leaves the service out. One merged away here comes back only with a Replace, one that only differs is left alone by Keep mine. */
+function wouldLeaveOut(o: LeftOut & { inEveryMode?: boolean }, choice: Choice): boolean {
+  return o.inEveryMode || (o.reason === "merged" ? choice !== "replace" : choice !== "skip");
 }
 
 /** One sentence per reason, in a fixed order: "Left out 1 service: it is
  *  recording right now; import again after it ends." or, before the import,
  *  "1 service would be left out: …". */
 function leftOutText(services: LeftOut[], when: "done" | "would"): string {
-  return (["recording", "taper", "baptism", "merging"] as const)
+  return (["recording", "taper", "baptism", "merging", "merged"] as const)
     .map((reason) => {
       const group = services.filter((s) => s.reason === reason);
       if (group.length === 0) return "";
@@ -349,18 +366,16 @@ export function DataArchivePanel() {
   }
 
   const text = settingText("data-archive");
-  // A service recording now is left out: one the server marks inEveryMode
-  // whatever the choice, a differing one when the choice would write it. Not
-  // counted as added or changed.
+  // One that would be left out is not counted as added or changed.
   const open = pending?.plan.openServices ?? [];
   const isOpen = (s: ServiceMeta) => open.some((o) => o.serviceKey === s.serviceKey);
-  const fresh = pending?.plan.newServices.filter((s) => !isOpen(s)).length ?? 0;
+  const leftOutNow = open.filter((o) => wouldLeaveOut(o, choice));
+  const fresh = pending?.plan.newServices.filter((s) => !leftOutNow.some((o) => o.serviceKey === s.serviceKey)).length ?? 0;
   const identical = pending?.plan.identicalServices.length ?? 0;
   const differing = pending?.plan.differingServices ?? [];
   const replacing = differing.filter((s) => !isOpen(s));
   const affected = choice === "skip" ? 0 : replacing.length;
   const newKeys = new Set(pending?.plan.newServices.map((s) => s.serviceKey));
-  const leftOutNow = open.filter((o) => o.inEveryMode || choice !== "skip");
   const missingFiles = pending?.plan.identicalMissingFiles ?? 0;
   // A left-out service's sessions are left out with it.
   const sessionsAdded = (pending?.plan.newBaptismSessions ?? 0) - leftOutNow.reduce((n, o) => n + (o.newBaptismSessions ?? 0), 0);
