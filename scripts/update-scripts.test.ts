@@ -1396,6 +1396,17 @@ for (const [script, available] of SCRIPT_LIST) {
       assert.match(r.log, new RegExp(`release-commit\\.txt is signed by the installed release signing key \\(main, SHA-256 [0-9a-f]{12}\\) and names ${esc(NEXT)}`));
     });
 
+    for (const [label, installed] of [
+      ["brings a spare key", [KEY]],
+      ["comes after the spare key", [KEY, OTHER_KEY]],
+    ] as const) {
+      test(`an update that ${label} is checked with the main key and installed`, () => {
+        const r = runUpdate(script, { ...next, trusts: { installed: [...installed], release: [KEY, OTHER_KEY] } });
+        assert.equal(r.head, r.second);
+        assert.match(r.log, new RegExp(`release-commit\\.txt is signed by the installed release signing key \\(main, SHA-256 [0-9a-f]{12}\\) and names ${esc(NEXT)} at ${r.second.slice(0, 12)}$`, "m"));
+      });
+    }
+
     // A change of signing key: the checkout moves to a tree that trusts other keys, npm ci
     // fails, and the retry checks the same release with the keys of the tree it is now in.
     for (const [label, installed, release, by, asked] of [

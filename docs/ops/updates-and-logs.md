@@ -62,7 +62,8 @@ start the fingerprint `openssl pkey -pubin -in scripts/kiosk/release-signing.pub
 -outform DER | shasum -a 256` prints.
 
 A tree may trust a second key, in `scripts/kiosk/release-signing-also.pub.pem`, read from
-`HEAD:` like the first. A signature by either passes, and the line says `also` when the
+`HEAD:` like the first. The one shipped there is a spare that signs nothing today ([The
+release signing key](distribution.md#the-release-signing-key)). A signature by either passes, and the line says `also` when the
 second one made it. When `release-commit.txt.sig` arrived whole and is by neither, the
 script downloads `release-commit.txt.next.sig`, a second signature of the same line that
 a release may publish, and tries it the same way. A release without one is refused for

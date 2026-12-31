@@ -65,3 +65,13 @@ describe("the production release signing key", () => {
     assert.match(parsed.pem, /^-----BEGIN PUBLIC KEY-----\n/);
   });
 });
+
+// The second key a git install accepts a release by. That the update's own check can
+// use this file is scripts/verify-release.test.ts's.
+describe("the spare release signing key", () => {
+  it("is an RSA-3072 public key with the usual exponent, and is not the production key", async () => {
+    const spare = await readSigningKey(path.join(path.dirname(RELEASE_SIGNING_KEY_FILE), "release-signing-also.pub.pem"));
+    assert.match(spare.xml, /<Exponent>AQAB<\/Exponent>/, "65537");
+    assert.notEqual(spare.pem, (await readSigningKey(RELEASE_SIGNING_KEY_FILE)).pem, "the same key twice is no spare");
+  });
+});

@@ -572,11 +572,19 @@ The private key exists only as the secret `RELEASE_SIGNING_KEY` of the `release`
 environment, read only by the jobs that name `environment: release` (the release, sign
 and artifacts jobs). The
 public half is `scripts/kiosk/release-signing.pub.pem`, the one copy in the tree; the
-server serves it to the installers and never has the private half. A git install also
-accepts a release signed by a second key when its tree has one, in
-`scripts/kiosk/release-signing-also.pub.pem` ([A release must be
-signed](updates-and-logs.md#a-release-must-be-signed)). That file is optional, and is
-not served to a kiosk or used for the built pages.
+server serves it to the installers and never has the private half.
+
+A spare key's public half is `scripts/kiosk/release-signing-also.pub.pem`. A git install
+accepts a release signed by either ([A release must be
+signed](updates-and-logs.md#a-release-must-be-signed)), so if the main key is lost,
+releases signed with the spare still reach every git install that runs a release carrying
+it. The spare signs nothing today. Its private half is kept offline and is not a GitHub
+secret: a spare stored beside the main key would leak with it. The spare's public half is
+not served to a kiosk or used for the built pages. The fingerprint of either file:
+
+```sh
+openssl pkey -pubin -in scripts/kiosk/release-signing-also.pub.pem -outform DER | shasum -a 256
+```
 
 The release job checks the secret (`scripts/sign-release-assets.sh --check`) before it
 tags, in a step that nothing from npm has run before, so a missing or wrong key stops a
@@ -604,8 +612,12 @@ Cornerstone-Production/Stage-Utility` lists it.
 Commit the public key, and keep an offline backup of the private key (a password
 manager, or an encrypted copy from `openssl pkey -aes256`). GitHub never shows a
 secret's value again, so that backup and the environment secret are the only copies. A
-lost key is replaced, not recovered: that is a rotation, below, with every git install
-moved to the new key by hand.
+lost key is replaced, not recovered: that is a rotation, below. Rotate to the spare, and
+only the git installs without it have to be moved by hand.
+
+A spare is made with the first two commands, the second writing to
+`scripts/kiosk/release-signing-also.pub.pem`. Its private half goes to offline storage and
+is never given to `gh secret set` while it is a spare.
 
 **Rotating it** (a leaked key, or a lost one) is the same four commands, with the new
 public key committed in place of the old. Releases from then on are signed with the new
@@ -617,7 +629,7 @@ and on every Windows kiosk with `$env:STAGE_REPLACE_SIGNING_KEY = '1'` set first
 then they stay on the version they have.
 
 **Every git install is stranded by a rotation**, unless the tree it runs already has the
-new key as its second one. A git checkout checks each release
+new key as its second one, as it does when the new key is the spare. A git checkout checks each release
 against the keys in the tree it runs. The first release signed with the new key is the
 one that carries the new public key, and the checkout still holds only the old one, so it
 refuses that release and every one after it (`[update] release-commit.txt.sig does not
