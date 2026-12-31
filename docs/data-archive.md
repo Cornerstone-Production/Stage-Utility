@@ -247,7 +247,8 @@ archive after merging.
 A History merge moves the raw samples one kind at a time (sound levels,
 attendance counts, item timings, baptism timings), and removes each kind's
 files from the merged-away service's folder as soon as the merged file holding
-them is written and synced; the records merge after all four. A merge that
+them is written and synced; the records merge after all four, the timeline last,
+so the merged-away service stays listed until the rest of it has moved. A merge that
 stops part-way says, in its reply and on a `[history]` line, which kinds had
 moved and which had not; the History page keeps that notice up until it is
 dismissed. Pressing **Merge** again moves the rest and merges the records.

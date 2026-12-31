@@ -154,9 +154,9 @@ async function rowDiff(tDir: string, expected: Map<string, Map<string, number>>)
 async function records(A: string, T: string) {
   return {
     sourceLeft: [
-      (await serviceTimelineStore.get(A)) ? "timeline" : "",
-      (await attendanceStore.get(A)) ? "attendance" : "",
       (await splHistoryStore.get(A)) ? "spl" : "",
+      (await attendanceStore.get(A)) ? "attendance" : "",
+      (await serviceTimelineStore.get(A)) ? "timeline" : "",
     ].filter(Boolean),
     timelineItems: (await serviceTimelineStore.get(T))?.items.map((i) => i.itemId),
     attendanceSamples: (await attendanceStore.get(T))?.samples.length,
@@ -212,7 +212,8 @@ async function withFs<K extends "rename" | "rm" | "readFile">(name: K, fake: (re
 
 type Pair = Awaited<ReturnType<typeof pair>>;
 
-const ALL_RECORDS = ["timeline", "attendance", "spl"];
+/** In the order the merge writes them: the timeline last, which is what the page offers Merge by. */
+const ALL_RECORDS = ["spl", "attendance", "timeline"];
 const MERGED = { timelineItems: ["t1", "t2", "a1", "a2"], attendanceSamples: 6, splItems: ["t1", "t2", "a1", "a2"] };
 const A_FILES = Object.keys(RAW.a).sort();
 /** A's raw files of these bases, as they sort in its folder. */
@@ -373,8 +374,8 @@ const CASES: Case[] = [
     name: "the target's attendance record cannot be saved",
     first: recordFails("upsert"),
     status: 500,
-    message: `The merge stopped at the attendance record, which may be part-written: timeline had already merged, and the raw samples had moved to the target. ${DISK_FULL}`,
-    aLeft: null, sourceLeft: ["attendance", "spl"], retryMerged: ["attendance", "spl"], open: [],
+    message: `The merge stopped at the attendance record, which may be part-written: spl had already merged, and the raw samples had moved to the target. ${DISK_FULL}`,
+    aLeft: null, sourceLeft: ["attendance", "timeline"], retryMerged: ["attendance", "timeline"], open: [],
   },
   {
     // The target's merged attendance saved; the source's could not be deleted.
@@ -382,8 +383,8 @@ const CASES: Case[] = [
     name: "the source's attendance record cannot be deleted after the target's saved",
     first: recordFails("delete"),
     status: 500,
-    message: `The merge stopped at the attendance record, which may be part-written: timeline had already merged, and the raw samples had moved to the target. ${DATA_FOLDER}`,
-    aLeft: null, sourceLeft: ["attendance", "spl"], retryMerged: ["attendance", "spl"], open: [],
+    message: `The merge stopped at the attendance record, which may be part-written: spl had already merged, and the raw samples had moved to the target. ${DATA_FOLDER}`,
+    aLeft: null, sourceLeft: ["attendance", "timeline"], retryMerged: ["attendance", "timeline"], open: [],
   },
 ];
 

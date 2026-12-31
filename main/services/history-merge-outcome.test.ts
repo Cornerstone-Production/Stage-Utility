@@ -4,7 +4,7 @@
 // fail without saying which records already merged.
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach } from "node:test";
+import { describe, it, beforeEach, type TestContext } from "node:test";
 
 import type { SplItemHistory } from "../types/stage.js";
 import { recordConsole } from "./fixtures/console-record.js";
@@ -14,6 +14,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-history-merge-outcome-", { home: true });
 
 const { attendanceStore } = await import("./attendance-store.js");
+const { baptismStore } = await import("./baptism-store.js");
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
 const { splHistoryStore } = await import("./spl-history-store.js");
 const { mergeServiceRecords } = await import("./history-edit.js");
@@ -110,6 +111,8 @@ describe("a merge that fails part-way says what already merged", () => {
     await serviceTimelineStore.upsert(timeline("m-src", [{ itemId: "b", sequence: 0, at: 600_000 }]));
     await attendanceStore.upsert(attendance("m-tgt"));
     await attendanceStore.upsert(attendance("m-src"));
+    await splHistoryStore.upsert(splRecord({ ...span("m-tgt"), items: [] }));
+    await splHistoryStore.upsert(splRecord({ ...span("m-src"), items: [] }));
     t.mock.method(attendanceStore, "upsert", async () => {
       throw new Error("disk full");
     });
@@ -119,9 +122,9 @@ describe("a merge that fails part-way says what already merged", () => {
       (err: unknown) => {
         const e = err as Error & { failed?: string; outcome?: { merged: string[]; moved: string[] } };
         assert.equal(e.failed, "attendance");
-        assert.deepEqual(e.outcome?.merged, ["timeline"]);
+        assert.deepEqual(e.outcome?.merged, ["spl"]);
         assert.deepEqual(e.outcome?.moved, []);
-        assert.match(e.message, /timeline/);
+        assert.match(e.message, /spl had already merged/);
         assert.match(e.message, /attendance/);
         assert.match(e.message, /disk full/, "the cause, as a reply may tell it");
         assert.equal(replyStatus(e), 500);
@@ -136,6 +139,32 @@ describe("a merge that fails part-way says what already merged", () => {
     );
     assert.ok(await attendanceStore.get("m-src"), "a leg that failed leaves its source in place");
   });
+
+  // The page lists a recording, and offers Merge on it, by its timeline record.
+  for (const [leg, stop] of [
+    ["spl", (t: TestContext, fail: () => Promise<never>) => t.mock.method(splHistoryStore, "upsert", fail)],
+    ["attendance", (t: TestContext, fail: () => Promise<never>) => t.mock.method(attendanceStore, "upsert", fail)],
+    ["baptism sessions", (t: TestContext, fail: () => Promise<never>) => t.mock.method(baptismStore, "rekeyServiceKey", fail)],
+  ] as const) {
+    it(`stopped at the ${leg} leg, the source can still be merged from the page, and the next press finishes`, async (t) => {
+      recordConsole(t);
+      for (const k of ["m-tgt", "m-src"]) {
+        await serviceTimelineStore.upsert(timeline(k, [{ itemId: k, sequence: 0, at: 0 }]));
+        await attendanceStore.upsert(attendance(k));
+        await splHistoryStore.upsert(splRecord({ ...span(k), items: [] }));
+      }
+      const failing = stop(t, async () => {
+        throw new Error("disk full");
+      });
+      await assert.rejects(() => mergeServiceRecords("m-src", "m-tgt"), (e: unknown) => (e as { failed?: string }).failed === leg);
+      assert.ok(await serviceTimelineStore.get("m-src"), "the source left the page's list with records of it not merged");
+
+      failing.mock.restore();
+      await mergeServiceRecords("m-src", "m-tgt");
+      for (const store of [splHistoryStore, attendanceStore, serviceTimelineStore]) assert.ok(!(await store.get("m-src")), "the source is still there");
+      assert.deepEqual((await serviceTimelineStore.get("m-tgt"))!.items.map((i) => i.itemId).sort(), ["m-src", "m-tgt"]);
+    });
+  }
 
   it("a failure on the first leg says nothing had merged", async (t) => {
     recordConsole(t);

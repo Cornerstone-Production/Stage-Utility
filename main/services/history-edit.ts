@@ -1695,45 +1695,39 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       await run();
     });
 
-  // ── Timeline ──
-  await leg("timeline", async () => {
-    const [srcTl, tgtTl] = await Promise.all([
-      serviceTimelineStore.get(sourceKey),
-      serviceTimelineStore.get(targetKey),
+  // ── SPL ──
+  await leg("spl", async () => {
+    const [srcSpl, tgtSpl] = await Promise.all([
+      splHistoryStore.get(sourceKey),
+      splHistoryStore.get(targetKey),
     ]);
-    if (srcTl && tgtTl) {
-      // Which target run stands for each source run, before the merge renumbers them.
-      const standsFor = pairRuns(tgtTl.items, srcTl.items);
-      const bothRuns = [...tgtTl.items, ...srcTl.items]; // each item's title, for what the merge reports
-      const endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
-      // The merged record's window: the target's start, the later end.
-      const merged = mergeRunsKeepingCorrections(tgtTl, srcTl, { startedAt: tgtTl.startedAt, endedAt });
-      tgtTl.items = merged.items;
-      carryUnreadableItems(tgtTl, srcTl);
-      if (merged.edits.length) tgtTl.itemTimeEdits = merged.edits;
-      else delete tgtTl.itemTimeEdits;
-      tgtTl.endedAt = endedAt;
-      await serviceTimelineStore.upsert(tgtTl);
-      // What it did not keep, with the item and the times, so each can be entered again.
-      const notApplied = removedCorrections(merged.notApplied, bothRuns);
-      const own = removedCorrections([...merged.orphaned, ...merged.ownRemoved], bothRuns);
-      logOwnRemovedByMerge(sourceKey, targetKey, own, tgtTl.serviceDate);
-      logNotAppliedByMerge(sourceKey, targetKey, notApplied, tgtTl.serviceDate);
-      // A setting the source made that the merged run reads otherwise, by the
-      // page's own rule (an unset buffer or pre-service item is not counted).
-      logCountedNotKept(sourceKey, targetKey, srcTl.items.filter((r) => r.counted != null && isCountedItem(standsFor.get(r) ?? r, tgtTl) !== r.counted));
-      if (notApplied.length) outcome.itemTimeEditsDropped.push({ serviceKey: targetKey, runs: notApplied.map((c) => c.run), corrections: notApplied });
-      if (own.length) outcome.ownItemTimeEditsDropped.push({ serviceKey: targetKey, runs: own.map((c) => c.run), corrections: own });
-      await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
-      broadcastTimeline(tgtTl);
-      outcome.merged.push("timeline");
-    } else if (srcTl) {
-      // Source-only: re-key rather than leave it behind over a moved archive.
-      const moved = adoptIdentity(srcTl, targetIdentity);
-      await serviceTimelineStore.upsert(moved);
-      await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
-      broadcastTimeline(moved);
-      outcome.moved.push("timeline");
+    if (srcSpl && tgtSpl) {
+      const fromSource = new Set(srcSpl.items);
+      tgtSpl.items = mergeRunsInTimeOrder(tgtSpl.items, srcSpl.items);
+      carryUnreadableItems(tgtSpl, srcSpl);
+      // The target's primary metric, which the source may not have recorded under.
+      const unread = carryPrimaryReading(
+        tgtSpl.items.filter((i) => fromSource.has(i)),
+        srcSpl.metricKey,
+        tgtSpl.metricKey,
+      );
+      if (unread > 0) {
+        console.warn(
+          `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: ${scrub(unread)} item(s) from the source ` +
+            `never read ${scrub(tgtSpl.metricKey)}, the target's primary metric; their own readings are kept by name.`,
+        );
+      }
+      tgtSpl.endedAt = laterEnd(tgtSpl.endedAt, srcSpl.endedAt);
+      await splHistoryStore.upsert(tgtSpl);
+      await dropSource(splHistoryStore, null);
+      broadcast("spl:history", tgtSpl);
+      outcome.merged.push("spl");
+    } else if (srcSpl) {
+      const moved = adoptIdentity(srcSpl, targetIdentity);
+      await splHistoryStore.upsert(moved);
+      await dropSource(splHistoryStore, null);
+      broadcast("spl:history", moved);
+      outcome.moved.push("spl");
     }
   });
 
@@ -1779,42 +1773,6 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
     }
   });
 
-  // ── SPL ──
-  await leg("spl", async () => {
-    const [srcSpl, tgtSpl] = await Promise.all([
-      splHistoryStore.get(sourceKey),
-      splHistoryStore.get(targetKey),
-    ]);
-    if (srcSpl && tgtSpl) {
-      const fromSource = new Set(srcSpl.items);
-      tgtSpl.items = mergeRunsInTimeOrder(tgtSpl.items, srcSpl.items);
-      carryUnreadableItems(tgtSpl, srcSpl);
-      // The target's primary metric, which the source may not have recorded under.
-      const unread = carryPrimaryReading(
-        tgtSpl.items.filter((i) => fromSource.has(i)),
-        srcSpl.metricKey,
-        tgtSpl.metricKey,
-      );
-      if (unread > 0) {
-        console.warn(
-          `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: ${scrub(unread)} item(s) from the source ` +
-            `never read ${scrub(tgtSpl.metricKey)}, the target's primary metric; their own readings are kept by name.`,
-        );
-      }
-      tgtSpl.endedAt = laterEnd(tgtSpl.endedAt, srcSpl.endedAt);
-      await splHistoryStore.upsert(tgtSpl);
-      await dropSource(splHistoryStore, null);
-      broadcast("spl:history", tgtSpl);
-      outcome.merged.push("spl");
-    } else if (srcSpl) {
-      const moved = adoptIdentity(srcSpl, targetIdentity);
-      await splHistoryStore.upsert(moved);
-      await dropSource(splHistoryStore, null);
-      broadcast("spl:history", moved);
-      outcome.moved.push("spl");
-    }
-  });
-
   // ── Baptism sessions ──
   await leg("baptism sessions", async () => {
     // Re-tag the source's sessions in the flat store, and the one the timer
@@ -1838,6 +1796,50 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
     if (rekeyedSessions.size > 0) {
       // reload-on-baptism-change.ts listens for baptism:rebuilt.
       broadcast("baptism:rebuilt", { serviceKey: targetKey, ids: [...rekeyedSessions] });
+    }
+  });
+
+  // ── Timeline ──
+  // Last: the page offers Merge for a recording with a timeline record, so a merge that
+  // stops at any leg can be pressed again.
+  await leg("timeline", async () => {
+    const [srcTl, tgtTl] = await Promise.all([
+      serviceTimelineStore.get(sourceKey),
+      serviceTimelineStore.get(targetKey),
+    ]);
+    if (srcTl && tgtTl) {
+      // Which target run stands for each source run, before the merge renumbers them.
+      const standsFor = pairRuns(tgtTl.items, srcTl.items);
+      const bothRuns = [...tgtTl.items, ...srcTl.items]; // each item's title, for what the merge reports
+      const endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
+      // The merged record's window: the target's start, the later end.
+      const merged = mergeRunsKeepingCorrections(tgtTl, srcTl, { startedAt: tgtTl.startedAt, endedAt });
+      tgtTl.items = merged.items;
+      carryUnreadableItems(tgtTl, srcTl);
+      if (merged.edits.length) tgtTl.itemTimeEdits = merged.edits;
+      else delete tgtTl.itemTimeEdits;
+      tgtTl.endedAt = endedAt;
+      await serviceTimelineStore.upsert(tgtTl);
+      // What it did not keep, with the item and the times, so each can be entered again.
+      const notApplied = removedCorrections(merged.notApplied, bothRuns);
+      const own = removedCorrections([...merged.orphaned, ...merged.ownRemoved], bothRuns);
+      logOwnRemovedByMerge(sourceKey, targetKey, own, tgtTl.serviceDate);
+      logNotAppliedByMerge(sourceKey, targetKey, notApplied, tgtTl.serviceDate);
+      // A setting the source made that the merged run reads otherwise, by the
+      // page's own rule (an unset buffer or pre-service item is not counted).
+      logCountedNotKept(sourceKey, targetKey, srcTl.items.filter((r) => r.counted != null && isCountedItem(standsFor.get(r) ?? r, tgtTl) !== r.counted));
+      if (notApplied.length) outcome.itemTimeEditsDropped.push({ serviceKey: targetKey, runs: notApplied.map((c) => c.run), corrections: notApplied });
+      if (own.length) outcome.ownItemTimeEditsDropped.push({ serviceKey: targetKey, runs: own.map((c) => c.run), corrections: own });
+      await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
+      broadcastTimeline(tgtTl);
+      outcome.merged.push("timeline");
+    } else if (srcTl) {
+      // Source-only: re-key rather than leave it behind over a moved archive.
+      const moved = adoptIdentity(srcTl, targetIdentity);
+      await serviceTimelineStore.upsert(moved);
+      await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
+      broadcastTimeline(moved);
+      outcome.moved.push("timeline");
     }
   });
 
