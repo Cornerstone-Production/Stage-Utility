@@ -289,6 +289,9 @@ describe("what is in the bundle", () => {
       // The color grammar the picker reads (color-math.ts re-exports it): pure
       // functions over the text they are given, no data, no imports.
       "main/types/css-color.ts",
+      // renderer/lib/api.ts gives a History change its timeout from here: one number,
+      // two channel names, and types the build erases. No public page sends one.
+      "main/types/history.ts",
       // renderer/lib/api.ts gives Update the page now its timeout from here: two
       // numbers, and types the build erases.
       // isRecord, for layout-object.ts: the module's other guards and
