@@ -811,7 +811,8 @@ there; its recorded sound levels are kept as they were. Rebuild from raw can
 bring the items back from the raw rows, but not the samples: it re-derives
 attendance from these same stored samples, so a dropped sample is gone for
 good. So a window that would delete anything is not applied straight away:
-History names what would go and asks, and only **Trim** applies it. The server
+History names what would go and asks, and only **Trim** applies it. When another change or an
+import lands before the Trim does, it asks again with what would go now. The server
 log carries a `[history]` line for each trim, with what it dropped, and for
 each edit refused.
 

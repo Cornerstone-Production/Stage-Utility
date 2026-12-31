@@ -324,8 +324,17 @@ let changesMade = 0;
 export const HISTORY_BUSY = "History is busy with another change. Try again in a moment.";
 
 /** What is told while a write to a raw file is stuck. Never to restart: a restart waits on the same file. */
-export const WRITE_STUCK =
-  "The disk has not finished a write to a recording in 30 seconds. Nothing was changed; check the disk, and try again once it answers.";
+const notWritten = (what: string) => new Refused(`The disk has not finished writing ${what} in 30 seconds. Nothing was changed; check the disk, and try again once it answers.`, 409);
+
+/** That refusal naming the stuck file and its service, or null when none is. The title comes from the recorders' memory: a read could wait on the same disk. */
+function writeStuck(): Refused | null {
+  const stuck = sampleArchive.writeStuck();
+  if (!stuck) return null;
+  const { serviceKey, serviceDate } = stuck.ctx;
+  const title = RECORDERS.map((r) => r.getCurrent()).find((c) => c?.serviceKey === serviceKey && c.planTitle)?.planTitle;
+  const service = title ? `"${scrub(title, 60)}" (${scrub(serviceDate)})` : serviceDirName(serviceKey, serviceDate);
+  return notWritten(`${stuck.file} of ${service}${stuck.more ? ` and ${plural(stuck.more, "more file", "more files")}` : ""}`);
+}
 
 /** Wait for `p`, or say and throw what `refusal` answers: given how long it has waited: asked now, every second, and once `p` is there. */
 async function waitUnless(what: string, p: Promise<unknown>, refusal: (waitedMs: number) => Refused | null): Promise<void> {
@@ -358,7 +367,7 @@ export async function inTurn<R>(what: string, run: () => Promise<R>, readsOnly =
   const front = new Promise<void>((resolve) => void edits.enqueue(() => (resolve(), ended)));
   try {
     await waitUnless(what, front, (waitedMs) =>
-      !readsOnly && sampleArchive.writeStuck() ? new Refused(WRITE_STUCK, 409) : waitedMs > holdLimits.queueWaitMs ? new Refused(HISTORY_BUSY, 409) : null,
+      (readsOnly ? null : writeStuck()) ?? (waitedMs > holdLimits.queueWaitMs ? new Refused(HISTORY_BUSY, 409) : null),
     );
     const waitedSec = Math.round((Date.now() - asked) / 1000);
     if (waitedSec >= 5) console.log(`[history] ${scrub(what)} waited ${scrub(waitedSec)} s behind ${scrub(behind)}`);
@@ -1248,7 +1257,7 @@ function baptismSessionsWritten(plan: BaptismRebuildPlan, updated: number, added
 async function planBaptismRebuild(serviceKey: string, serviceDate: string): Promise<BaptismRebuildPlan> {
   // Nothing is written yet, so writes that do not all land in 30 s refuse the
   // rebuild here. With queueWaitMs before it, still inside the browser's limit.
-  await waitUnless(`a rebuild of ${serviceKey}`, sampleArchive.flush(serviceDirName(serviceKey, serviceDate)), (waitedMs) => (waitedMs >= 30_000 ? new Refused(WRITE_STUCK, 409) : null));
+  await waitUnless(`a rebuild of ${serviceKey}`, sampleArchive.flush(serviceDirName(serviceKey, serviceDate)), (waitedMs) => (waitedMs >= 30_000 ? (writeStuck() ?? notWritten("this recording's rows")) : null));
   const rows = await readBaptismRows(serviceKey, serviceDate);
   const allStored = await baptismStore.listSessions();
   const storedForService = () => allStored.filter((s) => s.serviceKey === serviceKey);

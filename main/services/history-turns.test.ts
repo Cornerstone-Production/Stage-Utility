@@ -20,11 +20,13 @@ const { serviceDirPath } = await import("./archive/archive-paths.js");
 const { buildArchive, exportArchive, importArchive } = await import("./archive/archive-bundle.js");
 const { backupScheduler } = await import("./backup-scheduler.js");
 const { sampleArchive } = await import("./archive/sample-archive.js");
-const { editServiceWindow, HISTORY_BUSY, rebuildServiceBaptisms, rebuildServiceRecords, setItemCounted, WRITE_STUCK } = await import("./history-edit.js");
+const { editServiceWindow, HISTORY_BUSY, rebuildServiceBaptisms, rebuildServiceRecords, setItemCounted } = await import("./history-edit.js");
 const { replyMessage, replyStatus } = await import("./reply-error.js");
+const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
 
 const DATE = "2026-09-20";
+const stillWriting = (what: string) => `The disk has not finished writing ${what} in 30 seconds. Nothing was changed; check the disk, and try again once it answers.`;
 /** The browser's own limit for each of these (HISTORY_ANSWER_MS). */
 const BROWSER_MS = 300_000;
 
@@ -102,7 +104,8 @@ test("while a write is stuck, the rebuild waiting on it, a change behind it, a n
   await pass(t, 29_000);
   assert.deepEqual([rebuild.is, behind.is], [null, null], "answered before the write was taken as stuck");
   await pass(t, 2_000);
-  const refused = `409 ${WRITE_STUCK}`;
+  const sentence = stillWriting(`events.csv of ${DATE}_stuck`);
+  const refused = `409 ${sentence}`;
   assert.deepEqual([rebuild.is, behind.is], [refused, refused]);
 
   assert.equal(said.matching(/^\[history\] a rebuild of stuck was refused after waiting \d+ s: /).length, 1);
@@ -111,7 +114,7 @@ test("while a write is stuck, the rebuild waiting on it, a change behind it, a n
   const later = asked.map(answer);
   await Promise.allSettled(asked);
   assert.deepEqual(later.map((a) => a.is), [refused, refused, refused]);
-  assert.deepEqual(said.matching("[history] an archive import"), [`[history] an archive import was refused after waiting 0 s: ${WRITE_STUCK}`]);
+  assert.deepEqual(said.matching("[history] an archive import"), [`[history] an archive import was refused after waiting 0 s: ${sentence}`]);
 
   write.open();
   await sampleArchive.flush();
@@ -139,6 +142,22 @@ test("while a write is stuck, an export and a backup are written all the same", 
   const wrote = (await fsp.readdir(dir)).sort();
   assert.deepEqual(wrote.map((n) => n.replace(/\d{4}-.*\./, ".")), ["archive-.zip", "config-.json"]);
   assert.ok(holds(await fsp.readFile(path.join(dir, wrote[0]!))));
+});
+
+test("the refusal names the stuck service as History does, and counts the other files", { timeout: 20_000 }, async (t) => {
+  recordConsole(t);
+  const K = "named";
+  await recorded(K);
+  t.mock.method(serviceTimelineRecorder, "getCurrent", () => timelineRecord({ serviceKey: K, serviceDate: DATE, planTitle: "Harvest\nSunday" }));
+  clock(t);
+  const spl = holdAt(t, "appendFile", serviceDirPath(K, DATE));
+  sampleArchive.recordSpl({ serviceKey: K, serviceDate: DATE }, "i1", "Song", { dbA: 70 });
+  await spl.arrived;
+  const people = holdAt(t, "appendFile", serviceDirPath(K, DATE));
+  sampleArchive.recordAttendance({ serviceKey: K, serviceDate: DATE }, { attendance: 7 });
+  await people.arrived;
+  await pass(t, 31_000);
+  await assert.rejects(setItemCounted(K, "i1", false), { message: stillWriting(`spl.csv of "Harvest\\nSunday" (${DATE}) and 1 more file`) });
 });
 
 test("a rebuild whose rows land too slowly to finish is refused, though no one write is stuck", { timeout: 20_000 }, async (t) => {
@@ -173,14 +192,14 @@ test("a rebuild whose rows land too slowly to finish is refused, though no one w
   await landed();
   while (writes.length === 0) await turns(1); // the second row is out
   await pass(t, 11_000);
-  assert.equal(rebuild.is, `409 ${WRITE_STUCK}`);
+  assert.equal(rebuild.is, `409 ${stillWriting("this recording's rows")}`);
   assert.equal(said.matching("has not answered").length, 0, "setup: a write was taken as stuck");
   answerAll();
   await sampleArchive.flush();
 });
 
 for (const { name, stuck, afterMs, told } of [
-  { name: "a write is stuck", stuck: true, afterMs: 31_000, told: WRITE_STUCK },
+  { name: "a write is stuck", stuck: true, afterMs: 31_000, told: stillWriting(`spl.csv of ${DATE}_wait-writer`) },
   { name: "the wait nears the browser's limit", stuck: false, afterMs: 241_000, told: HISTORY_BUSY },
 ]) {
   test(`a change behind an export that does not end is refused once ${name}, before the browser gives up, and never applied`, { timeout: 20_000 }, async (t) => {

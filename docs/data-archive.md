@@ -243,8 +243,10 @@ memory behind that write are not in it.
 - **A write to a raw file has not answered for 30 seconds**, whichever service it
   is for: every new import or change, and each already waiting. A rebuild whose own
   service's rows take longer than that to land is refused the same way. "The disk
-  has not finished a write to a recording in 30 seconds. Nothing was changed;
-  check the disk, and try again once it answers."
+  has not finished writing spl.csv of "Sunday" (2026-11-01) in 30 seconds. Nothing
+  was changed; check the disk, and try again once it answers." A service no
+  recorder holds any more is named by its folder, and with several files stuck the
+  first is named and the rest counted.
 - **Four minutes of waiting**: "History is busy with another change. Try again in
   a moment." The browser gives up at five, so a change is never applied after the
   page said it was not.
