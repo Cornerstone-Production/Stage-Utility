@@ -8,15 +8,13 @@
 // HTML 502 is not JSON and used to surface as "Unexpected token <"), and bound
 // the wait, body included, so `busy` ends.
 
+import { HISTORY_ANSWER_MS } from "@main/types/history";
 import { asWrite, bodyWithin, fetchWithin, isTimeoutError } from "../../lib/api";
-
-/** An archive can be large, and a Pi writes slowly; but not for ever. */
-const ARCHIVE_TIMEOUT_MS = 300_000;
 
 export function postArchive<T>(
   path: "/api/archive/inspect" | "/api/archive/import",
   body: ArrayBuffer,
-  { headers, failure, timeoutMs = ARCHIVE_TIMEOUT_MS }: { headers?: Record<string, string>; failure: string; timeoutMs?: number },
+  { headers, failure, timeoutMs = HISTORY_ANSWER_MS }: { headers?: Record<string, string>; failure: string; timeoutMs?: number },
 ): Promise<T> {
   const onTimeout = (cause: unknown) =>
     new Error(`${failure} The server did not answer in time; it may still be working, so reload and check before trying again.`, { cause });

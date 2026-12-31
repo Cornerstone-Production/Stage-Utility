@@ -72,6 +72,32 @@ describe("the requests with a longer limit", () => {
     assert.ok(armed.some((l) => l.ms === 120_000), JSON.stringify(armed));
   });
 
+  // Each waits its turn on the server, behind an archive export or import.
+  const changes: [Parameters<typeof invoke>[0], string][] = [
+    ["attendance:deleteHistory", "DELETE /api/attendance/history/k"],
+    ["baptism:rebuild", "POST /api/baptism/rebuild"],
+    ["history:editWindow", "POST /api/history/window"],
+    ["history:merge", "POST /api/history/merge"],
+    ["history:rebuild", "POST /api/history/rebuild"],
+    ["history:recalcAttendance", "POST /api/history/recalc"],
+    ["history:setItemCounted", "POST /api/history/item-counted"],
+    ["history:setItemTimes", "POST /api/history/item-times"],
+    ["serviceTimeline:delete", "DELETE /api/service-timeline/k"],
+    ["spl:deleteHistory", "DELETE /api/spl/history/k"],
+  ];
+  test("each History change has five minutes, and a write that is not one has fifteen seconds", async (t) => {
+    const armed = limits(t);
+    fakeNetwork({ ...Object.fromEntries(changes.map(([, route]) => [route, () => ({})])), "POST /api/history/milestones": () => ({}) }, t);
+    for (const [channel, route] of changes) {
+      armed.length = 0;
+      await invoke(channel, { serviceKey: "k" });
+      assert.deepEqual(armed.map((l) => l.ms), [300_000], route);
+    }
+    armed.length = 0;
+    await invoke("history:saveMilestone", {});
+    assert.deepEqual(armed.map((l) => l.ms), [15_000]);
+  });
+
   test("a download is given up by its caller, or at two minutes, whichever is first", { timeout: 3000 }, async (t) => {
     const armed = limits(t);
     fakeNetwork({ "GET /file": STALLS }, t);

@@ -7,6 +7,7 @@
 // (port 8788), so all paths here are relative.
 
 import { errorMessage } from "@main/services/errors";
+import { HISTORY_ANSWER_MS } from "@main/types/history";
 import { DEPLOY_NOW_TIMEOUT_MS } from "@main/types/servicecue-deploy";
 import { logToServer } from "./client-log";
 import { isPublicMode } from "./public-mode";
@@ -514,6 +515,11 @@ function rawUpload<T>(path: string, bytes: Blob): Promise<T> {
     headers: { "Content-Type": bytes.type || "application/octet-stream" },
     signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
   });
+}
+
+/** A History change: a POST, or with no body a DELETE. It waits its turn behind an archive export or import, longer than an ordinary request. */
+function historyChange<T>(path: string, body?: unknown): Promise<T> {
+  return apiFetch<T>(path, { method: body === undefined ? "DELETE" : "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(HISTORY_ANSWER_MS) });
 }
 
 /** A DELETE that carries a body: deleting a board says what its screens show next. */
@@ -1222,7 +1228,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
 
     case "spl:deleteHistory": {
       const key = p.serviceKey as string;
-      return del<T>(`/api/spl/history/${encodeURIComponent(key)}`);
+      return historyChange<T>(`/api/spl/history/${encodeURIComponent(key)}`);
     }
 
     case "attendance:getHistoryCurrent":
@@ -1238,7 +1244,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
 
     case "attendance:deleteHistory": {
       const key = p.serviceKey as string;
-      return del<T>(`/api/attendance/history/${encodeURIComponent(key)}`);
+      return historyChange<T>(`/api/attendance/history/${encodeURIComponent(key)}`);
     }
 
     case "serviceTimeline:getCurrent":
@@ -1254,7 +1260,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
 
     case "serviceTimeline:delete": {
       const key = p.serviceKey as string;
-      return del<T>(`/api/service-timeline/${encodeURIComponent(key)}`);
+      return historyChange<T>(`/api/service-timeline/${encodeURIComponent(key)}`);
     }
 
     case "serviceTimeline:resetPacing":
@@ -1315,7 +1321,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
         baptismItemId: p.baptismItemId,
       });
     case "baptism:rebuild":
-      return post<T>("/api/baptism/rebuild", { serviceKey: p.serviceKey });
+      return historyChange<T>("/api/baptism/rebuild", { serviceKey: p.serviceKey });
 
     case "spl:series":
       return apiFetch<T>(
@@ -1728,22 +1734,22 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { groups: p.groups });
 
     case "history:editWindow":
-      return post<T>("/api/history/window", p);
+      return historyChange<T>("/api/history/window", p);
 
     case "history:recalcAttendance":
-      return post<T>("/api/history/recalc", p);
+      return historyChange<T>("/api/history/recalc", p);
 
     case "history:rebuild":
-      return post<T>("/api/history/rebuild", p);
+      return historyChange<T>("/api/history/rebuild", p);
 
     case "history:setItemCounted":
-      return post<T>("/api/history/item-counted", p);
+      return historyChange<T>("/api/history/item-counted", p);
 
     case "history:setItemTimes":
-      return post<T>("/api/history/item-times", p);
+      return historyChange<T>("/api/history/item-times", p);
 
     case "history:merge":
-      return post<T>("/api/history/merge", p);
+      return historyChange<T>("/api/history/merge", p);
 
     case "layout:uploadImage":
       return post<T>("/api/layout-images", { dataUrl: p.dataUrl });

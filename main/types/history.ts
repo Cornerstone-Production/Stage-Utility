@@ -3,6 +3,9 @@
 // The three per-service records — SPL, attendance, timeline — that survive a
 // restart, keyed alike so they line up per service occurrence.
 
+/** How long the browser waits for a History change or an archive import, which wait their turn on the server. */
+export const HISTORY_ANSWER_MS = 300_000;
+
 export interface SplMetricStat {
   max: number | null;
   /** Arithmetic mean of the dB readings. WRONG for sound levels — decibels are
