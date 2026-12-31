@@ -36,6 +36,9 @@ const ROWS: Row[] = [
   { name: "form body", input: `client_id=a&client_secret=${SECRET}&grant_type=refresh_token`, expected: "client_id=a&client_secret=<redacted>&grant_type=refresh_token", secrets: [SECRET] },
   { name: "form value after =, a login scheme before it", input: `authorization=Bearer ${SECRET} sent`, expected: "authorization=Bearer <redacted> sent", secrets: [SECRET] },
   { name: "form value in quotes, with a space", input: `password="S3 CRET" port=4455`, expected: 'password="<redacted>" port=4455', secrets: ["S3", "CRET"] },
+  { name: "form value, a cookie of several pairs", input: `cookie=a=${SECRET}1; b=${SECRET}2`, expected: "cookie=<redacted>", secrets: [SECRET] },
+  { name: "form value, a Digest login", input: `Authorization=Digest username="u", response="${SECRET}"\nnext`, expected: "Authorization=<redacted>\nnext", secrets: [SECRET] },
+  { name: "form value, a word after it that is prose", input: `authorization=token rejected by example.com`, expected: "authorization=<redacted> rejected by example.com", secrets: [] },
   { name: "form value, spaces around the =", input: `client_secret = ${SECRET} port = 4455`, expected: "client_secret = <redacted> port = 4455", secrets: [SECRET] },
   { name: "form value, spaces around the =, in quotes", input: `api_key = "S3 CRET" # console`, expected: 'api_key = "<redacted>" # console', secrets: ["S3", "CRET"] },
   { name: "git://", input: `git://user:${SECRET}@example.com/r`, expected: "git://example.com/r", secrets: [SECRET] },
@@ -105,6 +108,7 @@ const ROWS: Row[] = [
   { name: "query value", input: `GET https://example.com/live?token=${SECRET}&fps=30 failed: 403`, expected: "GET https://example.com/live?token=<redacted>&fps=30 failed: 403", secrets: [SECRET] },
   { name: "query value before a URL with a credential", input: `token=${SECRET}1 for https://u:${SECRET}2@example.com/x`, expected: "token=<redacted> for https://example.com/x", secrets: [SECRET] },
   { name: "query value containing @: the URL rule and the name's both apply", input: "https://example.com/live?password=S3@CRET&fps=30 failed: 403", expected: "https://<redacted>&fps=30 failed: 403", secrets: ["S3", "CRET"] },
+  { name: "query value containing a space, another pair after it", input: "srt://example.com:9000?passphrase=S3 CRET words&latency=200 failed", expected: "srt://example.com:9000?passphrase=<redacted>&latency=200 failed", secrets: ["S3", "CRET", "words"] },
   { name: "query value containing quotes, brackets and #", input: `https://example.com/live?token=S3'(x)#CRET failed`, expected: "https://example.com/live?token=<redacted> failed", secrets: ["S3", "CRET"] },
   { name: "query value inside parentheses, then a full stop", input: `(see https://example.com/live?token=${SECRET}).`, expected: "(see https://example.com/live?token=<redacted>).", secrets: [SECRET] },
   { name: "query value inside quotes", input: `open 'https://example.com/live?access_token=${SECRET}': 403`, expected: "open 'https://example.com/live?access_token=<redacted>': 403", secrets: [SECRET] },
@@ -347,6 +351,7 @@ test("withoutCredentials, scrub: 1 MB of adversarial text in well under 500 ms e
     "GITHUB_TOKEN=".repeat(MB / 13), '"cookie":a'.repeat(MB / 10), 
     "token%3Da%26".repeat(MB / 12), "token%3D".repeat(MB / 8), "token = ".repeat(MB / 8), "token" + " ".repeat(MB) + "=", "streamid=publish:a:b:".repeat(MB / 21), '"cookie","'.repeat(MB / 10), 
     '"cookie":[\n"a",'.repeat(MB / 15), '"cookie":["' + '",\n"'.repeat(MB / 5), 
+    "cookie=".repeat(MB / 7), "cookie=a=;".repeat(MB / 10), "authorization=digest ".repeat(MB / 21), "?token=a ".repeat(MB / 9), "&token=a b" + "&".repeat(MB), 
     "\\".repeat(MB), "/" + "\\".repeat(MB), "\\/".repeat(MB / 2), "\\/\\/a@b".repeat(MB / 7), "https:/".repeat(MB / 7), "https:\\/\\/h" + "\\".repeat(MB), "a@b\\".repeat(MB / 4), "token" + "\\".repeat(MB)];
   for (const text of inputs) {
     for (const [fn, f] of [["withoutCredentials", withoutCredentials], ["scrub", (x: string) => scrub(x, 100_000)]] as const) {

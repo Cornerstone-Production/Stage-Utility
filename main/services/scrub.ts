@@ -354,6 +354,11 @@ const bareReach = (plain: string): "none" | "word" | "line" => (LINE_NAME.test(p
  *  quote (3). Then an opening quote (5) and its backslashes (4), and a login scheme (6), kept,
  *  the one word after it is not. */
 const VALUE_START = /(?:(\\*["'`])?[ \t]*:[ \t]*|(=|[ \t]+=(?![=>])[ \t]*|%(?:25)*3D)|(\\*["'`])[ \t]*,[ \t]*(?=\\*["'`]))(?:(\\*)(["'`]))?((?:(?:x-)?bearer|basic)[ \t]+)?/iy;
+/** What a value after `=` starts with when it is several words: a cookie and the next one, or a
+ *  login scheme and a word with a digit or a `=` in it (`authorization=token rejected` is prose). */
+const SEVERAL_WORDS = /(?:digest|hawk|key|negotiate|ntlm|oauth|signature|token|aws4-hmac-sha256)[ \t]+[^\s0-9=]*[0-9=]|[^\s=;&"'`]+=[^\s;&"'`]*;[ \t]/iy;
+/** The rest of a query value with a space in it, which the next pair's `&name=` shows. */
+const QUERY_REST = /[ \t][^&?='"`\r\n]*(?=&[A-Za-z0-9_-]+=)/y;
 /** An SRT stream id's `publish:<path>:<user>:` or `read:`, before the password. */
 const STREAMID_LOGIN = /=(?:publish|read)(?:(?::|%3A)[^:&;\s'"%]*){2}(?::|%3A)/iy;
 /** The next item of a JSON list: one in quotes, on this line or the next, or a bare one on this. */
@@ -447,11 +452,12 @@ function namedCuts(text: string): Cut[] {
     else if (nameQuote && text[from] === "[") to = listEnd(text, from);
     else if (nameQuote) {
       if (from >= inJson) to = inJson = endOf(BARE_JSON, text, from);
-    } else if (!scheme && bare === "line" && !equals) to = endOf(LINE, text, from);
+    } else if (!scheme && bare === "line" && (!equals || (from >= inWord && endOf(SEVERAL_WORDS, text, from) !== -1))) to = endOf(LINE, text, from);
     else if (equals?.[0] === "%") {
       if (from >= inEncoded) to = inEncoded = wordEnd(text, from, false, ENCODED_WORD);
     } else if (from >= inWord && (equals || bare !== "none")) {
       to = wordEnd(text, from, plain === "xaccesstoken");
+      if (equals && where === "query" && to > from) to = Math.max(to, endOf(QUERY_REST, text, to));
       inWord = to;
     }
     if (listed) {
