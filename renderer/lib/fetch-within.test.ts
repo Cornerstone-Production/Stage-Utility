@@ -75,6 +75,7 @@ describe("the requests with a longer limit", () => {
   // Each waits its turn on the server, behind an archive export or import.
   const changes: [Parameters<typeof invoke>[0], string][] = [
     ["attendance:deleteHistory", "DELETE /api/attendance/history/k"],
+    ["backup:runNow", "POST /api/backup/run"],
     ["baptism:rebuild", "POST /api/baptism/rebuild"],
     ["history:editWindow", "POST /api/history/window"],
     ["history:merge", "POST /api/history/merge"],
@@ -85,7 +86,7 @@ describe("the requests with a longer limit", () => {
     ["serviceTimeline:delete", "DELETE /api/service-timeline/k"],
     ["spl:deleteHistory", "DELETE /api/spl/history/k"],
   ];
-  test("each History change has five minutes, and a write that is not one has fifteen seconds", async (t) => {
+  test("each History change, and a backup, has five minutes, and a write that is not one has fifteen seconds", async (t) => {
     const armed = limits(t);
     fakeNetwork({ ...Object.fromEntries(changes.map(([, route]) => [route, () => ({})])), "POST /api/history/milestones": () => ({}) }, t);
     for (const [channel, route] of changes) {

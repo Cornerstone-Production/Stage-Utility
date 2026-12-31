@@ -1410,7 +1410,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return post<T>("/api/backup/schedule", p);
 
     case "backup:runNow":
-      return post<T>("/api/backup/run", {});
+      return historyChange<T>("/api/backup/run", {}); // the archive in it waits its turn with them
 
     case "config:listSnapshots":
       return apiFetch<T>("/api/config/snapshots");
