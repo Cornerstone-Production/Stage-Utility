@@ -18,12 +18,15 @@ import { errnoCode, errorMessage, isNotFound } from "../errors.js";
 import { fileExists } from "../file-exists.js";
 import { parseJson } from "../parse-json.js";
 import { isRecord } from "../../types/is-record.js";
+import { alreadyInSentence } from "../merge-stopped-words.js";
+import { Refused } from "../refused.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { armTimeout, cleared, ioTurn, settles } from "../timers.js";
-import { atomicWrite } from "../write-queue.js";
+import { atomicWrite, isWriteTempName, syncDirectory } from "../write-queue.js";
 import { archiveRoot, exitRowsFile, serviceDirName, serviceDirPath } from "./archive-paths.js";
-import { ARCHIVE_SOURCES, readArchiveRows, rolledFiles, rowsByTime, type ArchiveRow } from "./archive-rows.js";
+import { ARCHIVE_SOURCES, filesAlreadyIn, readArchiveRows, rolledFiles, rollIndex, type ArchiveRow } from "./archive-rows.js";
 import { CsvAppender, MAX_ROLL } from "./csv-appender.js";
+import { markOf, setMark, type MergeMark } from "./merge-marks.js";
 import { canonicalJson } from "../canonical-json.js";
 import { cellsUnder, encodeRow, parseRows } from "../csv.js";
 
@@ -139,7 +142,7 @@ export interface ExitRowsRecovery {
  *
  * - `open`: it is reading, or between files. Nothing of it is on disk that a
  *   released row could race, so it can be stopped here and its rows written.
- * - `writing`: it is replacing a file it read, or removing a folder. A row
+ * - `writing`: it is replacing a file, moving one in, or removing a folder. A row
  *   written now could be replaced by the pending rename or deleted with the
  *   folder, so rows wait, however many.
  * - `through`: the merge's files are in place. Rows are written at once, a
@@ -205,22 +208,38 @@ export class HoldStoppedError extends Error {
 }
 
 /**
- * A merge that stopped after some of the source's rows had moved (mergeInto):
- * `moved` are in the target alone, `inBoth` is in the target and still in the
- * source, `notMoved` are in the source alone. Its message is the cause's; the
- * caller tells the operator.
+ * One merge as mergeInto runs it, kept by its caller: what it has moved is known
+ * even when the answer comes from the hold (a stop on the way out) and not from it.
  */
-export class MergeStoppedPartWayError extends Error {
+export class MergeRun {
+  /** The merge is marked started (merge-marks.ts), so it is part-way until it has finished. */
+  marked = false;
+  /** Every file this run is to move. */
+  plan: FileMove[] = [];
   constructor(
-    readonly moved: string[],
-    readonly inBoth: string | null,
-    readonly notMoved: string[],
-    cause: unknown,
-  ) {
-    super(errorMessage(cause), { cause });
-    this.name = "MergeStoppedPartWayError";
+    /** An earlier run of this same merge stopped part-way. */
+    readonly again = false,
+    /** Source and target as a refusal names them. */
+    readonly names?: readonly [string, string],
+  ) {}
+
+  /** The kinds this run moved whole, and those with a file still to move. */
+  kinds(): { moved: string[]; notMoved: string[] } {
+    const kinds = (files: FileMove[]) => [...new Set(files.map((f) => f.base))];
+    const notMoved = kinds(this.plan.filter((f) => !f.moved));
+    return { moved: kinds(this.plan).filter((k) => !notMoved.includes(k)), notMoved };
   }
 }
+
+interface FileMove {
+  base: string;
+  from: string;
+  to: string;
+  moved: boolean;
+}
+
+/** Where the files a merge brings in start: a recorder numbers its own from 1 and never gets there, so two servers' files of one name are one file. */
+const FIRST_MERGED = 101;
 
 /** What a stopped merge says to the operator, and the [archive] line with it. */
 export const MERGE_STOPPED =
@@ -242,9 +261,9 @@ export const MERGE_STOPPED =
  *   starts (HISTORY_BUSY, 409), nothing touched. A minute under the browser's
  *   give-up, for the change itself once it starts.
  * - mergeStartMs: from when a merge reaches the front of that queue to its
- *   first write. Longer, and it stops (MERGE_STOPPED, 503). A merge of two 12-hour
- *   services takes about 0.3 s on an SSD and an estimated 2 to 4 s on a
- *   Raspberry Pi's SD card, of which the part before the first write is about half.
+ *   first write. Longer, and it stops (MERGE_STOPPED, 503). Two 12-hour services
+ *   take a few ms to there on an SSD and an estimated second on a Raspberry Pi's SD
+ *   card; several times that when their rows have to be compared (filesAlreadyIn).
  * - importServiceMs: from when an import takes one service's folder. Checked
  *   between that service's files, so files already written stay written. About
  *   ten times the slowest healthy service estimated on an SD card (a 12-hour
@@ -1167,76 +1186,62 @@ class SampleArchive {
   }
 
   /**
-   * Move one service's raw rows into another's, then remove the source. The
-   * archive is the source of truth (a restart rebuilds from it), so merging only
-   * the derived records would be undone.
+   * Move one service's raw files into another's folder, each with one rename under
+   * a new number (`spl.csv` becomes `spl.101.csv`), then remove the emptied folder.
+   * The archive is the source of truth (a restart rebuilds from it), so merging
+   * only the derived records would be undone. No row is rewritten: a file is in one
+   * folder or the other, so run again after a stop it moves what is still in the
+   * source's, and every row is there once.
    *
-   * Rewrites the target's `base.csv` with its own rows and the source's, sorted
-   * by time over the union header. The target's rolled files are left as they
-   * are: every reader sorts by time, and a rewrite that folded them in had to
-   * delete them after, and doubled every row of one it could not. Every file
-   * is read before the first write. Both folders are held throughout; rows
-   * recorded for the source meanwhile are written into the target. Returns rows
-   * moved per source. Throws to the operator.
-   *
-   * The source's files for a source are removed as soon as the target's file
-   * holding their rows is in place and synced, before the next source is
-   * written. A merge stopped part-way and run again then finds only what had
-   * not moved. Only the files it read: one written beside them on the way out
-   * (settleForExit) holds rows it never read, and stays for that next run.
+   * Every read, refusal and new name comes before the first write. From then until
+   * the source's folder is gone it cannot be stopped (HoldPhase), and both folders
+   * are held; rows recorded for the source meanwhile are written into the target.
+   * Returns each move, as `spl.csv to spl.101.csv`. Throws to the operator.
    */
-  async mergeInto(source: ServiceCtx, target: ServiceCtx): Promise<Record<string, number>> {
+  async mergeInto(source: ServiceCtx, target: ServiceCtx, run = new MergeRun()): Promise<string[]> {
     const srcDir = serviceDirPath(source.serviceKey, source.serviceDate);
     const tgtDir = serviceDirPath(target.serviceKey, target.serviceDate);
-    if (srcDir === tgtDir) return {};
+    if (srcDir === tgtDir) return [];
     const srcFolder = path.basename(srcDir);
-    const moved: Record<string, number> = {};
-    // A source whose rows are in the target and still in the source: a retry would add them again.
-    let inBoth: string | null = null;
-    const plan: { base: string; srcFiles: string[]; srcRows: ArchiveRow[]; tgtRows: ArchiveRow[] }[] = [];
-    return this.withHold([srcFolder, path.basename(tgtDir)], async () => {
-      for (const base of ARCHIVE_SOURCES) {
-        const srcFiles = await rolledFiles(srcDir, base);
-        const srcRows = await readArchiveRows(srcDir, base, (name) => srcFiles.includes(name));
-        if (!srcRows || srcRows.length === 0) continue;
-        // Every target file reads, or nothing is written; base.csv is the one it rewrites.
-        const tgtRows = (await readArchiveRows(tgtDir, base, (name) => name === `${base}.csv`)) ?? [];
-        plan.push({ base, srcFiles, srcRows, tgtRows });
-      }
+    const tgtFolder = path.basename(tgtDir);
+    return this.withHold([srcFolder, tgtFolder], async () => {
+      run.plan = await planMoves(srcDir, tgtDir, run, run.names ?? [source.serviceKey, target.serviceKey]);
+      // The last point it can stop with nothing written, its mark included (see HoldPhase).
+      this.beginWrite(srcDir);
+      let was: MergeMark | undefined;
+      try {
+        if (!run.again) await setMark(source.serviceKey, (m) => ((was = m), markOf(source, target, "started")));
+        run.marked = true;
+        if (run.plan.length > 0 && (await fs.mkdir(tgtDir, { recursive: true }))) await syncDirectory(archiveRoot());
+        for (const file of run.plan) {
+          this.beginWrite(file.to);
+          await fs.rename(file.from, file.to).catch((err: unknown) => {
+            throw new Error(`${path.basename(file.from)} in archive folder ${srcFolder} could not be moved (${errnoCode(err) ?? "error"}).`, { cause: err });
+          });
+          file.moved = true;
+        }
+        // The new names first: a power cut between the two leaves both, never neither.
+        for (const dir of [tgtDir, srcDir]) if (await taken(dir)) await syncDirectory(dir);
 
-      for (const { base, srcFiles, srcRows, tgtRows } of plan) {
-        const all = rowsByTime([...tgtRows, ...srcRows]);
-        const header = unionHeader(all);
-        await fs.mkdir(tgtDir, { recursive: true });
-        const body = [encodeRow(header), ...all.map((r) => encodeRow(header.map((h) => r[h] ?? "")))].join("");
-        const file = path.join(tgtDir, `${base}.csv`);
-        // The last point it can stop with nothing written (see HoldPhase).
-        this.beginWrite(file);
-        await atomicWrite(file, body).catch(async (err: unknown) => {
-          // Renamed into place and the sync after it failed: in the target, not known to be on disk.
-          // A target that cannot be read back may hold them too: said so, never "not moved".
-          const now = await fs.readFile(file, "utf8").catch((e: unknown) => (isNotFound(e) ? "" : null));
-          if (now === null || now === body) inBoth = base;
-          throw err;
-        });
-        moved[base] = srcRows.length;
-        // Its rows are in the target for good: the source's copy goes now.
-        inBoth = base;
-        for (const name of srcFiles) await fs.rm(path.join(srcDir, name), { force: true });
-        inBoth = null;
+        this.beginRemove(srcFolder, target);
+        await removeEmptied(srcDir, tgtFolder);
+        // Gone: what waits for it now belongs to the target, and must not recreate it.
+        const src = this.holds.get(srcFolder);
+        if (src) src.movedTo = target;
+        await this.rewriteManifest(target, tgtDir);
+      } catch (err) {
+        // A rename can land and still fail, so the folder is asked; one that cannot be told counts as moved.
+        for (const file of run.plan) file.moved ||= !(await taken(file.from).catch(() => false));
+        // Every file is still in the source's folder: nothing to finish, so nothing stays locked.
+        if (!run.again && run.plan.every((file) => !file.moved)) {
+          run.marked = false;
+          await setMark(source.serviceKey, () => was).catch((e: unknown) =>
+            console.warn(`[archive] merge ${scrub(srcFolder)} -> ${scrub(tgtFolder)}: moved nothing, but its mark could not be taken off, so press Merge again: ${scrubCause(errorMessage(e))}`),
+          );
+        }
+        throw err;
       }
-
-      this.beginRemove(srcFolder, target);
-      await fs.rm(srcDir, { recursive: true, force: true });
-      // Gone: what waits for it now belongs to the target, and must not recreate it.
-      const src = this.holds.get(srcFolder);
-      if (src) src.movedTo = target;
-      await this.rewriteManifest(target, tgtDir);
-      return moved;
-    }).catch((err: unknown) => {
-      const done = Object.keys(moved).filter((b) => b !== inBoth);
-      if ((done.length === 0 && !inBoth) || err instanceof HoldStoppedError) throw err;
-      throw new MergeStoppedPartWayError(done, inBoth, plan.map((p) => p.base).filter((b) => !(b in moved) && b !== inBoth), err);
+      return run.plan.map((f) => `${path.basename(f.from)} to ${path.basename(f.to)}`);
     });
   }
 
@@ -1357,12 +1362,56 @@ async function appendBeside(beside: Beside, rows: ParkedRow[]): Promise<void> {
   }
 }
 
-/** Every column across the rows, `at` first, then first-seen order. */
-function unionHeader(rows: ArchiveRow[]): string[] {
-  const seen = new Set<string>();
-  for (const r of rows) for (const k of Object.keys(r)) seen.add(k);
-  seen.delete("at");
-  return ["at", ...seen];
+/**
+ * Every raw file in `srcDir` and its new name in `tgtDir`: past the highest number
+ * there, and FIRST_MERGED at least. Reads every file of both first, so one that
+ * cannot be read refuses the merge, and refuses a file whose rows the target holds
+ * already. A run after a stop skips that: every file was checked by the first, and
+ * a refusal now would leave both services locked.
+ */
+async function planMoves(srcDir: string, tgtDir: string, run: MergeRun, [from, into]: readonly [string, string]): Promise<FileMove[]> {
+  const plan: FileMove[] = [];
+  const already = new Map<string, string[]>();
+  for (const base of ARCHIVE_SOURCES) {
+    const files = await rolledFiles(srcDir, base);
+    if (files.length === 0) continue;
+    const names = run.again ? [] : await filesAlreadyIn(srcDir, tgtDir, base);
+    if (names.length > 0) already.set(base, names);
+    let n = Math.max(FIRST_MERGED - 1, ...(await rolledFiles(tgtDir, base)).map((name) => rollIndex(name, base)));
+    for (const name of files) {
+      let to: string;
+      do {
+        if (++n > MAX_ROLL) throw new Refused(`"${into}" has no file number left for ${name} of "${from}": a recording holds ${MAX_ROLL} files of a kind at most. Nothing was changed.`, 409);
+        to = path.join(tgtDir, `${base}.${n}.csv`);
+        // A rename replaces what is there, and SPL.101.CSV is spl.101.csv on some disks.
+      } while (await taken(to));
+      plan.push({ base, from: path.join(srcDir, name), to, moved: false });
+    }
+  }
+  if (already.size > 0) {
+    console.warn(
+      `[archive] merge ${scrub(path.basename(srcDir))} -> ${scrub(path.basename(tgtDir))} was refused: every row of ` +
+        `${scrub([...already.values()].flat().join(", "))} in ${scrub(path.basename(srcDir))} is in the target already. Nothing was changed.`,
+    );
+    throw new Refused(alreadyInSentence(from, into, [...already.keys()]), 409);
+  }
+  return plan;
 }
+
+/** Remove a merged-away service's folder: its manifest and dead scratch files, then the folder. Anything else in it stays, and is named. */
+async function removeEmptied(dir: string, into: string): Promise<void> {
+  if (!(await taken(dir))) return;
+  const stays: string[] = [];
+  for (const name of await fs.readdir(dir)) {
+    if (name === "manifest.json" || isWriteTempName(name)) await fs.rm(path.join(dir, name), { force: true });
+    else stays.push(name);
+  }
+  if (stays.length === 0) await fs.rmdir(dir);
+  else console.warn(`[archive] merge ${scrub(path.basename(dir))} -> ${scrub(into)}: left its folder in place, as it holds ${scrub(stays.join(", "))}`);
+}
+
+/** Whether anything is at this path, by any spelling the disk takes for it. Throws when that cannot be told. */
+const taken = (file: string): Promise<boolean> =>
+  fs.lstat(file).then(() => true, (err: unknown) => (isNotFound(err) ? false : Promise.reject(err)));
 
 export const sampleArchive = new SampleArchive();

@@ -73,11 +73,11 @@ const isKindList = (v: unknown): v is string[] => Array.isArray(v) && v.every((k
 export function mergeStoppedNotice(err: ApiError, list: readonly ServiceTimeline[] | null, from: string, into: string): string {
   const body = err.body ?? {};
   const [a, t] = [from, into].map((key) => list?.find((s) => s.serviceKey === key));
-  const { moved, inBoth, notMoved, cause } = body;
-  if (!a || !t || !isKindList(moved) || !isKindList(inBoth) || !isKindList(notMoved) || typeof cause !== "string") return errorMessage(err);
+  const { moved, notMoved, cause } = body;
+  if (!a || !t || !isKindList(moved) || !isKindList(notMoved) || typeof cause !== "string") return errorMessage(err);
   let [aName, tName] = [recordingName(a), recordingName(t)];
   if (aName === tName && startsAt(a) && startsAt(t)) [aName, tName] = [`${aName} · ${startsAt(a)}`, `${tName} · ${startsAt(t)}`];
-  const said = mergeStoppedSentence(aName, tName, { moved, inBoth, notMoved });
+  const said = mergeStoppedSentence(aName, tName, { moved, notMoved });
   return said ? `${said} ${cause}` : errorMessage(err);
 }
 

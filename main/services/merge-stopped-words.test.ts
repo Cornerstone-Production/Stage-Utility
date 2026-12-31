@@ -4,33 +4,36 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { mergeStoppedSentence } from "./merge-stopped-words.js";
+import { alreadyInSentence, mergeStoppedSentence } from "./merge-stopped-words.js";
 
 test("some kinds moved and a retry is clean", () => {
   assert.equal(
-    mergeStoppedSentence("A", "T", { moved: ["spl", "attendance"], inBoth: [], notMoved: ["events", "baptism"] }),
+    mergeStoppedSentence("A", "T", { moved: ["spl", "attendance"], notMoved: ["events", "baptism"] }),
     'The merge of "A" into "T" stopped part-way. Moved to "T": the sound levels and the attendance counts. Not moved yet: the item timings and the baptism timings. Press Merge again to finish it.',
   );
 });
 
 test("every kind moved and only the folder is left", () => {
   assert.equal(
-    mergeStoppedSentence("A", "T", { moved: ["spl", "attendance", "events", "baptism"], inBoth: [], notMoved: [] }),
+    mergeStoppedSentence("A", "T", { moved: ["spl", "attendance", "events", "baptism"], notMoved: [] }),
     'The merge of "A" into "T" stopped before it finished: everything recorded had moved to "T". Press Merge again to finish it.',
   );
 });
 
-test("a kind in both folders, with and without kinds moved before it", () => {
+test("nothing had moved whole: it says only what is left", () => {
   assert.equal(
-    mergeStoppedSentence("A", "T", { moved: ["spl", "attendance"], inBoth: ["events"], notMoved: ["baptism"] }),
-    'The merge of "A" into "T" stopped part-way. Moved to "T": the sound levels and the attendance counts. In both: the item timings. Not moved yet: the baptism timings. Pressing Merge again finishes it but counts some or all of the item timings twice.',
+    mergeStoppedSentence("A", "T", { moved: [], notMoved: ["spl", "attendance"] }),
+    'The merge of "A" into "T" stopped part-way. Not moved yet: the sound levels and the attendance counts. Press Merge again to finish it.',
   );
+});
+
+test("a merge refused as everything of these kinds is in the target already", () => {
   assert.equal(
-    mergeStoppedSentence("A", "T", { moved: [], inBoth: ["spl"], notMoved: ["attendance", "events", "baptism"] }),
-    'The merge of "A" into "T" stopped part-way. In both: the sound levels. Not moved yet: the attendance counts, the item timings and the baptism timings. Pressing Merge again finishes it but counts some or all of the sound levels twice.',
+    alreadyInSentence("A", "T", ["spl", "attendance", "events"]),
+    'Every sound reading, attendance count and item timing in "A" is already in "T". An earlier merge may have stopped part-way, or "A" came back from an archive. Nothing was changed; see the log.',
   );
 });
 
 test("a kind it does not know gives no sentence rather than one with a hole", () => {
-  assert.equal(mergeStoppedSentence("A", "T", { moved: ["spl", "video"], inBoth: [], notMoved: [] }), null);
+  assert.equal(mergeStoppedSentence("A", "T", { moved: ["spl", "video"], notMoved: [] }), null);
 });

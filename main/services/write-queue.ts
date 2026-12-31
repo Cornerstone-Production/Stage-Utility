@@ -156,7 +156,7 @@ const DIR_OPEN_REFUSED = new Set(["EACCES", "EPERM"]);
  * be flushed is said on [atomic-write], once per code, and does not fail the
  * write, which has landed. Any other failure (EIO: the card) is thrown.
  */
-async function syncDirectory(dir: string): Promise<void> {
+export async function syncDirectory(dir: string): Promise<void> {
   if (process.platform === "win32") return;
   let fh: fs.FileHandle;
   try {

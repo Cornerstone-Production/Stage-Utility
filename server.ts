@@ -61,6 +61,7 @@ import { EncryptionKeyUnavailable, ensureEncryptionKey } from "./main/services/e
 import { SYSTEM_DATA_DIRS, wrongDataDirWarning } from "./main/services/port-holder.js";
 import { deviceManager } from "./main/services/device-manager.js";
 import { baptismTimerService } from "./main/services/baptism-timer-service.js";
+import { sayPartWayMerges } from "./main/services/archive/merge-marks.js";
 import { sampleArchive } from "./main/services/archive/sample-archive.js";
 import { exitOnSignals } from "./main/services/shutdown.js";
 import { messagesService } from "./main/services/messages-service.js";
@@ -139,6 +140,8 @@ await configSnapshot.checkOnDisk().catch((err) => console.error("[config-snapsho
 // way, which is why a failure of the recovery itself is logged here, as the
 // config check's is above.
 await sampleArchive.recoverExitRows().catch((err) => console.error("[archive] recovering the rows left from the last shutdown failed:", scrubError(err)));
+// A History merge a stop left part-way: said, and what nobody can finish is settled.
+await sayPartWayMerges().catch((err) => console.error("[archive] could not tell whether a History merge is part-way:", scrubError(err)));
 
 console.log("[server] initialising services...");
 await streamStartStore.init();

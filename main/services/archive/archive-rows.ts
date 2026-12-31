@@ -27,20 +27,14 @@ export type ArchiveRow = Record<string, string>;
  * rebuild from" (leave the stored record alone) from "recorded, but empty".
  *
  * Throws a StoreReadError for a file that is there and cannot be read, rather
- * than answering from the rest: a merge removes the source directory after
- * moving what this returned.
- *
- * `rowsOf` keeps only the rows of the files it names, every file still read:
- * a merge rewrites the target's `base.csv` alone, and writes nothing unless
- * each of the target's files reads.
+ * than answering from the rest: a rebuild would replace a record with less.
  */
-export async function readArchiveRows(dir: string, base: string, rowsOf: (name: string) => boolean = () => true): Promise<ArchiveRow[] | null> {
+export async function readArchiveRows(dir: string, base: string): Promise<ArchiveRow[] | null> {
   const out: ArchiveRow[] = [];
   let found = false;
   // Every rolled file that is there, not a walk that stops at the first
   // missing number: a gap (`spl.csv` absent while `spl.2.csv` exists, or a
-  // file the appender passed over) must not hide the rows after it, or a
-  // merge would delete them with the source directory.
+  // file the appender passed over) must not hide the rows after it.
   for (const name of await rolledFiles(dir, base)) {
     let text: string;
     try {
@@ -50,7 +44,6 @@ export async function readArchiveRows(dir: string, base: string, rowsOf: (name: 
       throw unreadableArchiveFile(dir, name, err);
     }
     found = true;
-    if (!rowsOf(name)) continue;
     // A loop, not push(...rows): a spread passes one argument per row, and a
     // file of about 120,000 rows overflows the stack.
     for (const row of archiveFileRows(text)) out.push(row);
@@ -107,8 +100,8 @@ async function rowCounts(texts: string[]): Promise<Map<string, number>> {
  * The rows of one raw file's text, keyed by its header; none for a file with
  * no rows. Keyed by the file's own column names, so a row has no prototype for
  * one to reach, and every column is kept, __proto__ and constructor included:
- * a history merge writes the target's file back from these rows and then
- * deletes the source, so a column left out here was gone from disk. What turns
+ * a merge import writes this server's file back from its rows, so a column left
+ * out here would be gone from disk. What turns
  * a column into a key of a stored record decides for itself (rebuildSplItems
  * passes those two names over: an import refuses a record holding either).
  */
@@ -160,7 +153,7 @@ export function readableStamp(at: string | undefined): string | null {
 
 /** The rolled filenames actually present for one source, in roll order. Throws
  *  a StoreReadError when the directory is there and cannot be listed: a merge
- *  removes what this names, so it must not answer "none". */
+ *  moves what this names, so it must not answer "none". */
 export async function rolledFiles(dir: string, base: string): Promise<string[]> {
   let names: string[];
   try {
@@ -175,7 +168,8 @@ export async function rolledFiles(dir: string, base: string): Promise<string[]> 
     .sort((a, b) => rollIndex(a, base) - rollIndex(b, base));
 }
 
-function rollIndex(name: string, base: string): number {
+/** A raw file's number: `spl.csv` is 1, `spl.101.csv` is 101. */
+export function rollIndex(name: string, base: string): number {
   if (name === `${base}.csv`) return 1;
   return Number(name.slice(base.length + 1, -4)) || 0;
 }

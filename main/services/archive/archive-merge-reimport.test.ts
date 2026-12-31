@@ -1,11 +1,13 @@
-// An archive import that merges into a service this server recorded must not add
-// rows the server already holds, whatever a History merge did to them since: a row
-// an older build glued onto a torn line is cut to the header's width by the merge,
-// and re-importing the archive from before that merge counted the cut row as new.
+// Archives and History merges meeting. An import into a service this server recorded
+// must not add rows it already holds, whatever a History merge did to them since; and a
+// merged service, or one exported half-merged, arrives elsewhere with every row once.
+//
+// What an import does with a service this server merged AWAY is not here: it comes back.
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { test } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { splRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
@@ -14,6 +16,10 @@ const { buildArchive, importArchive } = await import("./archive-bundle.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
 const { sampleArchive } = await import("./sample-archive.js");
 const { parseRows } = await import("../csv.js");
+const { readArchiveRows } = await import("./archive-rows.js");
+const M = await import("../fixtures/merge-pair.js");
+const { attendanceStore } = await import("../attendance-store.js");
+const { serviceTimelineStore } = await import("../service-timeline-store.js");
 
 const record = (serviceKey: string, serviceDate: string, planTitle = "Plan") =>
   splRecord({ serviceKey, serviceDate, planTitle, startedAt: `${serviceDate}T09:00:00.000Z`, endedAt: `${serviceDate}T10:15:00.000Z`, items: [] });
@@ -47,10 +53,60 @@ test("after a History merge, re-importing the archive from before it adds no row
   await sampleArchive.mergeInto({ serviceKey: S, serviceDate: d }, { serviceKey: T, serviceDate: d });
   await splHistoryStore.delete(S);
   await splHistoryStore.upsert(record(T, d, "Merged"));
-  const before = parseRows(await fs.readFile(path.join(tDir, "spl.csv"), "utf8")).length - 1;
+  const before = (await readArchiveRows(tDir, "spl"))!.length;
   const res = await importArchive(zip, { mode: "merge" });
   assert.ok(res, "the import answered");
-  const after = parseRows(await fs.readFile(path.join(tDir, "spl.csv"), "utf8")).length - 1;
+  const after = (await readArchiveRows(tDir, "spl"))!.length;
   assert.equal(after, before, "re-importing the archive from before the merge added rows to the merged service");
   assert.equal(after, 4);
+});
+
+/** This machine as one that never had these services. */
+async function forget(...keys: string[]) {
+  for (const key of keys) {
+    for (const store of [attendanceStore, splHistoryStore, serviceTimelineStore]) await store.delete(key);
+    await fs.rm(M.dirOf(key), { recursive: true, force: true });
+  }
+}
+
+// Two servers recorded T, and one of them merged A into it. A merged-in file numbered as
+// a recorder numbers its own would meet the other server's file of that name, with other
+// columns, and the archive was refused whole.
+test("a merged service imported where another server recorded it too, with a second file of its own: every row of both once", async (t) => {
+  recordConsole(t);
+  await M.recorded("2t", 0);
+  await M.recorded("2a", 20);
+  await fs.rm(path.join(M.dirOf("2t"), "spl.2.csv")); // this server's T never rolled
+  assert.equal((await M.merge("2a", "2t")).status, 200);
+  const merged = await M.rowsIn("2t");
+  const zip = await buildArchive();
+  await forget("2t");
+  await M.recorded("2t", 60, { title: "The other server", raw: { "spl.csv": `at,itemId,item,dbA\n${M.at(61)},o,x,1\n`, "spl.2.csv": `at,dbQ\n${M.at(62)},2\n` } });
+  const own = await M.rowsIn("2t");
+  for (let run = 0; run < 2; run++) {
+    const done = await importArchive(zip, { mode: "merge" });
+    assert.deepEqual(done.rawFilesFailed, []);
+    assert.deepEqual(await M.rowsIn("2t"), [...merged, ...own].sort(), `import ${run + 1}`);
+  }
+});
+
+test("an export taken with a merge part-way, on a machine that has neither: both arrive, each row once, and they merge there", async (t) => {
+  recordConsole(t);
+  await M.recorded("ht", 0);
+  await M.recorded("ha", 20);
+  const want = await M.rowsIn("ha", "ht");
+  const stop = await M.onFsCall(["rename"], ["ha", "ht"], async (call) => {
+    if (call.text.startsWith("rename ha/attendance.csv")) throw M.errno("EIO");
+    return call.act();
+  }, () => M.merge("ha", "ht"));
+  assert.equal(stop.status, 500, "setup: the merge was to stop");
+  const zip = await buildArchive();
+  await forget("ha", "ht");
+  for (let run = 0; run < 2; run++) {
+    const done = await importArchive(zip, { mode: "merge" });
+    assert.deepEqual(done.leftOut, []);
+    assert.deepEqual(await M.rowsIn("ha", "ht"), want, `import ${run + 1}`);
+  }
+  assert.equal((await M.merge("ha", "ht")).status, 200);
+  assert.deepEqual(await M.rowsIn("ht"), want);
 });

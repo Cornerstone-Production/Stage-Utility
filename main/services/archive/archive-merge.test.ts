@@ -20,7 +20,7 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-arcmerge-", { home: true });
 
-const { sampleArchive } = await import("./sample-archive.js");
+const { MergeRun, sampleArchive } = await import("./sample-archive.js");
 const { serviceDirPath } = await import("./archive-paths.js");
 const { rebuildSplItems } = await import("./rebuild.js");
 const { readArchiveRows } = await import("./archive-rows.js");
@@ -68,40 +68,33 @@ describe("sampleArchive.mergeInto", () => {
     assert.equal(a.metrics.dbA?.count, 2);
   });
 
-  it("orders the merged rows by time, so an earlier fragment does not land last", async () => {
+  it("a rebuild reads the merged files by time, so an earlier fragment does not land last", async () => {
     // The merge panel offers every same-day recording, so the source is as often
-    // the leading fragment as the trailing tail. rebuild takes each item's LAST
-    // row as its end, so appending an earlier fragment onto the end would date
-    // the whole service to the wrong moment.
+    // the leading fragment as the trailing tail, and its files are numbered after
+    // the target's. rebuild takes each item's LAST row as its end, so walking the
+    // files in number order would date the whole service to the wrong moment.
     await writeSpl(TGT, "at,itemId,item,dbA", ["2026-07-26T11:30:00.000Z,item-b,Sermon,88"]);
     await writeSpl(SRC, "at,itemId,item,dbA", ["2026-07-26T11:00:00.000Z,item-a,Worship,95"]);
 
     await sampleArchive.mergeInto(SRC, TGT);
 
-    const rows = await readArchiveRows(serviceDirPath(TGT.serviceKey, TGT.serviceDate), "spl");
-    assert.deepEqual(
-      rows?.map((r) => r.at),
-      ["2026-07-26T11:00:00.000Z", "2026-07-26T11:30:00.000Z"],
-      "rows must come out chronological regardless of which side they came from",
-    );
+    const items = await rebuildSplItems(TGT.serviceKey, TGT.serviceDate);
+    assert.deepEqual(items?.map((i) => [i.itemId, i.startedAt]), [["item-a", "2026-07-26T11:00:00.000Z"], ["item-b", "2026-07-26T11:30:00.000Z"]]);
   });
 
-  it("widens to the union when the two recordings carry different metrics", async () => {
-    // A meter reporting a metric in one service and not the other must not leave
-    // a ragged file: every row is rewritten against the union header, so the
-    // cells that were never measured are empty rather than misaligned.
+  it("keeps each recording's own columns when the two carry different metrics", async () => {
+    // Each file has its own header, so a row of one is never read under the
+    // other's: a cell that was never measured is absent, not misaligned.
     await writeSpl(TGT, "at,itemId,item,dbA", ["2026-07-26T11:30:00.000Z,item-b,Sermon,88"]);
     await writeSpl(SRC, "at,itemId,item,dbC", ["2026-07-26T11:00:00.000Z,item-a,Worship,95"]);
 
     await sampleArchive.mergeInto(SRC, TGT);
 
     const rows = await readArchiveRows(serviceDirPath(TGT.serviceKey, TGT.serviceDate), "spl");
-    assert.equal(rows?.length, 2);
-    const [first, second] = rows!;
-    assert.equal(first.dbC, "95", "the source's own metric survived");
-    assert.equal(first.dbA, "", "and the column it never measured is empty, not shifted");
-    assert.equal(second.dbA, "88");
-    assert.equal(second.dbC, "");
+    assert.deepEqual(rows?.map((r) => ({ ...r })), [
+      { at: "2026-07-26T11:30:00.000Z", itemId: "item-b", item: "Sermon", dbA: "88" },
+      { at: "2026-07-26T11:00:00.000Z", itemId: "item-a", item: "Worship", dbC: "95" },
+    ]);
 
     // And the rebuild reads it back as two separate metrics, not one smeared one.
     const items = await rebuildSplItems(TGT.serviceKey, TGT.serviceDate);
@@ -122,22 +115,21 @@ describe("sampleArchive.mergeInto", () => {
     const manifest = JSON.parse(
       await fs.readFile(path.join(serviceDirPath(TGT.serviceKey, TGT.serviceDate), "manifest.json"), "utf8"),
     );
-    assert.deepEqual(manifest.files, ["spl.csv"]);
+    assert.deepEqual(manifest.files, ["spl.101.csv", "spl.csv"]);
     assert.equal(manifest.serviceKey, TGT.serviceKey);
   });
 
   it("does nothing when the source never recorded anything", async () => {
     await writeSpl(TGT, "at,itemId,item,dbA", ["2026-07-26T11:30:00.000Z,item-b,Sermon,88"]);
     const moved = await sampleArchive.mergeInto(SRC, TGT);
-    assert.deepEqual(moved, {}, "nothing to move");
+    assert.deepEqual(moved, [], "nothing to move");
     const rows = await readArchiveRows(serviceDirPath(TGT.serviceKey, TGT.serviceDate), "spl");
     assert.equal(rows?.length, 1, "the target is untouched");
   });
 
   it("leaves the target's rolled files as they are, and reads every row back once", async () => {
-    // The merge rewrites `spl.csv` alone. It used to fold `spl.2.csv` into it
-    // and delete it after, and a delete that failed left each of its rows
-    // read twice (archive-hold-merge.test.ts).
+    // Folding a rolled file into `spl.csv` meant deleting it after, and a delete
+    // that failed left each of its rows read twice (archive-hold-merge.test.ts).
     const dir = serviceDirPath(TGT.serviceKey, TGT.serviceDate);
     await writeSpl(TGT, "at,itemId,item,dbA", ["2026-07-26T11:30:00.000Z,item-b,Sermon,88"]);
     await fs.writeFile(
@@ -159,9 +151,8 @@ describe("sampleArchive.mergeInto", () => {
   });
 
   it("doubles nothing when the source's folder cannot be removed, nor on a retry", async () => {
-    // The source's spl.csv went once its rows were in the target, so the
-    // folder left behind holds none of them, and a retry has nothing to add.
-    // The target's rolled file is read and left as it is throughout.
+    // The source's spl.csv is in the target under another name, so the folder
+    // left behind holds none of its rows, and a retry has nothing to add.
     const dir = serviceDirPath(TGT.serviceKey, TGT.serviceDate);
     const srcDir = serviceDirPath(SRC.serviceKey, SRC.serviceDate);
     await writeSpl(TGT, "at,itemId,item,dbA", ["2026-07-26T11:30:00.000Z,item-b,Sermon,80", "2026-07-26T11:30:01.000Z,item-b,Sermon,81"]);
@@ -171,21 +162,22 @@ describe("sampleArchive.mergeInto", () => {
       "utf8",
     );
     await writeSpl(SRC, "at,itemId,item,dbA", ["2026-07-26T11:00:00.000Z,item-a,Worship,70"]);
-    const realRm = fsDefault.rm;
-    const busy = mock.method(fsDefault, "rm", (async (p: unknown, ...rest: unknown[]) => {
+    const realRmdir = fsDefault.rmdir;
+    const busy = mock.method(fsDefault, "rmdir", (async (p: unknown, ...rest: unknown[]) => {
       if (String(p) === srcDir) throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
-      return (realRm as (...a: unknown[]) => Promise<void>)(p, ...rest);
+      return (realRmdir as (...a: unknown[]) => Promise<void>)(p, ...rest);
     }) as never);
     syncBuiltinESMExports();
     try {
-      await assert.rejects(sampleArchive.mergeInto(SRC, TGT), (err: Error) => err.name === "MergeStoppedPartWayError");
+      await assert.rejects(sampleArchive.mergeInto(SRC, TGT), /EBUSY/);
+      assert.equal(busy.mock.callCount(), 1, "the hook never fired");
     } finally {
       busy.mock.restore();
       syncBuiltinESMExports();
     }
     assert.equal((await readArchiveRows(dir, "spl"))?.length, 5, "the target's rows were doubled, or the source's lost");
     assert.equal(await readArchiveRows(srcDir, "spl"), null, "the source's moved rows are still in its folder");
-    await sampleArchive.mergeInto(SRC, TGT);
+    await sampleArchive.mergeInto(SRC, TGT, new MergeRun(true));
     assert.equal((await readArchiveRows(dir, "spl"))?.length, 5, "a second merge doubled rows");
   });
 });

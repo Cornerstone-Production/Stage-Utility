@@ -1,7 +1,6 @@
-// A History merge rewrites two service folders while the recorders may still be
-// writing to them. A row that reached either folder after the merge read it was
-// lost: in the source, deleted with the folder; in the target, written over by
-// the rewrite. The archive now holds both folders for the whole merge, parks the
+// A History merge moves files between two service folders while the recorders may
+// still be writing to them. A row that reached the source after the merge listed it
+// would be left behind, or bring its folder back. The archive holds both folders for the whole merge, parks the
 // rows recorded meanwhile in memory, and writes them when the merge lets go:
 // the source's into the target, since the source folder is gone.
 //
@@ -106,12 +105,12 @@ test("a row recorded for the SOURCE after the merge read it lands in the target,
 test("a row recorded for the TARGET after the merge read it is not written over", async (t) => {
   recordConsole(t);
   const { A, T, tDir } = await pair("g2");
-  // The last moment before the rewritten file replaces the target's: after
-  // every read of it, whichever the merge makes.
+  // The last moment before the source's file takes its name in the target: after
+  // every read of the target, whichever the merge makes.
   const realRename = fsp.rename;
   let fired = false;
   (fsp as any).rename = async (from: unknown, to: unknown) => {
-    if (!fired && String(to) === path.join(tDir, "attendance.csv")) {
+    if (!fired && String(to) === path.join(tDir, "attendance.101.csv")) {
       fired = true;
       sampleArchive.recordAttendance({ serviceKey: T, serviceDate: DATE }, { attendance: 77, occupancy: 77, rawAttendance: 77 });
       await settle();
@@ -132,14 +131,14 @@ test("a row recorded for the TARGET after the merge read it is not written over"
   assert.ok(rows.some((r) => r.attendance === "77"));
 });
 
-test("a source row landing as the merge writes the TARGET's file still reaches the target", async (t) => {
+test("a source row landing as the merge moves its file into the TARGET still reaches the target", async (t) => {
   recordConsole(t);
   const { A, T, aDir, tDir } = await pair("g1l");
   const realRename = fsp.rename;
   let fired = false;
   (fsp as any).rename = async (from: unknown, to: unknown) => {
     await (realRename as any)(from, to);
-    if (!fired && String(to) === path.join(tDir, "attendance.csv")) {
+    if (!fired && String(to) === path.join(tDir, "attendance.101.csv")) {
       fired = true;
       sampleArchive.recordAttendance({ serviceKey: A, serviceDate: DATE }, { attendance: 98, occupancy: 98, rawAttendance: 98 });
       await settle();

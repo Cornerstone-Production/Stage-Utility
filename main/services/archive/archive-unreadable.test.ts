@@ -136,11 +136,13 @@ describe("sampleArchive.mergeInto with a file it cannot read", () => {
 
   it("still merges when every file reads", async () => {
     const { src, tgt, sd, td } = await seed(3);
-    assert.deepEqual(await sampleArchive.mergeInto(src, tgt), { spl: 1, attendance: 1 });
+    assert.deepEqual(await sampleArchive.mergeInto(src, tgt), ["spl.csv to spl.101.csv", "attendance.csv to attendance.101.csv"]);
     await assert.rejects(fs.stat(sd), { code: "ENOENT" });
-    assert.equal(
-      await fs.readFile(path.join(td, "spl.csv"), "utf8"),
-      "at,a\n2026-10-18T14:00:00Z,1\n2026-10-18T15:00:00Z,9\n",
-    );
+    const { "manifest.json": _, ...files } = await snapshot(td);
+    assert.deepEqual(files, {
+      "attendance.101.csv": "at,n\n2026-10-18T14:00:00Z,300\n",
+      "spl.101.csv": "at,a\n2026-10-18T14:00:00Z,1\n",
+      "spl.csv": "at,a\n2026-10-18T15:00:00Z,9\n",
+    });
   });
 });

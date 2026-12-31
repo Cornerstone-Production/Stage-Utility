@@ -16,6 +16,7 @@ tempDataDir("sample-archive-hold-");
 
 const { sampleArchive, holdLimits, exitLimits } = await import("./sample-archive.js");
 const { serviceDirName, serviceDirPath } = await import("./archive-paths.js");
+const { rolledFiles } = await import("./archive-rows.js");
 const { encodeRow, parseRows } = await import("../csv.js");
 
 const DATE = "2026-09-13";
@@ -27,11 +28,11 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 const pending = Symbol("pending");
 const stillPending = async (p: Promise<unknown>) => (await Promise.race([p.then(() => "settled"), wait(30).then(() => pending)])) === pending;
 
-/** The attendance values in one folder, in file order. */
+/** The attendance values in one folder, in file order (by number, as every reader walks them). */
 async function values(key: string): Promise<string[]> {
   const dir = serviceDirPath(key, DATE);
   const out: string[] = [];
-  for (const name of (await fsp.readdir(dir).catch(() => [] as string[])).filter((n) => n.startsWith("attendance")).sort()) {
+  for (const name of await rolledFiles(dir, "attendance")) {
     out.push(...parseRows(await fsp.readFile(path.join(dir, name), "utf8")).slice(1).map((r) => r[1]!));
   }
   return out;
@@ -93,8 +94,8 @@ test("rows recorded through a long merge all land in the target, in the order th
   }
   await sampleArchive.flush(folderOf(T));
   const got = await values(T);
-  assert.deepEqual(got.slice(-6), ["10", "11", "12", "13", "14", "15"], "parked rows missing or out of order");
-  assert.equal(got.length, 8);
+  // T's own file, the parked rows after what it held, then A's file under its new number.
+  assert.deepEqual(got, ["2", "10", "11", "12", "13", "14", "15", "1"], "parked rows missing or out of order");
   assert.deepEqual(await values(A), [], "the merged-away source folder was recreated");
 });
 
@@ -123,7 +124,7 @@ test("rows held for a merged-away service are said as written under the service 
   }
   assert.deepEqual(said.sort(), ["said-src attendance", "said-tgt attendance"]);
   await sampleArchive.flush();
-  assert.deepEqual((await values(T)).slice(-1), ["71"]);
+  assert.deepEqual(await values(T), ["2", "71", "1"]);
 });
 
 test("a merge reads each of the target's files once", async (t) => {
@@ -202,7 +203,7 @@ test("a hold with nothing recorded in it writes nothing and says nothing", async
 });
 
 /** Hold `run` at the first call of fs[fn] on `target` until the gate opens. */
-function pauseAt(fn: "readFile" | "mkdir" | "rename" | "rm", target: string, g: { opened: Promise<void> }) {
+function pauseAt(fn: "readFile" | "mkdir" | "rename" | "rmdir", target: string, g: { opened: Promise<void> }) {
   const real = (fsp as any)[fn];
   let reached!: () => void;
   const arrived = new Promise<void>((resolve) => (reached = resolve));
@@ -232,8 +233,8 @@ const attendanceFiles = async (key: string) =>
 for (const [where, fn, file] of [
   ["still reading", "readFile", "src"],
   ["between its reads and its first write", "mkdir", "tgtDir"],
-  ["replacing the target's file", "rename", "tgt"],
-  ["removing the merged-away folder", "rm", "srcDir"],
+  ["moving a file into the target", "rename", "tgt"],
+  ["removing the merged-away folder", "rmdir", "srcDir"],
 ] as const) {
   // Only the wait for the merge to let go is shortened. The writes are slow
   // (80 ms each) and the event loop stalls once while they run, as on a loaded
@@ -250,7 +251,7 @@ for (const [where, fn, file] of [
     slowWrites(t, 80, 300);
     const target =
       file === "src" ? path.join(serviceDirPath(A, DATE), "attendance.csv")
-      : file === "tgt" ? path.join(serviceDirPath(T, DATE), "attendance.csv")
+      : file === "tgt" ? path.join(serviceDirPath(T, DATE), "attendance.101.csv")
       : file === "tgtDir" ? serviceDirPath(T, DATE)
       : serviceDirPath(A, DATE);
     const g = gate();
@@ -276,7 +277,7 @@ for (const [where, fn, file] of [
       await sampleArchive.flush();
       g.open();
       await merging;
-      await work.catch(() => undefined); // a replaced file's merge goes on to remove the source's
+      await work.catch(() => undefined); // a merge moving a file goes on to remove the source's folder
     } finally {
       g.open();
       paused.undo();
@@ -292,10 +293,41 @@ for (const [where, fn, file] of [
   });
 }
 
+// The rows of a file on its way in are written under the first free number, and with every
+// number below it taken that is the file's own: it would land over them.
+test("on the way out, a held row is not written under the name a stuck move is about to take", async (t) => {
+  recordConsole(t);
+  const savedExit = { ...exitLimits };
+  exitLimits.holdWaitMs = 50;
+  t.after(() => Object.assign(exitLimits, savedExit));
+  const A = "taken-src", T = "taken-tgt";
+  await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
+  await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
+  for (let n = 2; n <= 100; n++) await fsp.writeFile(path.join(serviceDirPath(T, DATE), `attendance.${n}.csv`), `${HDR}\n`);
+  const g = gate();
+  const paused = pauseAt("rename", path.join(serviceDirPath(T, DATE), "attendance.101.csv"), g);
+  let work: Promise<unknown> = Promise.resolve();
+  const merging = sampleArchive
+    .withHold([folderOf(A), folderOf(T)], () => (work = sampleArchive.mergeInto(ctxOf(A), ctxOf(T))))
+    .then(() => "merged", (err: unknown) => err);
+  try {
+    await paused.arrived;
+    att(T, 62);
+    await sampleArchive.settleForExit();
+    await sampleArchive.flush();
+  } finally {
+    g.open();
+    paused.undo();
+  }
+  await merging;
+  await work.catch(() => undefined);
+  assert.deepEqual((await values(T)).sort(), ["1", "2", "62"]);
+});
+
 // A hold stuck for a day parks about 100,000 rows of one source. Grouped by
 // copying the group per row, writing them beside took minutes, far past the
 // way out's few seconds; the bound here is generous so load cannot flake it.
-test("on the way out, 200,000 rows held behind a file being replaced are written beside it in seconds", { timeout: 120_000 }, async (t) => {
+test("on the way out, 200,000 rows held behind a file being moved in are written beside it in seconds", { timeout: 120_000 }, async (t) => {
   recordConsole(t);
   const savedExit = { ...exitLimits };
   exitLimits.holdWaitMs = 50;
@@ -304,7 +336,7 @@ test("on the way out, 200,000 rows held behind a file being replaced are written
   await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
   await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
   const g = gate();
-  const paused = pauseAt("rename", path.join(serviceDirPath(T, DATE), "attendance.csv"), g);
+  const paused = pauseAt("rename", path.join(serviceDirPath(T, DATE), "attendance.101.csv"), g);
   const merging = sampleArchive
     .withHold([folderOf(A), folderOf(T)], () => sampleArchive.mergeInto(ctxOf(A), ctxOf(T)))
     .then(() => "merged", (err: unknown) => err);

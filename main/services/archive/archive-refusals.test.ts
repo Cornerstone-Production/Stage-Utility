@@ -754,9 +754,9 @@ test("a CSV column named __proto__ or constructor is read as a column, on a row 
   assert.equal(({} as Record<string, unknown>).constructor, Object, "Object.prototype untouched");
 });
 
-test("a history merge keeps a column named __proto__ in the file it rewrites", async () => {
-  // Left out when the rows were read, the column was gone from the target's
-  // rewritten file, and the source holding it was deleted after.
+test("a history merge keeps a column named __proto__", async () => {
+  // Its rows are compared with the target's before anything moves: the column must
+  // count there too, or two rows that differ in it alone would read as one.
   const { sampleArchive } = await import("./sample-archive.js");
   const { serviceDirPath } = await import("./archive-paths.js");
   const src = { serviceKey: "st1:pMergeProto:9am", serviceDate: DATE };
@@ -767,11 +767,11 @@ test("a history merge keeps a column named __proto__ in the file it rewrites", a
   };
   try {
     await write(src, `at,itemId,item,__proto__,db\n${DATE}T09:00:00.000Z,i1,Welcome,77,90\n`);
-    await write(tgt, `at,itemId,item,db\n${DATE}T11:00:00.000Z,i2,Sermon,88\n`);
+    await write(tgt, `at,itemId,item,db\n${DATE}T09:00:00.000Z,i1,Welcome,90\n`);
     await sampleArchive.mergeInto(src, tgt);
     assert.equal(
-      await fs.readFile(path.join(serviceDirPath(tgt.serviceKey, tgt.serviceDate), "spl.csv"), "utf8"),
-      `at,itemId,item,__proto__,db\n${DATE}T09:00:00.000Z,i1,Welcome,77,90\n${DATE}T11:00:00.000Z,i2,Sermon,,88\n`,
+      await fs.readFile(path.join(serviceDirPath(tgt.serviceKey, tgt.serviceDate), "spl.101.csv"), "utf8"),
+      `at,itemId,item,__proto__,db\n${DATE}T09:00:00.000Z,i1,Welcome,77,90\n`,
     );
   } finally {
     for (const c of [src, tgt]) await fs.rm(serviceDirPath(c.serviceKey, c.serviceDate), { recursive: true, force: true });

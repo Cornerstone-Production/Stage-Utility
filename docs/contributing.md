@@ -752,6 +752,7 @@ code: the module exists and exports every name in its Call column.
 |---|---|---|
 | `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`), `addZonedDays` (the same clock time n civil days on) |
 | `main/services/app-version.ts` | What version is running? (`package.json` in a checkout, the `VERSION` file in a packaged install, read once at start-up, since a failed update leaves the new one on disk under the old code; a bundle's `appVersion` stamp is this) | `pkgVersion` |
+| `main/services/archive/merge-marks.ts` | Is this recording part-way through a History merge, so that nothing else may change its raw files or take a record of it away? | `partWayServices` (the services), `partWayMerges` (the merges); both throw while the marks file cannot be read |
 | `main/services/archive/merge-records.ts` | Which run of one recording is the same run in another; two recordings' runs merged with both sides' item time corrections (History's merge and an import's); would the edit route take this correction: does it leave its run a span, inside the record's window, and which of a record's corrections pass both (the last step before a merge writes them)? | `pairRuns`, `mergeRunsKeepingCorrections`, `correctionFits`, `correctionInWindow`, `correctionsTheRecordTakes` |
 | `main/services/automation-param-validation.ts` | Is a rule, condition or action filled in well enough to run? And comma-separated text as a list (a multi-enum param, the ids of `?screens=a,b`) | `ruleIssues`, `validateParams`, `choiceList` |
 | `main/services/broadcaster.ts` | Is anyone watching this SSE channel? | `channelHasSubscribers` |
@@ -862,6 +863,7 @@ for one here and in the table above before writing setup.
 | The network, on the server or in the browser | `fakeNetwork` (`main/services/fixtures/fake-network.ts`) |
 | Planning Center, under its client | `stubPcoRequest` (`main/services/fixtures/pco-request.ts`) |
 | A recorded service, as the History stores keep it (timeline, people counts, sound levels, a baptism session) | `timelineRecord`, `attendanceRecord`, `splRecord`, `baptismSession` (`main/services/fixtures/history-records.ts`) |
+| Recorded services with raw files, a History merge of them, and a stop at any file call it makes | `recorded`, `rowsIn`, `merge`, `onFsCall` (`main/services/fixtures/merge-pair.ts`) |
 | A temporary folder | `scratchDir` (`main/services/fixtures/scratch-dir.ts`) |
 | A data directory | `tempDataDir` (`main/services/fixtures/temp-data-dir.ts`) |
 | A program a script under test runs | `writeShim` (`main/services/fixtures/write-shim.ts`) |

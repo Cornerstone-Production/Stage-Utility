@@ -344,9 +344,8 @@ test("a merge waits for a source row still queued, and moves it", async (t) => {
   const merging = sampleArchive.mergeInto(src, tgt);
   await Promise.race([readDone, new Promise((resolve) => setTimeout(resolve, 100))]);
   row.release();
-  const moved = await merging;
-  assert.equal(moved.attendance, 2, "the queued row was not moved");
-  const r = await rows(tgt, "attendance.csv");
-  assert.ok(r.some((cells) => cells.includes("4848")), "the queued row is not in the merged file");
+  assert.deepEqual(await merging, ["attendance.csv to attendance.101.csv"]);
+  const r = await rows(tgt, "attendance.101.csv");
+  assert.ok(r.some((cells) => cells.includes("4848")), "the queued row is not in the moved file");
   await assert.rejects(fs.stat(dirFor(src)), "the source archive was left behind");
 });

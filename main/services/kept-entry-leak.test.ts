@@ -170,6 +170,7 @@ const NOT_YET_COVERED = [
   "baptism-triggers.json: config, its save runs through the baptism routes and the controller, not driven here",
   "baptism.json: runtime: the server's own record, cleared or rebuilt by it, not the operator's",
   "checklist-ticks.json: runtime: the server's own record, cleared or rebuilt by it, not the operator's",
+  "history-merges.json: runtime: the server's own record, cleared or rebuilt by it, not the operator's",
   "history-repairs.json: runtime: the server's own record, cleared or rebuilt by it, not the operator's",
   "home-snoozes.json: runtime: the server's own record, cleared or rebuilt by it, not the operator's",
   "host-names-seen.json: runtime: the server's own record, cleared or rebuilt by it, not the operator's",
