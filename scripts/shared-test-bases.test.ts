@@ -432,14 +432,8 @@ BASES.push(
     byHandIn: closesAServerForItsPort,
     byHand: [
       "main/services/integration-test-switched-off.test.ts",
-      "main/services/obs-lifecycle.test.ts",
-      "main/services/outage-once.test.ts",
-      "main/services/output-reconnect.test.ts",
       "main/services/propresenter-primary-conn.test.ts",
-      "main/services/rosstalk-manager.test.ts",
       "main/services/routes/video-proxy-routes.test.ts",
-      "main/services/video/probe.test.ts",
-      "scripts/docs-screenshots/run-guards.test.ts",
       "scripts/update-scripts.test.ts",
     ],
     exceptions: {

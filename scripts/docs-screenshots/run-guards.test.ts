@@ -24,11 +24,11 @@ import { fileURLToPath } from "node:url";
 
 import { EventEmitter } from "node:events";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
 import { parseArgs, staleBuild } from "./lib/preflight.ts";
 import { run, type RunDeps } from "./run.ts";
 import { startServer, type StartDeps } from "./lib/server.ts";
 import { seedPatch } from "./seed/patch.ts";
+import { tcpPort } from "../../main/services/fixtures/free-port.ts";
 import { scratchDir } from "../../main/services/fixtures/scratch-dir.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -178,10 +178,7 @@ describe("startServer", () => {
     // The folder by two other names, the run's and the server's: it is the same folder.
     const [asked, answered] = ["asked", "answered"].map((name) => path.join(dir, name)) as [string, string];
     for (const link of [asked, answered]) fs.symlinkSync(dataDir, link, "dir");
-    const free = http.createServer();
-    await new Promise<void>((r) => free.listen(0, "127.0.0.1", r));
-    const port = (free.address() as AddressInfo).port;
-    await new Promise((r) => free.close(r));
+    const port = await tcpPort();
 
     const version = http.createServer((_req, res) => res.end(JSON.stringify({ dataDir: answered })));
     const fake = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: () => (fake.emit("exit"), true) });

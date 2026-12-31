@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test, describe, before, after, afterEach, beforeEach } from "node:test";
 import * as net from "node:net";
 import { addBroadcastListener } from "./broadcaster.js";
+import { tcpPort } from "./fixtures/free-port.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-rosstalk-", { home: true });
@@ -255,9 +256,7 @@ describe("editing the target list", () => {
 
   test("re-saving a target in error retries at once, even with the same host and port", async () => {
     // A port with nothing listening, then a switcher that comes up on it.
-    const probe = net.createServer();
-    const p = await new Promise<number>((r) => probe.listen(0, "127.0.0.1", () => r((probe.address() as net.AddressInfo).port)));
-    await new Promise<void>((r) => probe.close(() => r()));
+    const p = await tcpPort();
     let accepted = 0;
     const server = net.createServer((sock) => {
       accepted++;

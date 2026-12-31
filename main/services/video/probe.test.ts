@@ -16,6 +16,7 @@ import { join } from "node:path";
 import tls from "node:tls";
 import { after, test } from "node:test";
 
+import { tcpPort } from "../fixtures/free-port.js";
 import { scratchDir } from "../fixtures/scratch-dir.js";
 import { authorizationFor, digestResponse, parseSdp, probeFeed, probeKind, rtspEndpoint } from "./probe.js";
 
@@ -277,10 +278,7 @@ test("a camera that connects and says nothing is 'no answer for this path', afte
 });
 
 test("a refused connection names the host and port", async () => {
-  const probe = net.createServer();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const port = (probe.address() as net.AddressInfo).port;
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  const port = await tcpPort();
   assert.deepEqual(await probeFeed(target(port)), { state: "failed", reason: `127.0.0.1 refused the connection on port ${port}` });
 });
 
@@ -385,10 +383,7 @@ test("an HLS server that connects and never answers times out as 'no answer'", a
 });
 
 test("an HLS connection refusal names the port", async () => {
-  const probe = net.createServer();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const port = (probe.address() as net.AddressInfo).port;
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  const port = await tcpPort();
   assert.deepEqual(await probeFeed(hlsTarget(port)), { state: "failed", reason: `127.0.0.1 refused the connection on port ${port}` });
 });
 

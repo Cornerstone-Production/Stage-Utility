@@ -16,9 +16,9 @@
 // connection sends.
 
 import assert from "node:assert/strict";
-import * as net from "node:net";
 import { after, before, beforeEach, test, type TestContext } from "node:test";
 import { recordConsole } from "./fixtures/console-record.js";
+import { tcpPort } from "./fixtures/free-port.js";
 import { sleep, until } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -57,15 +57,6 @@ beforeEach(() => {
   setKeepalive(60_000);
 });
 
-/** A port that refuses: bound, read, and closed again. */
-async function refusingPort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  const { port } = server.address() as net.AddressInfo;
-  await new Promise<void>((r) => server.close(() => r()));
-  return port;
-}
-
 /** [obs] warn lines, and every delay handed to scheduleIn, for the test. */
 function watch(t: TestContext): { lines: () => string[]; delays: number[] } {
   const said = recordConsole(t);
@@ -87,7 +78,7 @@ test("OBS: the replaced host's handshake failing is not the new host's failure",
   const { delays } = watch(t);
   const reports: { state: string; message: string | null }[] = [];
   obsService.setConnectionListener((state, message) => reports.push({ state, message }));
-  const gone = await refusingPort();
+  const gone = await tcpPort();
   // Seen when the old handshake's failure reaches the catch and asks whether
   // its run is still current — or, with that check gone, when it reports.
   let staleHandled = false;

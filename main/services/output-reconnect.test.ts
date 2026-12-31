@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import * as net from "node:net";
 import { test, type TestContext } from "node:test";
 import { recordConsole } from "./fixtures/console-record.js";
+import { tcpPort } from "./fixtures/free-port.js";
 import { until } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -21,15 +22,6 @@ tempDataDir("stage-output-reconnect-", { home: true });
 
 const { RossTalkConnection } = await import("./rosstalk-manager.js");
 const { tslService } = await import("./tsl-service.js");
-
-/** A port that refuses: bound, read, and closed again. */
-async function refusingPort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  const { port } = server.address() as net.AddressInfo;
-  await new Promise<void>((r) => server.close(() => r()));
-  return port;
-}
 
 /** The warn lines tagged `[tag]` so far, read afresh each call: the recorder goes on growing. */
 function warnsTagged(t: TestContext, tag: string): () => string[] {
@@ -50,7 +42,7 @@ const CEILING_STEPS = [3000, 6000, 12000, 24000, 30000, 30000];
 
 test("RossTalk: an unreachable switcher is logged once per outage, not on every retry", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const port = await refusingPort();
+  const port = await tcpPort();
   const warns = warnsTagged(t, "rosstalk");
 
   const delays: number[] = [];
@@ -76,7 +68,7 @@ test("RossTalk: an unreachable switcher is logged once per outage, not on every 
 
 test("TSL: the same fixed 30 s ceiling, and the outage reaches the log once", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const port = await refusingPort();
+  const port = await tcpPort();
   const warns = warnsTagged(t, "tsl");
 
   const delays: number[] = [];
@@ -177,7 +169,7 @@ test("TSL: a restart leaves one socket open, and the new one still sending", asy
 
 test("RossTalk: a queued reconnect does not hold the process open", async (t) => {
   // Real timers: the property is the timer's ref, which a mock does not model.
-  const port = await refusingPort();
+  const port = await tcpPort();
   warnsTagged(t, "rosstalk");
   const delays: number[] = [];
   class Probed extends RossTalkConnection {

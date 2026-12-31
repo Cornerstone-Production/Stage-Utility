@@ -17,6 +17,7 @@ import { afterEach, test, type TestContext } from "node:test";
 
 import { fakeNetwork } from "./fixtures/fake-network.js";
 import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
+import { tcpPort } from "./fixtures/free-port.js";
 import { reaperService } from "./reaper-service.js";
 
 const transport = "TRANSPORT\t0\t1.0\t0\t0:01.000\t1.1.00";
@@ -154,12 +155,8 @@ test("Resi: an account failing on alternate idle polls is one outage", async (t)
 
 test("OBS: a refused connect writes one line and queues one retry", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const net = await import("node:net");
   const { obsService } = await import("./obs-service.js");
-  const server = net.createServer();
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  const { port } = server.address() as import("node:net").AddressInfo;
-  await new Promise<void>((r) => server.close(() => r()));
+  const port = await tcpPort();
 
   const said = recordConsole(t);
   const delays: number[] = [];
