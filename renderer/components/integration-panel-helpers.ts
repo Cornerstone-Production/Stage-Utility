@@ -51,7 +51,7 @@ export function withDefaults<T extends object>(rows: readonly T[], defaults: Par
   });
 }
 
-/** What a panel that buffers one config key behind its own Save is told about itself. */
+/** What a panel that buffers one config key is told about itself. */
 interface PanelSaveOptions {
   /** The integration the value belongs to, and the config key it is stored under. */
   integrationId: string;
@@ -73,14 +73,14 @@ interface RepeaterRowsOptions<T extends object> extends PanelSaveOptions {
 }
 
 /**
- * The Save and the unsaved-work report of a panel that holds one config key.
+ * The save of a panel that holds one config key, handed to the dialog, whose Save and
+ * Discard act on it. Answers whether that save is running.
  *
- * `save` says whether it landed, because a false must not be followed by a close.
  * The value lives in the panel and not in the dialog's form, and the key is not in the
  * descriptor's configSchema, so the dialog cannot see it: the panel reports the
  * buffer upward through useReportUnsavedWork or Escape throws the edit away.
  */
-export function usePanelSave(o: PanelSaveOptions, value: unknown, dirty: boolean) {
+export function usePanelSave(o: PanelSaveOptions, value: unknown, dirty: boolean, discard: () => void): boolean {
   const [saving, setSaving] = useState(false);
   async function save(): Promise<boolean> {
     setSaving(true);
@@ -95,8 +95,8 @@ export function usePanelSave(o: PanelSaveOptions, value: unknown, dirty: boolean
       setSaving(false);
     }
   }
-  useReportUnsavedWork(o.unsavedId, dirty, save);
-  return { save, saving };
+  useReportUnsavedWork(o.unsavedId, dirty, { save, discard });
+  return saving;
 }
 
 /**
@@ -114,5 +114,7 @@ export function useRepeaterRows<T extends { id: string }>(o: RepeaterRowsOptions
   /** `make` sees the rows so far, to number or name the new one. */
   const add = (make: (prev: readonly T[]) => T) => setRows((prev) => [...prev, make(prev)]);
 
-  return { rows, update, remove, add, ...usePanelSave(o, rows, !sameRows(rows, initial)) };
+  usePanelSave(o, rows, !sameRows(rows, initial), () => setRows(initial));
+
+  return { rows, update, remove, add };
 }

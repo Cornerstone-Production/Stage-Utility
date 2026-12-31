@@ -16,7 +16,20 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import type { ReactElement, ReactNode } from "react";
 import type { FakeRequest } from "@main/services/fixtures/fake-network.js";
 import { appProviders } from "./app-providers";
+import { UnsavedWorkProvider, useUnsavedWork } from "../components/unsaved-work";
 import { INTEGRATION_DESCRIPTOR_FIXTURE } from "./integration-descriptors";
+
+/** The dialog's Save and Discard round one panel, for a test of that panel alone. */
+export function PanelHost({ children }: { children: ReactNode }): ReactElement {
+  const { dirty, saveAll, discardAll, registry } = useUnsavedWork();
+  return (
+    <>
+      <UnsavedWorkProvider registry={registry}>{children}</UnsavedWorkProvider>
+      <button disabled={!dirty} onClick={discardAll}>Discard</button>
+      <button disabled={!dirty} onClick={() => void saveAll()}>Save</button>
+    </>
+  );
+}
 
 /** A fresh-install state for one integration. */
 export function blankState(id: string, over: Partial<IntegrationState> = {}): IntegrationState {

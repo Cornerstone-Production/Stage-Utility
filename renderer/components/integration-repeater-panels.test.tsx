@@ -1,4 +1,4 @@
-// The two panels that buffer rows behind a Save button: Ross TSL feeds and the
+// The two panels that buffer rows for the dialog's Save: Ross TSL feeds and the
 // extra ProPresenter instances. Add, edit, remove and Save, driven through the real
 // panels over the fake network.
 //
@@ -21,7 +21,7 @@ const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
 
 const { render, fireEvent, screen } = await appProviders();
-const { blankState } = await import("../test-fixtures/integrations-harness.js");
+const { blankState, PanelHost } = await import("../test-fixtures/integrations-harness.js");
 const { RossTslFeedsPanel } = await import("./ross-tsl-feeds-panel.js");
 const { ProPresenterInstancesPanel } = await import("./propresenter-instances-panel.js");
 
@@ -46,11 +46,11 @@ const text = () => (document.body.textContent ?? "").replace(/\s+/g, " ");
 const button = (label: string) => screen.getByRole("button", { name: label }) as HTMLButtonElement;
 
 async function mountTsl(feeds: unknown[], onStateChange: (s: IntegrationState) => void = () => {}) {
-  render(<RossTslFeedsPanel state={blankState("ross-tsl", { config: { feeds } })} onStateChange={onStateChange} />);
+  render(<PanelHost><RossTslFeedsPanel state={blankState("ross-tsl", { config: { feeds } })} onStateChange={onStateChange} /></PanelHost>);
   await settle();
 }
 async function mountProp(instances: unknown[], onStateChange: (s: IntegrationState) => void = () => {}) {
-  render(<ProPresenterInstancesPanel state={blankState("propresenter", { config: { instances } })} onStateChange={onStateChange} />);
+  render(<PanelHost><ProPresenterInstancesPanel state={blankState("propresenter", { config: { instances } })} onStateChange={onStateChange} /></PanelHost>);
   await settle();
 }
 
@@ -65,7 +65,7 @@ describe("the Ross TSL feeds panel", () => {
     fireEvent.click(button("Add feed"));
     await settle();
     fireEvent.change(screen.getAllByPlaceholderText("prefix")[1], { target: { value: "In room: " } });
-    fireEvent.click(button("Save feeds"));
+    fireEvent.click(button("Save"));
     await settle();
     const feeds = savedBody("ross-tsl")!.config.feeds as Record<string, unknown>[];
     assert.equal(feeds.length, 2);
@@ -83,9 +83,19 @@ describe("the Ross TSL feeds panel", () => {
     fireEvent.click(button("Remove feed"));
     await settle();
     assert.equal(screen.queryAllByRole("button", { name: "Remove feed" }).length, 0);
-    fireEvent.click(button("Save feeds"));
+    fireEvent.click(button("Save"));
     await settle();
     assert.deepEqual(savedBody("ross-tsl")!.config.feeds, []);
+  });
+
+  test("Discard puts the rows back", async () => {
+    await mountTsl([{ id: "f1", metric: "occupancy", zoneId: null, displayIndex: 4 }]);
+    fireEvent.click(button("Remove feed"));
+    await settle();
+    fireEvent.click(button("Discard"));
+    await settle();
+    assert.ok(button("Remove feed"));
+    assert.equal(button("Save").disabled, true);
   });
 });
 
@@ -94,7 +104,7 @@ describe("the ProPresenter instances panel", () => {
     await mountProp([{ id: "i1", name: "Auditorium 2", host: "192.0.2.40", port: 1025 }]);
     fireEvent.click(button("Add instance"));
     await settle();
-    fireEvent.click(button("Save instances"));
+    fireEvent.click(button("Save"));
     await settle();
     const rows = savedBody("propresenter")!.config.instances as Record<string, unknown>[];
     assert.deepEqual(rows.map(({ id: _id, ...rest }) => rest), [
@@ -114,20 +124,23 @@ describe("the ProPresenter instances panel", () => {
 
 describe("a refused Save", () => {
   for (const panel of [
-    { name: "feeds", tag: "ross-tsl", logTag: "tsl", save: "Save feeds", mount: (cb: () => void) => mountTsl([{ id: "f1", metric: "attendance", zoneId: null, displayIndex: 0 }], cb) },
-    { name: "instances", tag: "propresenter", logTag: "propresenter", save: "Save instances", mount: (cb: () => void) => mountProp([{ id: "i1", name: "A", host: "h", port: 1025 }], cb) },
+    { name: "feeds", tag: "ross-tsl", logTag: "tsl", add: "Add feed", mount: (cb: () => void) => mountTsl([{ id: "f1", metric: "attendance", zoneId: null, displayIndex: 0 }], cb) },
+    { name: "instances", tag: "propresenter", logTag: "propresenter", add: "Add instance", mount: (cb: () => void) => mountProp([{ id: "i1", name: "A", host: "h", port: 1025 }], cb) },
   ]) {
     test(`on the ${panel.name} panel toasts the reason, hands up no state, and leaves the button usable`, async () => {
       refusal = "Disk is full";
       let handedUp = 0;
       await panel.mount(() => handedUp++);
-      fireEvent.click(button(panel.save));
+      assert.equal(button("Save").disabled, true, "nothing has changed yet");
+      fireEvent.click(button(panel.add));
+      await settle();
+      fireEvent.click(button("Save"));
       await settle();
       await settle();
       assert.match(text(), new RegExp(`Could not save ${panel.name}: Disk is full`));
       assert.ok(net.logs.some((l) => l.tag === panel.logTag), `no [${panel.logTag}] line reached /log`);
       assert.equal(handedUp, 0, "a refused save handed new state up");
-      assert.equal(button(panel.save).disabled, false, "Save stayed disabled after the refusal");
+      assert.equal(button("Save").disabled, false, "Save stayed disabled after the refusal");
     });
   }
 });

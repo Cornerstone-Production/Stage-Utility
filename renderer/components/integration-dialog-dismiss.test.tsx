@@ -10,7 +10,7 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
-import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
@@ -33,9 +33,12 @@ const PROPRESENTER = INTEGRATION_DESCRIPTOR_FIXTURE.find((d) => d.id === "propre
 
 /** When set, a save is answered this many milliseconds late. */
 let saveDelayMs = 0;
+/** When set, a save is refused. */
+let refuse = false;
 /** What the server answers a save with: the config it was sent, saved. */
 const saved = (id: string) => async (req: { body: unknown }) => {
   if (saveDelayMs > 0) await new Promise((r) => setTimeout(r, saveDelayMs));
+  if (refuse) return reply(500, { error: "Disk is full" });
   return blankState(id, { configured: true, config: (req.body as { config: Record<string, unknown> }).config });
 };
 const net = fakeNetwork({
@@ -50,6 +53,7 @@ beforeEach(() => {
   cleanup();
   net.requests.length = 0;
   saveDelayMs = 0;
+  refuse = false;
 });
 
 after(() => unmountAndTeardown(cleanup, teardown));
@@ -244,7 +248,7 @@ describe("dismissing a dialog with unsaved changes", () => {
 // The rule has to hold for work the dialog does not itself hold.
 //
 // ProPresenter's extra instances live in ProPresenterInstancesPanel's own
-// useState behind a "Save instances" button, and `instances` is not in the
+// useState, and `instances` is not in the
 // descriptor's configSchema — so the dialog's form-vs-saved comparison was blind
 // to them and Escape closed without asking, unmounting the buffer with the
 // dialog. Every suite above drives OBS, which has no sub-panel at all; that is
@@ -301,6 +305,29 @@ const instancesSaved = (): { name?: string }[] => {
   return last?.config?.instances ?? [];
 };
 
+describe("the footer's Save and Discard over a sub-panel's rows", () => {
+  test("Save lights up for a row, writes it, and stays open", async () => {
+    const o = await openProPresenter();
+    assert.equal(button(propSettings(), "Save").disabled, true);
+    await addInstance("Overflow");
+    fireEvent.click(button(propSettings(), "Save"));
+    await settleFor(60);
+    assert.deepEqual(instancesSaved().map((r) => r.name), ["Overflow"]);
+    assert.equal(configPosts().length, 1, "the form was written too, with nothing changed in it");
+    assert.equal(o.closes, 0);
+  });
+
+  test("Discard takes the row away and writes nothing", async () => {
+    await openProPresenter();
+    await addInstance("Overflow");
+    fireEvent.click(button(propSettings(), "Discard"));
+    await settle();
+    assert.equal(propSettings().querySelector('[aria-label="Instance name"]') === null, true);
+    assert.equal(button(propSettings(), "Save").disabled, true);
+    assert.deepEqual(configPostsAnywhere(), []);
+  });
+});
+
 describe("dismissing a dialog whose sub-panel holds unsaved rows", () => {
   test("Escape raises the confirm and does not close", async () => {
     const o = await openProPresenter();
@@ -351,6 +378,19 @@ describe("dismissing a dialog whose sub-panel holds unsaved rows", () => {
     assert.equal(rows.length, 1, "Save & close did not write the instance");
     assert.equal(rows[0].name, "Overflow", "it wrote a row, but not the one that was typed");
     assert.equal(o.closes, 1, "it saved but never closed");
+  });
+
+  test("Save & close stays open on a refused row, with the row still there", async () => {
+    const o = await openProPresenter();
+    await addInstance("Overflow");
+    refuse = true;
+    fireEvent.keyDown(propSettings(), { key: "Escape" });
+    await settle();
+    fireEvent.click(button(confirmDialog()!, "Save & close"));
+    await settleFor(60);
+    assert.equal(configPosts().length, 1);
+    assert.equal(o.closes, 0, "it closed over a row that was not saved");
+    assert.equal(propSettings().querySelector<HTMLInputElement>('[aria-label="Instance name"]')?.value, "Overflow");
   });
 
   test("the confirm goes busy for the WHOLE save, panels included", async () => {

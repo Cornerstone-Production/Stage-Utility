@@ -436,16 +436,15 @@ export function IntegrationDialog({
     (err) => logFailure("integrations", `test ${descriptor.label}`, err, descriptor.id),
   );
   const { result: testResult, testing: isTesting, test: handleTest } = connectionTest;
-  const [isSaving, setIsSaving] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  /** True for the whole of the confirm's "Save & close", panels included. */
-  const [closingSave, setClosingSave] = useState(false);
+  /** True for the whole of a Save, panels included. */
+  const [savingAll, setSavingAll] = useState(false);
 
-  // Sub-panels that hold their own unsaved buffer (the Ross TSL feeds, the
-  // ProPresenter instances) register here. Their rows are not in the
+  // Sub-panels that hold their own unsaved buffer (Resi's devices, the Ross TSL
+  // feeds, the ProPresenter instances) register here. Their rows are not in the
   // descriptor's configSchema, so the comparison below is blind to them and
   // dismissing the dialog unmounted the buffer with no question asked.
   const panels = useUnsavedWork();
@@ -483,7 +482,6 @@ export function IntegrationDialog({
    *  failed save must not be followed by a close. */
   const queryClient = useQueryClient();
   async function handleSave(): Promise<boolean> {
-    setIsSaving(true);
     try {
       // Build config — skip password (and oauth-device, YouTube's connect
       // row, which carries the same masked secret underneath its disclosure)
@@ -519,8 +517,6 @@ export function IntegrationDialog({
     } catch (err) {
       reportFailure("integrations", `save ${descriptor.label} settings`, err, descriptor.id);
       return false;
-    } finally {
-      setIsSaving(false);
     }
   }
 
@@ -580,20 +576,17 @@ export function IntegrationDialog({
     onClose();
   }
 
-  /** Everything the confirm is asking about: each sub-panel's buffer, then this
-   *  form. False if any of them refused — the dialog must then stay open. */
+  /** What Save, and the confirm's "Save & close", save: each sub-panel's buffer, then
+   *  this form. False if any of them refused — the dialog must then stay open. */
   async function saveEverything(): Promise<boolean> {
-    // Its own flag, not isSaving: that one belongs to the form's save, and a
-    // dismissal whose only unsaved work is a sub-panel's never sets it — which
-    // left the confirm's three buttons live for the length of the panel's
-    // round trip, so a second click ran the whole thing again.
-    setClosingSave(true);
+    // Set for the panels as well as the form: a second press would run it all again.
+    setSavingAll(true);
     try {
       const panelsOk = await panels.saveAll();
       const formOk = schemaDirty ? await handleSave() : true;
       return panelsOk && formOk;
     } finally {
-      setClosingSave(false);
+      setSavingAll(false);
     }
   }
 
@@ -696,7 +689,7 @@ export function IntegrationDialog({
   // names as their accessible names.
   const COMPANION_LABELS: Record<string, string> = { host: "Companion host", port: "API port" };
   const companionFields = (
-    <fieldset disabled={isSaving} className="contents">
+    <fieldset disabled={savingAll} className="contents">
       {descriptor.configSchema.map((field) => (
       <div key={field.key} data-config-field={field.key} className="flex min-w-0 flex-col gap-1.5">
         <span className="flex items-center gap-1.5 text-caption1 font-medium text-fg-muted">
@@ -726,7 +719,7 @@ export function IntegrationDialog({
     <div className="flex flex-col gap-3">
       {/* Disabled while a save is in flight: its reply re-seeds the form, which
           would throw away anything typed meanwhile. `contents` keeps it out of the layout. */}
-      <fieldset disabled={isSaving} className="contents">
+      <fieldset disabled={savingAll} className="contents">
         <FieldSet flat>
           <FieldGroup>
             {descriptor.configSchema.map((field) => {
@@ -883,16 +876,17 @@ export function IntegrationDialog({
                 <Button
                   variant="transparent"
                   size="small"
-                  disabled={!schemaDirty || isSaving}
+                  disabled={!dirty || savingAll}
                   onClick={() => {
-                    connectionTest.clear();
+                    if (schemaDirty) connectionTest.clear();
+                    panels.discardAll();
                     setLocalConfig(initialConfig(descriptor, state));
                   }}
                 >
                   Discard
                 </Button>
-                <Button variant="accent" size="small" disabled={!schemaDirty || isSaving} onClick={handleSave}>
-                  {isSaving ? "Saving…" : "Save"}
+                <Button variant="accent" size="small" disabled={!dirty || savingAll} onClick={() => void saveEverything()}>
+                  {savingAll ? "Saving…" : "Save"}
                 </Button>
               </div>
             </DialogFooter>
@@ -902,7 +896,7 @@ export function IntegrationDialog({
 
       <UnsavedChangesDialog
         open={confirming}
-        saving={isSaving || closingSave}
+        saving={savingAll}
         description={`Your changes to ${descriptor.label} have not been saved.`}
         saveLabel="Save & close"
         onCancel={() => setConfirming(false)}

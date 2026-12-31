@@ -54,11 +54,11 @@ function DevicePicker({ state, onStateChange }: PanelProps) {
   const saved = parseWatch(state.config);
   const [draft, setDraft] = useState<Draft>(() => draftOf(saved));
   const watch = watchOf(draft);
-  const dirty = !sameRows(watch, watchOf(draftOf(saved)));
-  const { save, saving } = usePanelSave(
+  const saving = usePanelSave(
     { integrationId: "resi", configKey: "devices", onStateChange, unsavedId: "resi-devices", savedToast: "Resi devices saved.", logTag: "resi", failedWhat: "save the devices" },
     watch,
-    dirty,
+    !sameRows(watch, watchOf(draftOf(saved))),
+    () => setDraft(draftOf(saved)),
   );
 
   const { data: inventory, error, isFetching, refetch } = useQuery({
@@ -161,14 +161,6 @@ function DevicePicker({ state, onStateChange }: PanelProps) {
           ))}
         </div>
       )}
-      <div className="flex items-center gap-2">
-        <Button variant="transparent" size="small" onClick={() => setDraft(draftOf(saved))} disabled={!dirty}>
-          Discard
-        </Button>
-        <Button variant="filled" size="small" onClick={() => void save()} disabled={!dirty}>
-          {saving ? <Loader2Icon className="size-3.5 animate-spin" /> : null} Save devices
-        </Button>
-      </div>
     </fieldset>
   );
 }

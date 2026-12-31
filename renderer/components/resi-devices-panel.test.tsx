@@ -15,7 +15,7 @@ const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
 
 const { render, fireEvent, screen } = await appProviders();
-const { blankState } = await import("../test-fixtures/integrations-harness.js");
+const { blankState, PanelHost } = await import("../test-fixtures/integrations-harness.js");
 const { ResiDevicesPanel } = await import("./resi-devices-panel.js");
 
 const INVENTORY = {
@@ -35,7 +35,7 @@ after(teardown);
 
 let account = 0;
 async function mount(config: Record<string, unknown> = {}): Promise<void> {
-  render(<ResiDevicesPanel state={blankState("resi", { configured: true, config: { username: `user${++account}@example.invalid`, password: MASK, ...config } })} onStateChange={() => {}} />);
+  render(<PanelHost><ResiDevicesPanel state={blankState("resi", { configured: true, config: { username: `user${++account}@example.invalid`, password: MASK, ...config } })} onStateChange={() => {}} /></PanelHost>);
   await settle();
 }
 const text = () => (document.body.textContent ?? "").replace(/\s+/g, " ");
@@ -45,7 +45,7 @@ const boxes = () => screen.getAllByRole("checkbox").map((b: HTMLElement) => [b.c
 const choose = (value: string) => fireEvent.change(screen.getByRole("combobox", { name: "Encoder selection" }), { target: { value } });
 const type = (label: string, value: string) => fireEvent.change(screen.getByRole("textbox", { name: label }), { target: { value } });
 async function saved(): Promise<unknown> {
-  fireEvent.click(button("Save devices"));
+  fireEvent.click(button("Save"));
   await settle();
   return net.sent("POST /api/integrations/resi/config").at(-1)?.body;
 }
@@ -55,13 +55,13 @@ describe("what it opens with", () => {
   test("nothing saved: every encoder, no decoder, and nothing to save", async () => {
     await mount({ encoderIds: "" });
     assert.deepEqual(boxes(), [["Slate Encoder", "true", true], ["Encoder 2", "true", true], ["Juniper Room", "false", false]]);
-    assert.equal(button("Save devices").disabled, true);
+    assert.equal(button("Save").disabled, true);
   });
 
   test("ids from the old text field are that selection, and one Resi does not list says so", async () => {
     await mount({ encoderIds: "basalt, gone" });
     assert.deepEqual(boxes(), [["Slate Encoder", "false", false], ["Encoder 2", "true", false], ["goneResi no longer lists this", "true", false], ["Juniper Room", "false", false]]);
-    assert.equal(button("Save devices").disabled, true);
+    assert.equal(button("Save").disabled, true);
   });
 
   test("before the sign-in is saved it asks Resi nothing", async () => {
@@ -102,7 +102,7 @@ describe("what Save stores", () => {
     fireEvent.click(button("Discard"));
     assert.equal((screen.getByRole("textbox", { name: "Slate Encoder friendly name" }) as HTMLInputElement).value, "Main");
     assert.equal(box("Encoder 2").getAttribute("aria-checked"), "false");
-    assert.equal(button("Save devices").disabled, true);
+    assert.equal(button("Save").disabled, true);
   });
 });
 

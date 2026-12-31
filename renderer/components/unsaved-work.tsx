@@ -2,17 +2,17 @@
 // the dialog itself does not hold.
 //
 // The integration dialog compares its own form against the saved config to know
-// whether it is dirty. That comparison cannot see a sub-panel: RossTslFeedsPanel
-// and ProPresenterInstancesPanel each buffer a list of rows in their own
-// useState behind an explicit "Save feeds" / "Save instances" button, and
-// neither `feeds` nor `instances` is in the descriptor's configSchema. The
+// whether it is dirty. That comparison cannot see a sub-panel: ResiDevicesPanel,
+// RossTslFeedsPanel and ProPresenterInstancesPanel each buffer a list in their own
+// useState, under a config key that is not in the descriptor's configSchema. The
 // dialog is keyed on the integration id, so dismissing it unmounted the panel
 // and the buffer went with it: add an instance, type a name and an address,
 // press Escape, and it was gone with no question asked.
 //
 // So a panel reports upward instead. It registers "I have unsaved work, and
 // here is how to save it"; the dialog folds that into its own `dirty`, and the
-// confirm's "Save & close" runs the panel's save before it closes.
+// dialog's Save and Discard act on the panel's buffer with its own form. One Save per
+// dialog: a panel with a second one left the dialog's own greyed out over its edits.
 
 import {
   createContext,
@@ -31,6 +31,8 @@ export interface UnsavedWork {
   /** Persist the buffer. Resolves false if the save failed — the caller must
    *  not close on a false, exactly as the dialog's own save must not. */
   save: () => Promise<boolean>;
+  /** Put the buffer back to what is saved. */
+  discard: () => void;
 }
 
 /** What a panel reports into. Opaque to callers; pass it to UnsavedWorkProvider. */
@@ -44,11 +46,12 @@ const UnsavedWorkContext = createContext<UnsavedWorkRegistry | null>(null);
  * The host side: the live set of sub-panels holding unsaved work.
  *
  * `dirty` is true while any registered panel holds a buffer; `saveAll()` lands
- * every one of them and returns false if any refused.
+ * every one of them and returns false if any refused; `discardAll()` puts them all back.
  */
 export function useUnsavedWork(): {
   dirty: boolean;
   saveAll: () => Promise<boolean>;
+  discardAll: () => void;
   registry: UnsavedWorkRegistry;
 } {
   const [ids, setIds] = useState<readonly string[]>([]);
@@ -80,7 +83,11 @@ export function useUnsavedWork(): {
     return ok;
   }, []);
 
-  return { dirty: ids.length > 0, saveAll, registry };
+  const discardAll = useCallback(() => {
+    for (const work of [...works.current.values()]) work.discard();
+  }, []);
+
+  return { dirty: ids.length > 0, saveAll, discardAll, registry };
 }
 
 export function UnsavedWorkProvider({
@@ -100,21 +107,21 @@ export function UnsavedWorkProvider({
  *
  * @param id     stable per panel instance — the registry keys on it.
  * @param dirty  whether the panel's buffer differs from what is saved.
- * @param save   lands the buffer; resolves false if the save failed.
+ * @param work   lands the buffer, or puts it back; see UnsavedWork.
  */
 export function useReportUnsavedWork(
   id: string,
   dirty: boolean,
-  save: () => Promise<boolean>,
+  work: UnsavedWork,
 ): void {
   const registry = useContext(UnsavedWorkContext);
-  // Read the latest save through a ref so a re-render of the panel does not
+  // Read the latest work through a ref so a re-render of the panel does not
   // churn the registration — only `dirty` flipping does.
-  const saveRef = useLatestRef(save);
+  const workRef = useLatestRef(work);
 
   useEffect(() => {
-    registry?.report(id, dirty ? { save: () => saveRef.current() } : null);
-  }, [registry, id, dirty, saveRef]);
+    registry?.report(id, dirty ? { save: () => workRef.current.save(), discard: () => workRef.current.discard() } : null);
+  }, [registry, id, dirty, workRef]);
 
   // Deregister on unmount only. Deps are stable, so this does not run when
   // `dirty` flips — the effect above already re-reports for that.
