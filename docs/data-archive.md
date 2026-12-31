@@ -282,7 +282,8 @@ known.
 
 It is imported like any other, in every mode, once no record here holds it:
 
-- the target was deleted,
+- the target was deleted. Once the target is recorded again under its own key, the merge
+  counts again and the service is left out,
 - an import set the target's record to that of an archive taken before the merge (after
   **Replace mine**, or once the target was deleted). An archive taken after the merge has
   the merged record, so the merge stands.

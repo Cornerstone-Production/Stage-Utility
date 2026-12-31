@@ -433,6 +433,30 @@ test("a chain of merges undone by an archive without the first: that one's file 
   assert.deepEqual([done.added, done.mergedFilesSetAside.map((f) => f.serviceKey), await filesIn("a", "t", "t2"), await marksOnDisk()], [["a"], ["t2"], files, ["t into t2: finished"]]);
 });
 
+test("a chain of merges, the first undone and the second not: the first's service is in neither, so it comes back, and its file leaves the last", async (t) => {
+  recordConsole(t);
+  const { alone, apart, files } = await threeArchives();
+  await replace(alone);
+  await recorded("t2", 40, { raw: sound("t2", 40) });
+  await merged("t", "t2");
+  assert.deepEqual((await mergeMarks()).map((m) => [m.source.serviceKey, m.undone !== undefined]), [["a", true], ["t", false]]);
+  const done = await importArchive(apart, { mode: "skip" });
+  assert.deepEqual([done.added, done.leftOut.map((l) => l.serviceKey), done.mergedFilesSetAside.map((f) => [f.serviceKey, f.heldBy.serviceKey])], [["a"], ["t"], [["t2", "a"]]]);
+  assert.deepEqual([await filesIn("a"), await counts("t2"), await marksOnDisk()], [{ "a/spl.csv": files["a/spl.csv"] }, [6], ["a into t: finished", "t into t2: finished"]]);
+});
+
+test("the target was deleted and is not in the archive: the file the merge had moved leaves its folder all the same", async (t) => {
+  recordConsole(t);
+  await recorded("a", 20, { raw: sound("a", 20) });
+  const zip = await buildArchive();
+  await recorded("t", 0, { raw: sound("t", 0) });
+  await merged("a", "t");
+  await deleteServiceRecords("t");
+  const done = await importArchive(zip, { mode: "skip" });
+  assert.deepEqual([done.added, done.mergedFilesSetAside.map((f) => [f.file, f.label, f.heldBy.serviceKey])], [["a"], [[`${folder("t")}/spl.101.csv`, null, "a"]]]);
+  assert.deepEqual([await filesIn("a", "t"), await marksOnDisk()], [{ "a/spl.csv": sound("a", 20)["spl.csv"], "t/spl.csv": sound("t", 0)["spl.csv"] }, []]);
+});
+
 test("its own raw file fails, or its target is in a merge that is part-way: the service that comes back is not finished, and the same import again ends it", async (t) => {
   recordConsole(t);
   const { alone, apart, files } = await threeArchives();
