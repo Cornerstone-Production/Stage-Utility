@@ -17,6 +17,7 @@ import { after, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, settle } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
@@ -74,25 +75,19 @@ function drawnScale(el: Element): number {
 
 describe("a photo on a letterboxed layout", () => {
   test("measures after the canvas is scaled, so it asks for the screen size", async (t) => {
-    const proto = window.HTMLElement.prototype;
-    const realRect = proto.getBoundingClientRect;
-    const realW = Object.getOwnPropertyDescriptor(proto, "clientWidth");
-    const realH = Object.getOwnPropertyDescriptor(proto, "clientHeight");
     // Every box is the Screens preview's 1280x720 iframe viewport.
-    Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 1280 });
-    Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => 720 });
-    proto.getBoundingClientRect = function (this: HTMLElement) {
-      const s = this.classList.contains("slot-photo") ? drawnScale(this) : 0;
-      const width = PHOTO_BOX.width * s;
-      const height = PHOTO_BOX.height * s;
-      return { width, height, x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, toJSON() {} } as DOMRect;
-    };
-    t.after(() => {
-      proto.getBoundingClientRect = realRect;
-      if (realW) Object.defineProperty(proto, "clientWidth", realW);
-      if (realH) Object.defineProperty(proto, "clientHeight", realH);
-      cleanup();
-    });
+    stubSizes(
+      {
+        clientWidth: 1280,
+        clientHeight: 720,
+        rect: (el) => {
+          const s = el.classList.contains("slot-photo") ? drawnScale(el) : 0;
+          return { width: PHOTO_BOX.width * s, height: PHOTO_BOX.height * s };
+        },
+      },
+      t,
+    );
+    t.after(() => cleanup());
 
     let container!: HTMLElement;
     await act(async () => {

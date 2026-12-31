@@ -103,6 +103,23 @@ describe("what it does", () => {
     assert.deepEqual(seen, ["300x40", "500x40", "5x6", "7x40"]);
   });
 
+  test("onObserve reports a box as soon as an element is observed, read again each time when it is a function, and install clears it", (t) => {
+    const RO = FakeResizeObserver.install(t);
+    const seen: string[] = [];
+    let wide = 400;
+    RO.onObserve = () => ({ width: wide, height: 10 });
+    new RO((entries) => seen.push(`${entries.length}:${entries[0]!.contentRect.width}`)).observe(div());
+    wide = 800;
+    new RO((entries) => seen.push(`${entries.length}:${entries[0]!.contentRect.width}`)).observe(div());
+    RO.onObserve = { width: 5 };
+    new RO((entries) => seen.push(`${entries[0]!.contentRect.width}x${entries[0]!.contentRect.height}`)).observe(div());
+    assert.deepEqual(seen, ["1:400", "1:800", "5x0"]);
+    const next = ending();
+    FakeResizeObserver.install(next.t);
+    assert.equal(FakeResizeObserver.onObserve, undefined);
+    next.end();
+  });
+
   test("tells nothing before it is told, as a browser does until layout", (t) => {
     const RO = FakeResizeObserver.install(t);
     let calls = 0;

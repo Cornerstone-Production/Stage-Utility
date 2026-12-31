@@ -16,8 +16,10 @@
 //                  disconnected since, or unobserved down to nothing
 //   observer.observed   the elements that observer watches now, in the order given
 //
-// Like the browser's, it reports nothing until told: layout is what makes the real one
-// speak, and jsdom has none. `fire(box)` reports to every live observer, one entry for
+// It reports nothing until told: layout is what makes the real one speak, and jsdom has
+// none. The one thing a browser does without being told is answer once as soon as an
+// element is observed, and `RO.onObserve = { width: 640 }` (or a function returning a
+// box, read each time) makes this one do that for every observe(); unset, it does not. `fire(box)` reports to every live observer, one entry for
 // each element it watches, with `contentRect` the box given, or when none is given what
 // that element's clientWidth and clientHeight say now (a test that stubs them with
 // stubSizes has stubbed what the observer reports), and the callback gets the observer as
@@ -49,6 +51,8 @@ const KEY = "ResizeObserver";
 export class FakeResizeObserver {
   static instances: FakeResizeObserver[] = [];
   static observations: Element[] = [];
+  /** A box to report at once for each element observed, or a function that gives it; none by default. */
+  static onObserve: ObservedBox | (() => ObservedBox) | undefined;
 
   /** The observers watching something now. */
   static live(): FakeResizeObserver[] {
@@ -82,6 +86,8 @@ export class FakeResizeObserver {
   observe(el: Element): void {
     FakeResizeObserver.observations.push(el);
     if (!this.observed.includes(el)) this.observed.push(el);
+    const { onObserve } = FakeResizeObserver;
+    if (onObserve) this.fire(typeof onObserve === "function" ? onObserve() : onObserve);
   }
 
   unobserve(el: Element): void {
@@ -116,6 +122,7 @@ function swap(t: TestContext | undefined, now: typeof FakeResizeObserver | undef
   const was = holders().map((h) => [h, Object.getOwnPropertyDescriptor(h, KEY)] as const);
   FakeResizeObserver.instances = [];
   FakeResizeObserver.observations = [];
+  FakeResizeObserver.onObserve = undefined;
   for (const h of holders()) {
     if (now) Object.defineProperty(h, KEY, { value: now, configurable: true, writable: true });
     else delete h[KEY];

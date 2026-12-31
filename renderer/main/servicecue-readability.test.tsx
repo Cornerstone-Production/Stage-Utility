@@ -21,10 +21,12 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { after, afterEach, describe, test } from "node:test";
+import type { TestContext } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import postcss from "postcss";
 
-import { installRenderDom } from "../test-dom.js";
+import { installRenderDom } from "../test-dom.js";import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
+
 import { RundownTable } from "./rundown-table";
 import { buildServiceCueColumns, resolveServiceCueSpec } from "./servicecue-columns";
 import type { CategoryRole } from "../../main/types/servicecue-roles.js";
@@ -186,29 +188,18 @@ describe("rundown text brightness, through the real table", () => {
     assert.ok(cls.includes("text-fg") && !cls.includes("text-fg-strong"), cls.join(" "));
   });
 
-  test("the stacked (narrow) shape draws the same inks", () => {
+  test("the stacked (narrow) shape draws the same inks", (t) => {
     // The table cells are only one of the two shapes that draw a column's value:
     // under 640px each column becomes `label  value`, and that value used to be
     // hard-coded `text-fg-muted`, so a narrow preview would have kept the 70%
     // text the wide one just lost.
-    const g = globalThis as unknown as { ResizeObserver: unknown };
-    const real = g.ResizeObserver;
-    g.ResizeObserver = class {
-      constructor(private cb: (e: { contentRect: { width: number } }[]) => void) {}
-      observe() { this.cb([{ contentRect: { width: 400 } }]); }
-      unobserve() {}
-      disconnect() {}
-    };
-    try {
-      const { container } = render(<RundownTable items={[SONG]} columns={columns()} roles={[ROLE]} />);
-      assert.equal(container.querySelector("table"), null, "this width did not take the stacked shape");
-      const values = [...container.querySelectorAll("span.min-w-0")];
-      const byText = (t: string) => values.find((v) => v.textContent === t)!;
-      assert.ok(byText("* Play per arrangement").className.split(/\s+/).includes("text-fg-strong"), "stacked department note");
-      assert.ok(byText("5:01").className.split(/\s+/).includes("text-fg-soft"), "stacked Time");
-    } finally {
-      g.ResizeObserver = real;
-    }
+    FakeResizeObserver.install(t).onObserve = { width: 400 };
+    const { container } = render(<RundownTable items={[SONG]} columns={columns()} roles={[ROLE]} />);
+    assert.equal(container.querySelector("table"), null, "this width did not take the stacked shape");
+    const values = [...container.querySelectorAll("span.min-w-0")];
+    const byText = (t: string) => values.find((v) => v.textContent === t)!;
+    assert.ok(byText("* Play per arrangement").className.split(/\s+/).includes("text-fg-strong"), "stacked department note");
+    assert.ok(byText("5:01").className.split(/\s+/).includes("text-fg-soft"), "stacked Time");
   });
 });
 
@@ -229,29 +220,18 @@ describe("the stacked shape sizes the item's notes like a department note", () =
     return { size, weight };
   }
 
-  function stacked(): HTMLElement {
-    const g = globalThis as unknown as { ResizeObserver: unknown };
-    const real = g.ResizeObserver;
-    g.ResizeObserver = class {
-      constructor(private cb: (e: { contentRect: { width: number } }[]) => void) {}
-      observe() { this.cb([{ contentRect: { width: 400 } }]); }
-      unobserve() {}
-      disconnect() {}
-    };
-    try {
-      const { container } = render(<RundownTable items={[SONG]} columns={columns()} roles={[ROLE]} />);
-      assert.equal(container.querySelector("table"), null, "this width did not take the stacked shape");
-      return container;
-    } finally {
-      g.ResizeObserver = real;
-    }
+  function stacked(t: TestContext): HTMLElement {
+    FakeResizeObserver.install(t).onObserve = { width: 400 };
+    const { container } = render(<RundownTable items={[SONG]} columns={columns()} roles={[ROLE]} />);
+    assert.equal(container.querySelector("table"), null, "this width did not take the stacked shape");
+    return container;
   }
 
-  test("the same size and weight as the department note beside it", () => {
+  test("the same size and weight as the department note beside it", (t) => {
     // The title column used to sit in a `font-medium` wrapper, so under 640px the
     // item's notes inherited the full table size at weight 500 while every
     // department note was text-caption2 at normal weight.
-    const root = stacked();
+    const root = stacked(t);
     const row = root.querySelector("div.border-b")!;
     const desc = [...row.querySelectorAll("span")].find((e) => e.textContent === SONG.description)!;
     const note = [...row.querySelectorAll("span.min-w-0")].find((e) => e.textContent === "* Play per arrangement")!;
@@ -261,8 +241,8 @@ describe("the stacked shape sizes the item's notes like a department note", () =
     assert.deepEqual(n, { size: "text-caption2", weight: "normal" });
   });
 
-  test("the title keeps its weight", () => {
-    const root = stacked();
+  test("the title keeps its weight", (t) => {
+    const root = stacked(t);
     const title = [...root.querySelectorAll("span")].find((e) => e.textContent === SONG.title)!;
     assert.equal(effective(title, root).weight, "font-medium");
   });

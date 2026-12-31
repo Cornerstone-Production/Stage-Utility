@@ -6,22 +6,13 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
-import { installRenderDom, unmountAndTeardown, mountInAct } from "../test-dom.js";
+import { installRenderDom, unmountAndTeardown, mountInAct } from "../test-dom.js";import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
+
 
 const teardown = installRenderDom();
 
 const WRAP_WIDTH = 800; // 640..1024 is the compact shape
-(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-  private readonly cb: (e: { contentRect: { width: number } }[]) => void;
-  constructor(cb: (e: { contentRect: { width: number } }[]) => void) {
-    this.cb = cb;
-  }
-  observe(): void {
-    this.cb([{ contentRect: { width: WRAP_WIDTH } }]);
-  }
-  unobserve(): void {}
-  disconnect(): void {}
-};
+FakeResizeObserver.install().onObserve = { width: WRAP_WIDTH };
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = await import("react");

@@ -13,6 +13,8 @@ import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
+import { stubSizes } from "../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../test-fixtures/fake-resize-observer.js";
 
 const teardown = installDom();
 
@@ -32,49 +34,21 @@ function Harness({ shown }: { shown: boolean }) {
 
 describe("useBarFit across an unmount and remount of its element", () => {
   test("re-fits the new element when the observer fires, with no render in between", (t) => {
-    const live = new Map<object, { target: Element; cb: () => void }>();
-    const g = globalThis as unknown as { ResizeObserver: unknown };
-    const RealRO = g.ResizeObserver;
-    g.ResizeObserver = class {
-      constructor(private cb: () => void) {}
-      observe(target: Element) {
-        live.set(this, { target, cb: this.cb });
-      }
-      unobserve() {}
-      disconnect() {
-        live.delete(this);
-      }
-    };
+    const RO = FakeResizeObserver.install(t);
     // The box is 100 wide; the content is wider at every rung until `limit`.
     let limit = 0;
-    const proto = window.HTMLElement.prototype;
-    const realScroll = Object.getOwnPropertyDescriptor(proto, "scrollWidth");
-    Object.defineProperty(proto, "scrollWidth", {
-      configurable: true,
-      get(this: HTMLElement) {
-        return Number(this.dataset.fit ?? 0) >= limit ? 100 : 500;
-      },
-    });
-    Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 100 });
-    t.after(() => {
-      g.ResizeObserver = RealRO;
-      if (realScroll) Object.defineProperty(proto, "scrollWidth", realScroll);
-      else delete (proto as unknown as Record<string, unknown>).scrollWidth;
-      delete (proto as unknown as Record<string, unknown>).clientWidth;
-    });
+    stubSizes({ clientWidth: 100, scrollWidth: (el) => (Number((el as HTMLElement).dataset.fit ?? 0) >= limit ? 100 : 500) }, t);
 
     const view = render(<Harness shown />);
     view.rerender(<Harness shown={false} />);
     view.rerender(<Harness shown />);
     const strip = view.getByTestId("strip");
 
-    const targets = [...live.values()].map((o) => o.target);
-    assert.deepEqual(targets, [strip], "the observer is not on the strip that is in the page");
+    const targets = RO.live().flatMap((o) => o.observed);
+    assert.ok(targets.length === 1 && targets[0] === strip, "the observer is not on the strip that is in the page");
 
     limit = 2;
-    act(() => {
-      for (const o of live.values()) o.cb();
-    });
+    act(() => RO.fire());
     assert.equal(strip.dataset.fit, "2", "a resize did not re-fit the remounted strip");
   });
 });

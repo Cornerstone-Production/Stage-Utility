@@ -159,14 +159,16 @@ const SIZE_WORD = /getBoundingClientRect|(client|offset|scroll)(Width|Height)/;
  *  is not, and nor is an object literal that has one for a field. */
 function sizesByHand(file: string, text: string): boolean {
   const named = scanSource(file, (n) => (ts.isStringLiteralLike(n) && SIZE_NAMES.has(n.text)) || ((ts.isPropertyAssignment(n) || ts.isMethodDeclaration(n)) && ts.isIdentifier(n.name) && SIZE_NAMES.has(n.name.text)), text).length > 0;
-  const isSize = (e: ts.Expression | undefined): boolean => e !== undefined && ((ts.isStringLiteralLike(e) && SIZE_NAMES.has(e.text)) || (named && !ts.isStringLiteralLike(e)));
+  // `Object.defineProperty(window, name, …)` puts a stand-in on the page's window, not on an element.
+  const isSize = (e: ts.Expression | undefined, on: ts.Expression | undefined): boolean =>
+    e !== undefined && ((ts.isStringLiteralLike(e) && SIZE_NAMES.has(e.text)) || (named && !ts.isStringLiteralLike(e) && !(on !== undefined && ts.isIdentifier(on) && GLOBALS.includes(on.text))));
   return (
     scanSource(
       file,
       (node) => {
         if (ts.isBinaryExpression(node)) return node.operatorToken.kind === ts.SyntaxKind.EqualsToken && SIZE_NAMES.has(nameOf(bare(node.left)) ?? "");
         if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false;
-        return ["defineProperty", "method", "property"].includes(node.expression.name.text) && isSize(node.arguments[1]);
+        return ["defineProperty", "method", "property"].includes(node.expression.name.text) && isSize(node.arguments[1], node.arguments[0]);
       },
       text,
     ).length > 0
@@ -365,16 +367,9 @@ const BASES: Base[] = [
     word: SIZE_WORD,
     byHandIn: sizesByHand,
     byHand: [
-      "renderer/app/bar-fit-observer.test.tsx",
       "renderer/components/attendance-trend-chart.test.tsx",
-      "renderer/lib/use-photo-size.test.tsx",
-      "renderer/main/fit-to-box.test.tsx",
-      "renderer/main/layout-letterbox-photo.test.tsx",
-      "renderer/main/layout-photo-follows-scale.test.tsx",
       "renderer/main/no-resize-observer.test.tsx",
-      "renderer/main/patch-view.test.tsx",
       "renderer/main/rundown-keeps-live-row-centred.test.tsx",
-      "renderer/main/rundown-text-scale.test.tsx",
       "renderer/main/transcript-feed-follow.test.tsx",
       "renderer/main/video/video-object.test.tsx",
       "renderer/settings/sections/servicecue-layouts-page.test.tsx",
@@ -392,18 +387,10 @@ const BASES: Base[] = [
     word: "ResizeObserver",
     byHandIn: standsInForObserver,
     byHand: [
-      "renderer/app/bar-fit-observer.test.tsx",
       "renderer/components/attendance-trend-chart.test.tsx",
       "renderer/lib/observe-resize.test.tsx",
-      "renderer/main/fit-to-box.test.tsx",
-      "renderer/main/layout-photo-follows-scale.test.tsx",
       "renderer/main/no-resize-observer.test.tsx",
-      "renderer/main/patch-view.test.tsx",
-      "renderer/main/rundown-footer-colspan.test.tsx",
       "renderer/main/rundown-keeps-live-row-centred.test.tsx",
-      "renderer/main/rundown-row-tint.test.tsx",
-      "renderer/main/rundown-text-scale.test.tsx",
-      "renderer/main/servicecue-readability.test.tsx",
       "renderer/main/transcript-feed-follow.test.tsx",
       "renderer/main/transcript-feed.test.tsx",
       "renderer/settings/sections/servicecue-section-preview.test.tsx",
@@ -818,6 +805,7 @@ describe("giving elements a size by hand", () => {
     'stubSizes({ clientWidth: 400, rect: { width: 1 } }, t); boxOf(svg, { clientHeight: 7 });',
     'Object.defineProperty(drop, "dataTransfer", { value: dataTransfer });',
     "Object.defineProperty(el, name, { value: 1 }); const w = el.clientWidth;",
+    'const frame = { getBoundingClientRect: () => ({ width: 320 }) }; Object.defineProperty(window, name, { value: frame });',
     "const frame = { getBoundingClientRect: () => ({ width: 320 }), offsetWidth: 1280 };",
     "// Element.prototype.getBoundingClientRect = function () {};",
     `const doc = 'el.clientWidth = 4; Object.defineProperty(el, "clientWidth", {})';`,
