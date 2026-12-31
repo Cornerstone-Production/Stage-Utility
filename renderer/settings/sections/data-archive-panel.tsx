@@ -50,12 +50,8 @@ type LeftOut = ServiceMeta & { newBaptismSessions?: number } & (
     | { reason: "recording" | "baptism" | "merging" }
     | { reason: "taper"; endedAt: string; countingUntil: string }
     /** `notHere`: its readings in the file that `into` lacks; null when not known. */
-    | { reason: "merged"; into: ServiceName; notHere: number | null }
+    | { reason: "merged"; into: Pick<ServiceMeta, "serviceKey" | "label">; notHere: number | null }
   );
-interface ServiceName {
-  serviceKey: string;
-  label: string | null;
-}
 
 interface ImportPlan {
   newServices: ServiceMeta[];
@@ -156,20 +152,16 @@ function leftOutWhy(group: LeftOut[]): string {
     }
     case "merged": {
       const merged = group.filter((s) => s.reason === "merged");
+      const { serviceKey, label } = merged[0]!.into;
+      const into = merged.every((s) => s.into.serviceKey === serviceKey) ? `"${label ?? serviceKey}"` : "other services (the server log names each)";
       const known = merged.reduce((n, s) => n + (s.notHere ?? 0), 0);
       return (
-        `${one ? "it was" : "they were"} merged into ${intoNames(merged.map((s) => s.into))} on this machine.` +
+        `${one ? "it was" : "they were"} merged into ${into} on this machine.` +
         (known > 0 ? ` The archive holds ${plural(known, "reading")} of ${one ? "it" : "them"} that ${known === 1 ? "is" : "are"} not here.` : "") +
         (merged.every((s) => s.notHere !== null) ? "" : known > 0 ? " Whether it holds more is not known." : ` Whether the archive holds readings of ${one ? "it" : "them"} that are not here is not known.`)
       );
     }
   }
-}
-
-/** The recordings the left-out ones are in: the one, or that the log names each. */
-function intoNames(into: ServiceName[]): string {
-  const one = new Set(into.map((t) => t.serviceKey)).size === 1;
-  return one ? `"${into[0]!.label ?? into[0]!.serviceKey}"` : "other services (the server log names each)";
 }
 
 /** Whether this choice leaves the service out. A merged-away one comes back only with a Replace that sets back what it went into. */

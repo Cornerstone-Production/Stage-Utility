@@ -651,7 +651,6 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
   const isHere = (name: string, s: ArchiveServiceMeta) => rowsAlreadyIn(name, s, bundle.files, local);
   const concerned = [...services, ...sessionServices(freshSessions, services)];
   const elsewhere = await heldInAnother(concerned, bundle.files, local, merging);
-  const byServiceKey = new Map(services.map((s) => [s.serviceKey, s]));
   for (const s of concerned) {
     if (asked.has(s.serviceKey)) continue;
     asked.add(s.serviceKey);
@@ -659,8 +658,8 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
     const entry = openEntry(s, sessions, merging);
     const held = elsewhere.get(s.serviceKey);
     if (!entry && held) {
-      const target = byServiceKey.get(held.into.serviceKey);
-      const setBack = target !== undefined && differs(target.serviceKey) && !openEntry(target, 0, merging);
+      const target = services.find((x) => x.serviceKey === held.into.serviceKey);
+      const setBack = target && differs(target.serviceKey) && !openEntry(target, 0, merging);
       openServices.push({ ...leftOutBase(s, sessions), ...held, inEveryMode: !setBack });
     }
     if (!entry) continue;
@@ -859,15 +858,16 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const elsewhere = await heldInAnother([...services, ...withSessions], files, local, merging);
   // Left out and said in every mode, whether or not this import would have written it.
   for (const s of services) if (merging.has(s.serviceKey)) leaveOutIfOpen(s);
-  const open = new Set(wanted.filter(leaveOutIfOpen).map((s) => s.serviceKey));
+  wanted.forEach(leaveOutIfOpen);
   // A recording merged away here comes back only with a Replace that sets its target
   // back to the archive's; each such one, with that target.
+  const dirIn = new Map(services.map((s) => [s.serviceKey, s.dir]));
   const returning = new Map<string, string>();
   for (const s of [...services, ...withSessions]) {
     const held = elsewhere.get(s.serviceKey);
     if (!held || leftOut.has(s.serviceKey)) continue;
     const target = held.into.serviceKey;
-    if (replace.has(target) && !open.has(target) && services.some((x) => x.serviceKey === target)) returning.set(s.serviceKey, target);
+    if (replace.has(target) && !leftOut.has(target) && dirIn.has(target)) returning.set(s.serviceKey, target);
     else leaveOut({ ...leftOutBase(s, freshOf(s.serviceKey)), ...held });
   }
   const touched = wanted.filter((s) => !leftOut.has(s.serviceKey));
@@ -1086,7 +1086,6 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // walk out of the archive root.
   const namesOf = (s: (typeof services)[number]) => [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`));
   const inArchive = new Set(files.names());
-  const dirIn = new Map(services.map((s) => [s.serviceKey, s.dir]));
   const isHere = (name: string, s: ArchiveServiceMeta) =>
     rowsAlreadyIn(name, s, files, local, (key, file) => replace.has(key) && !leftOut.has(key) && inArchive.has(`archive/${dirIn.get(key)}/${file}`));
   // Each service's folder is held while its files are written: a row the
@@ -1111,7 +1110,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const stoppedKeys = new Set<string>();
   // One that comes back goes before its target: stopped between them and run again, the
   // target still differs, so both are done. The other way round it was left out for good.
-  for (const s of [...services.filter((x) => returning.has(x.serviceKey)), ...services.filter((x) => !returning.has(x.serviceKey))]) {
+  for (const s of [...services].sort((x, y) => Number(returning.has(y.serviceKey)) - Number(returning.has(x.serviceKey)))) {
     const isTouched = touchedKeys.has(s.serviceKey);
     if (!isTouched && !(s.dir && fillsOnly(s.serviceKey))) continue;
     if (s.dir && !stopped) {
@@ -1142,19 +1141,11 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
                   console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubCause(scrubError(err))})`);
                   rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason, ...(keptHere ? { keptHere: true as const } : {}) });
                 };
-                if (!(await fileExists(dest))) {
-                  try {
-                    const holder = await isHere(name, s);
-                    if (holder !== null) {
-                      attempted.add(name);
-                      console.log(`[archive] import: did not write ${scrub(path.relative(archiveRoot(), dest))}: every row of it is in ${scrub(holder)} here already.`);
-                      continue;
-                    }
-                  } catch (err) {
-                    attempted.add(name);
-                    notWritten(err, false);
-                    continue;
-                  }
+                const holder = (await fileExists(dest)) ? null : await isHere(name, s).catch((err: unknown) => notWritten(err, false));
+                if (holder !== null) {
+                  attempted.add(name);
+                  if (holder) console.log(`[archive] import: did not write ${scrub(path.relative(archiveRoot(), dest))}: every row of it is in ${scrub(holder)} here already.`);
+                  continue;
                 }
                 // From the read of the file here to its rename, a row let in would be written over.
                 sampleArchive.beginWrite(dest);
