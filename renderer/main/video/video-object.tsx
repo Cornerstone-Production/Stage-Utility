@@ -70,8 +70,8 @@ export function VideoObject({
   allowHls: boolean;
   /** This screen's own Video quality; "auto" off a screen. */
   quality: VideoQuality;
-  /** Every screen, so a log line can name the one this page is. */
-  outputs?: Output[];
+  /** Every screen, so a log line can name the one this page is; undefined on a page that is never one. */
+  outputs: Output[] | undefined;
   /** Offer a Listen button. Only the operator's own views say yes. */
   listen?: boolean;
 }) {
@@ -103,7 +103,7 @@ function VideoObjectBody({
   appLogoMonochrome: boolean;
   allowHls: boolean;
   quality: VideoQuality;
-  outputs?: Output[];
+  outputs: Output[] | undefined;
   listen: boolean;
 }) {
   const state = useVideoState();

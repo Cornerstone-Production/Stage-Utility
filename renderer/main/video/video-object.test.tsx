@@ -193,7 +193,7 @@ test("preview route: paused, and nothing is requested until Play is pressed", as
   history.pushState({}, "", "/preview-abc");
   const g = stubGlobals(makeState([makeFeed()]));
   try {
-    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }));
+    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto", outputs: undefined }));
     await settle();
     await settle();
 
@@ -229,7 +229,7 @@ test("preview hidden with the kept Screens page: a playing feed lets go, and pic
   history.pushState({}, "", "/preview-abc");
   const g = stubGlobals(makeState([makeFeed()]));
   try {
-    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }));
+    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto", outputs: undefined }));
     await settle();
     act(() => StubObserver.last?.cb([{ isIntersecting: true }]));
     await settle();
@@ -260,7 +260,7 @@ test("off screen: no request; on screen: one POST; off again past the teardown: 
   const g = stubGlobals(makeState([makeFeed()]));
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }));
+    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto", outputs: undefined }));
     await settleFake();
     await settleFake();
 
@@ -294,7 +294,7 @@ test("a hidden document behaves like off screen", async () => {
   const g = stubGlobals(makeState([makeFeed()]));
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }));
+    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto", outputs: undefined }));
     await settleFake();
     await settleFake();
 
@@ -337,7 +337,7 @@ test("an embed feed renders an iframe with mute=1 and no <video>; off screen rem
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     const { container } = render(
-      React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }),
+      React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto", outputs: undefined }),
     );
     await settleFake();
     await settleFake();
@@ -384,7 +384,7 @@ test("a render error inside the player shows the can't-play state, and a sibling
         "div",
         null,
         React.createElement("span", null, "sibling-marker"),
-        React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }),
+        React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto", outputs: undefined }),
       ),
     );
     await settle();
@@ -408,6 +408,7 @@ test("whenOffline: logo with no app logo configured shows the message state", as
         appLogoMonochrome: false,
         allowHls: true,
         quality: "auto",
+        outputs: undefined,
       }),
     );
     await settle();
@@ -731,7 +732,7 @@ test("a live relay picture registers with the presence heartbeat; going off scre
   const g = stubGlobals(makeState([makeFeed()]));
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }));
+    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto", outputs: undefined }));
     await settleFake();
     await settleFake();
     assert.equal(anyPlaying(), false, "expected nothing registered before the widget is even on screen");
@@ -783,7 +784,7 @@ test("two instances of one layout object each report, and unmounting one leaves 
   const g = stubGlobals(makeState([makeFeed()]));
   try {
     const obj = makeObject();
-    const copy = (key: string) => React.createElement(VideoObject, { key, ...obj, appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" });
+    const copy = (key: string) => React.createElement(VideoObject, { key, ...obj, appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto", outputs: undefined });
     const { rerender } = render(React.createElement("div", null, copy("tile"), copy("expanded")));
     await settle();
     await settle();
@@ -817,8 +818,8 @@ test("two widget instances playing the same feed register under two separate key
       React.createElement(
         "div",
         null,
-        React.createElement(VideoObject, { ...objA, appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }),
-        React.createElement(VideoObject, { ...objB, appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }),
+        React.createElement(VideoObject, { ...objA, appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto", outputs: undefined }),
+        React.createElement(VideoObject, { ...objB, appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto", outputs: undefined }),
       ),
     );
     await settle();
@@ -865,7 +866,7 @@ async function playing(t: import("node:test").TestContext, opts: { height: numbe
     g.restore();
   });
   const draw = (quality: VideoQuality) =>
-    React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality });
+    React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality, outputs: undefined });
   const { container, rerender } = render(draw(opts.quality ?? "auto"));
   const run = async () => {
     for (let i = 0; i < 4; i++) await settleFake();

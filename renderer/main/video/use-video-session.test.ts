@@ -1817,6 +1817,10 @@ async function hlsOnLobby(feed: VideoFeedView, logs: string[]) {
       rerender(at);
       await picture();
     },
+    rename: async (page: string) => {
+      rerender({ ...at, page });
+      await picture();
+    },
     dropAndRetry: async () => {
       act(() => hls.raise({ fatal: true, details: "bufferAppendError", type: "mediaError" }));
       act(() => mock.timers.tick(RETRY_MIN_MS));
@@ -1871,6 +1875,23 @@ test("a run of jumps ends when the screen stops playing: hours later the next ju
     feed.jump();
     const fell = '"F" fell behind over HLS on screen "Lobby"; jumped 4.5 s back to live';
     assert.deepEqual(logs.filter((l) => l.includes("behind")), [fell, fell]);
+  } finally {
+    mock.timers.reset();
+    undoHls();
+  }
+});
+
+test("renaming the screen leaves its picture playing, and the next line has the new name", async () => {
+  stubGlobals({ status: 415 });
+  const undoHls = installFakeHls();
+  mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000_000 });
+  const logs: string[] = [];
+  try {
+    const feed = await hlsOnLobby(RELAY_LIVE, logs);
+    await feed.rename('screen "Foyer"');
+    assert.deepEqual(FakeHls.instances.map((h) => h.calls), [["loadSource /video/f/index.m3u8", "attachMedia"]], "the picture was restarted");
+    feed.jump();
+    assert.deepEqual(logs.filter((l) => l.includes("behind")), ['"F" fell behind over HLS on screen "Foyer"; jumped 4.5 s back to live']);
   } finally {
     mock.timers.reset();
     undoHls();

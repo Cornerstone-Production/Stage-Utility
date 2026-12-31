@@ -86,7 +86,7 @@ async function turns(): Promise<void> {
 }
 async function show(whenOffline?: "nothing"): Promise<void> {
   const config = { type: "video", feedId: "hall", whenOffline } as Extract<LayoutObjectConfig, { type: "video" }>;
-  render(React.createElement(VideoObject, { o: { id: "o", x: 0, y: 0, w: 1, h: 1, z: 0, config }, config, appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }));
+  render(React.createElement(VideoObject, { o: { id: "o", x: 0, y: 0, w: 1, h: 1, z: 0, config }, config, appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto", outputs: undefined }));
   await turns();
   seen(true);
   await turns();
@@ -99,7 +99,7 @@ const says = (text: string) => screen.queryByText(text) !== null;
 
 test("plays the address it asked for with the relay off, and nothing is asked while it is off screen", async () => {
   const config = { type: "video", feedId: "hall" } as Extract<LayoutObjectConfig, { type: "video" }>;
-  render(React.createElement(VideoObject, { o: { id: "o", x: 0, y: 0, w: 1, h: 1, z: 0, config }, config, appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }));
+  render(React.createElement(VideoObject, { o: { id: "o", x: 0, y: 0, w: 1, h: 1, z: 0, config }, config, appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto", outputs: undefined }));
   await settle();
   assert.equal(net.requests.filter((r) => r.path.startsWith("/api/resi")).length, 0, "a feed nobody can see had the server ask Resi");
   seen(true);
