@@ -513,7 +513,8 @@ timings), then the records, the timeline last, so the merged-away service stays
 listed until all of it has moved. A merge can stop anywhere on the way: a file that
 will not move, a full disk, a restart, a power cut. Each row is then in one folder or
 the other, and **pressing Merge again, on the same recording into the same one,
-finishes it**, with every row once, however often it stopped. The reply and a
+finishes it**, with every row once, however often it stopped (one exception is
+[below](#rows-doubled-after-a-stopped-merge)). The reply and a
 `[history]` line say which kinds have all moved and which have a file still to move;
 the History page keeps that notice up until it is dismissed. If not even the first
 file could be moved, nothing has changed and nothing is left to finish.
@@ -540,6 +541,24 @@ damaged or gone. If the server cannot **read** it, it does not know what is lock
 refuses every merge, delete, rebuild and import until the file can be read and the
 server has been restarted.
 
+Two rare cases need a hand before the lock comes off:
+
+- **Merge again says the target `has no file number left`.** Stop the server, and in the
+  target's folder rename the highest-numbered files of that kind to low numbers no file
+  there uses (`spl.999.csv` to `spl.3.csv`). Start it and press **Merge** again.
+- **The target's record is gone, and another record cannot be read.** The server cannot
+  tell which of the two it is, so the merge `stays part-way`. That `[archive]` line names
+  the file it could not read: make it readable and restart, and the lock comes off.
+
+#### Rows doubled after a stopped merge
+
+Rows in `archive-exit-rows.jsonl` ([What it keeps](#what-it-keeps)) are matched against
+their own service's folder, not the one a merge moved its files to. The file stays when
+a start could write only some of its rows. If a merge of a service whose rows it did
+write then stops part-way before the next start, that start writes those rows a second
+time, and they are in the target twice once the merge is finished. Finish a merge
+before restarting while the log says the file is kept.
+
 ### Rows already in both
 
 A merge stopped by v1.33 or older could leave a kind of row in both recordings, and so
@@ -557,6 +576,14 @@ To finish it by hand:
 3. Look for a few of the named file's rows in the target folder's files of the same
    kind. If they are there, move the named file out of the source's folder.
 4. Start the server and press **Merge** again.
+
+The comparison has to fit in the merge's 8 seconds. On a disk too slow for that, Merge
+says instead, every time:
+
+`The merge was stopped: the disk was too slow to answer, and the merge could not start in time. Nothing was changed and nothing recorded was lost; try again.`
+
+Try once more when nothing else is using the disk. If it says so again, no log line names
+the files: follow steps 2 to 4 for every kind of raw file that is in both folders.
 
 The same steps are the way out in the one case where the rows are not a copy: two
 servers that recorded at the same time can each have a file of a row or two that match
