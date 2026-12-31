@@ -1,6 +1,7 @@
 // The marks file, history-merges.json (merge-marks.ts): a lock and a memory, and never
 // what decides which file a merge moves. So a merge stopped part-way finishes with the file
-// damaged in any way, and a mark nobody can finish locks nothing for good.
+// damaged in any way, a mark nobody can finish locks nothing for good, and while the file
+// cannot be read nothing that a mark could forbid goes ahead.
 //
 // The file is read once a start, so a damaged one is met by a server started on it: each
 // of those cases is three processes (fixtures/merge-child.ts).
@@ -27,6 +28,7 @@ const { serviceTimelineStore } = await import("../service-timeline-store.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
 
 const STOP = "rename a/attendance.csv -> t/attendance.101.csv";
+const NOT_READ = "history-merges.json could not be read, so History takes no merge, delete, rebuild or import until it can be and the server has been restarted (EIO)";
 
 describe("a merge stopped part-way, and the marks file damaged before the next start", { concurrency: 4, timeout: 180_000 }, () => {
   const damage: { name: string; to: (file: string) => void; said: RegExp; aside: boolean }[] = [
@@ -52,6 +54,22 @@ describe("a merge stopped part-way, and the marks file damaged before the next s
       assert.equal(fs.readdirSync(data).filter((n) => n.startsWith("history-merges.json.corrupt-")).length, d.aside ? 1 : 0);
     });
   }
+
+  test("not readable: everything a mark could forbid is refused until a restart, by name; an export goes ahead; then the merge finishes", async (t) => {
+    const data = scratchDir(t);
+    const seeded = (await mergeChild(data, ["record"]))!;
+    const want = [...seeded.rows.a, ...seeded.rows.t].sort();
+    await mergeChild(data, ["merge", STOP, "fail"]);
+    const down = (await mergeChild(data, ["next", "unreadable"]))!;
+    const all = Object.fromEntries(["merge", "merge again", "delete", "rebuild", "baptism rebuild", "import, keep mine", "import, merge", "import, replace"].map((k) => [k, `503 ${NOT_READ}`]));
+    assert.deepEqual(down.refused, { ...all, findings: [`it may hold a merge that is part-way: ${NOT_READ}`], resumedAsStored: true });
+    assert.deepEqual(down.after, all, "the file reads again, and no save to it is taken before a restart");
+    assert.equal(down.unchanged, true, "a raw file or the marks file changed");
+    assert.ok(down.lines.some((l) => l.includes("[data-store] history-merges.json could not be read (EIO)")), down.lines.join("\n"));
+    const next = (await mergeChild(data, ["next"]))!;
+    assert.equal(next.answer.status, 200, next.answer.message);
+    assert.deepEqual(next.rows, { a: [], t: want });
+  });
 });
 
 /** A merge of `a` into `t` stopped once its sound had moved; `raw` false: once everything had, at A's folder. */

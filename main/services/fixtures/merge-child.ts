@@ -8,14 +8,20 @@
 //                             never made ("hang"), or made and never answered ("acted").
 //                             Then rows are recorded for both, it says READY, and what the
 //                             merge answers when a signal ends it is its last line.
-//   next                      what server.ts does on start, then Merge again
+//   next [unreadable]         what server.ts does on start, then Merge again; unreadable:
+//                             the marks file cannot be read, and every other change is asked too
 
-export {};
+import fsp from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 
-const { WRITES, ctx, errno, marksOnDisk, merge, onFsCall, recorded, rowsIn } = await import("./merge-pair.js");
+const { MARKS, WRITES, ctx, errno, filesIn, marksOnDisk, merge, onFsCall, recorded, rowsIn } = await import("./merge-pair.js");
 const { sampleArchive, exitLimits } = await import("../archive/sample-archive.js");
 const { sayPartWayMerges } = await import("../archive/merge-marks.js");
+const { exportArchive, importArchive } = await import("../archive/archive-bundle.js");
+const { deleteServiceRecords, rebuildServiceBaptisms, rebuildServiceRecords } = await import("../history-edit.js");
 const { serviceTimelineStore } = await import("../service-timeline-store.js");
+const { splHistoryStore } = await import("../spl-history-store.js");
+const { splRecorder } = await import("../spl-recorder.js");
 const { exitOnSignals } = await import("../shutdown.js");
 
 const say = (answer: Record<string, unknown>) => console.log(JSON.stringify(answer));
@@ -59,18 +65,46 @@ const modes = {
     say({ hit, answer });
   },
 
-  async next() {
+  async next(marks?: string) {
     const start = async () => {
       const recovered = await sampleArchive.recoverExitRows();
       await sayPartWayMerges().catch(() => undefined);
       return recovered;
     };
-    const recovered = await start();
-    const mid = await rows();
-    const here = (await serviceTimelineStore.get("a")) !== null; // gone, the merge had finished but for its mark
-    const answer = here ? await merge("a", "t") : { status: 200 };
-    await sampleArchive.flush();
-    say({ recovered, mid, answer, rows: await rows(), marks: await marksOnDisk() });
+    if (marks !== "unreadable") {
+      const recovered = await start();
+      const mid = await rows();
+      const here = (await serviceTimelineStore.get("a")) !== null; // gone, the merge had finished but for its mark
+      const answer = here ? await merge("a", "t") : { status: 200 };
+      await sampleArchive.flush();
+      return say({ recovered, mid, answer, rows: await rows(), marks: await marksOnDisk() });
+    }
+    let zip = new Uint8Array();
+    const asked = async () => {
+      const said = (work: Promise<unknown>) => work.then(() => "done", (err: Error & { status?: number }) => `${err.status} ${err.message}`);
+      return {
+        merge: await merge("b", "t").then((r) => `${r.status} ${r.message}`),
+        "merge again": await merge("a", "t").then((r) => `${r.status} ${r.message}`),
+        delete: await said(deleteServiceRecords("t")),
+        rebuild: await said(rebuildServiceRecords("t")),
+        "baptism rebuild": await said(rebuildServiceBaptisms("t")),
+        "import, keep mine": await said(importArchive(zip, { mode: "skip" })),
+        "import, merge": await said(importArchive(zip, { mode: "merge" })),
+        "import, replace": await said(importArchive(zip, { mode: "replace" })),
+      };
+    };
+    const before = JSON.stringify([await filesIn("a", "t", "b"), await fsp.readFile(MARKS, "utf8")]);
+    const refused = await onFsCall(["readFile"], [], () => Promise.reject(errno("EIO")), async () => {
+      await start();
+      const taken = await exportArchive();
+      zip = new Uint8Array(taken.zip);
+      const stored = await splHistoryStore.get("t");
+      const resumed = await (splRecorder as unknown as { resumeRecord(r: unknown): Promise<unknown> }).resumeRecord(stored);
+      return { ...(await asked()), findings: taken.findings, resumedAsStored: isDeepStrictEqual(resumed, stored) };
+    });
+    // The file reads again. A save to it is still refused, so nothing changes until a restart.
+    const after = await asked();
+    say({ refused, after, unchanged: before === JSON.stringify([await filesIn("a", "t", "b"), await fsp.readFile(MARKS, "utf8")]) });
   },
 };
 

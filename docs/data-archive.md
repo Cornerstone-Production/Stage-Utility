@@ -265,7 +265,10 @@ samples stay in the archive and nothing in the app removes them. Export a fresh
 archive after merging.
 
 Finish a merge that [stopped part-way](#a-merge-that-stopped-part-way) before
-importing an archive.
+importing an archive: until it has finished, an import leaves both its services
+out, in every mode, and says so. An export is never refused. One taken part-way
+through a merge holds each row once, under one of the two services, and an
+`[archive] export:` line says so.
 
 Merge is for one service recorded on two machines, neither with the whole thing. It
 unions plan items, attendance samples and raw rows, keeping the local entry on any
@@ -523,6 +526,8 @@ would change their raw files or take a record away:
 |---|---|
 | The same merge again | Finishes it |
 | Another merge, a delete, **Rebuild from raw**, a baptism rebuild | Refused, nothing changed: `"A" is part-way through being merged into "T". Press Merge again on "A", choosing "T", to finish that first.` It adds why the last try stopped, naming the file: free that file, then press Merge again |
+| An import | Leaves both out and takes the rest |
+| An export or a scheduled backup | Goes ahead |
 | Editing times, trimming, recalculating | Allowed: they change the record alone |
 | Recording resumes on one of them | It carries on from the stored sound record, not rebuilt from raw |
 
@@ -532,7 +537,7 @@ recordings no longer has a record, nobody can finish the merge: the lock comes o
 
 `history-merges.json` never decides which files move, so a merge still finishes with it
 damaged or gone. If the server cannot **read** it, it does not know what is locked, and
-refuses every merge, delete and rebuild until the file can be read and the
+refuses every merge, delete, rebuild and import until the file can be read and the
 server has been restarted.
 
 ### Rows already in both

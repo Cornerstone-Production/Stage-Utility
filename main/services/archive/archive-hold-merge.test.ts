@@ -384,16 +384,12 @@ for (const [label, date] of [["an empty", ""], ["a null", null]] as const) {
   });
 }
 
-// KNOWN LIMITATION, pinned red and skipped. A merge stopped after it moved the
-// source's raw files into the target leaves the source's record with no raw
-// folder. An import of an older archive that holds the source writes back any raw
-// file this install lacks, so the source's rows return, and pressing Merge again
-// moves them into the target a second time (mergeInto does not de-duplicate).
+// A merge stopped after it moved the source's raw files leaves the source's record with
+// no raw folder. An import of an older archive that holds the source writes back any raw
+// file this install lacks, so it is left out until the merge has finished: its rows would
+// return, and Merge again would move them into the target a second time.
 test(
   "a merge stopped after its raw step, then an older archive imported, then merged again, holds each source row in the target once",
-  {
-    skip: "accepted limitation of the hold PR; closed by the archive rewrite's step 3 (an import leaves out the source of an unfinished merge); remove the skip in that step",
-  },
   async (t) => {
     recordConsole(t);
     const { A, T, aDir, tDir } = await pair("stopimp");

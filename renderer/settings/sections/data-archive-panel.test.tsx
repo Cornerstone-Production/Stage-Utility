@@ -257,11 +257,25 @@ test("several services left out for different reasons get one sentence per reaso
     TAPER,
     { serviceKey: "r2", serviceDate: "2026-01-11", label: null, reason: "recording" },
     { serviceKey: "b2", serviceDate: "2026-01-11", label: null, reason: "baptism" },
+    { serviceKey: "m1", serviceDate: "2026-01-11", label: null, reason: "merging" },
+    { serviceKey: "m2", serviceDate: "2026-01-11", label: null, reason: "merging" },
   ]);
   assert.match(
     text,
-    /Import done\. Left out 2 services: they are recording right now; import again after they end\. Left out 1 service: the service ended at 17:02 and is still counting attendance until 18:02; import again after that\. Left out 2 services: a baptism session for each is in progress; import again after the sessions are finished\./,
+    /Import done\. Left out 2 services: they are recording right now; import again after they end\. Left out 1 service: the service ended at 17:02 and is still counting attendance until 18:02; import again after that\. Left out 2 services: a baptism session for each is in progress; import again after the sessions are finished\. Left out 2 services: they are in a merge that has not finished; finish it in History, then import again\./,
   );
+});
+
+test("before the import, a service in a merge that has not finished is counted as left out, whatever the choice", async () => {
+  stubWith(
+    { ...PLAN, openServices: [{ serviceKey: "a", serviceDate: "2026-01-04", label: "Morning", reason: "merging", newBaptismSessions: 0, inEveryMode: true }] },
+    { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut: [] },
+  );
+  await pickFile();
+  const said = /1 service would be left out: it is in a merge that has not finished; finish it in History, then import again\./;
+  assert.match(pageText(), said);
+  fireEvent.click(within(page).getByRole("button", { name: "Replace mine" }));
+  assert.match(pageText(), said);
 });
 
 // A left-out service's baptism sessions are left out with it, and a service

@@ -1,19 +1,22 @@
 // A History merge stopped part-way, and what everything else does before it is
 // finished: both recordings are locked to all but that same merge, a refusal changes no
-// byte, and what may go on (an edit of the record) goes on.
+// byte, and what may go on (an export, an edit of the record) goes on.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fsp from "node:fs/promises";
 import * as path from "node:path";
+import { strFromU8, unzipSync } from "fflate";
 
 import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("archive-merge-between-", { home: true });
 
-const { dirOf, errno, filesIn, marksOnDisk, merge, onFsCall, recorded, rowsIn } = await import("../fixtures/merge-pair.js");
+const { dirOf, errno, filesIn, marksOnDisk, merge, onFsCall, recorded, recordsOf, rowsIn } = await import("../fixtures/merge-pair.js");
+const { exportArchive, importArchive, inspectArchive } = await import("./archive-bundle.js");
 const history = await import("../history-edit.js");
+const { parseRows } = await import("../csv.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
 const { serviceTimelineStore } = await import("../service-timeline-store.js");
 
@@ -61,6 +64,36 @@ test("every other change to either recording is refused in words, and changes no
   assert.equal(await answerOf(history.rebuildServiceBaptisms("B")), "done");
   assert.equal((await merge("A", "T")).status, 200);
   assert.equal((await merge("B", "T")).status, 200);
+});
+
+test("an import leaves both out in every mode and takes the rest; an export holds each row once and says so", async (t) => {
+  const said = recordConsole(t);
+  await recorded("it", 0);
+  await recorded("ia", 20);
+  await recorded("ib", 40);
+  const zip = (await exportArchive()).zip;
+  const want = await rowsIn("ia", "it");
+  await stopped("ia", "it");
+  const files = await filesIn("ia", "it");
+  const review = await inspectArchive(zip);
+  assert.deepEqual(review.openServices.map((l) => [l.serviceKey, l.reason]), [["ia", "merging"], ["it", "merging"]]);
+  for (const mode of ["skip", "merge", "replace"] as const) {
+    said.lines.length = 0;
+    const done = await importArchive(zip, { mode });
+    assert.deepEqual(done.leftOut.map((l) => [l.serviceKey, l.reason]), [["ia", "merging"], ["it", "merging"]], mode);
+    assert.deepEqual(await filesIn("ia", "it"), files, mode);
+    assert.ok(said.matching("it is in a merge that has not finished; finish it in History, then import again.").length > 0, said.text().join("\n"));
+  }
+  assert.equal((await recordsOf("ib")).length, 3);
+
+  const half = await exportArchive();
+  assert.deepEqual(half.findings, ["it was taken with the merge of ia into it part-way: each row is in it once, under one of the two"]);
+  const packed = Object.entries(unzipSync(half.zip)).filter(([name]) => name.startsWith(`archive/${path.basename(dirOf("ia"))}/`) || name.startsWith(`archive/${path.basename(dirOf("it"))}/`));
+  const rows = packed.filter(([name]) => name.endsWith(".csv")).reduce((n, [, bytes]) => n + parseRows(strFromU8(bytes)).length - 1, 0);
+  assert.equal(rows, want.length);
+  assert.equal((await merge("ia", "it")).status, 200);
+  assert.deepEqual(await rowsIn("it"), want);
+  assert.deepEqual((await exportArchive()).findings, []);
 });
 
 test("an edit of the record is allowed, and the merge still finishes with every row", async (t) => {

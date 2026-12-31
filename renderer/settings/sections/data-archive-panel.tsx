@@ -42,11 +42,12 @@ interface ServiceMeta {
  *  Keeping what this machine has is always the default. */
 type Choice = "skip" | "merge" | "replace";
 
-/** A service an import leaves out whole because its recording is open
- *  (LeftOutService in archive-bundle.ts): its baptism sessions with it, and
- *  for a taper, when it ended and when the count stops (ISO). */
+/** A service an import leaves out whole because its recording is open or a
+ *  History merge of it has not finished (LeftOutService in archive-bundle.ts):
+ *  its baptism sessions with it, and for a taper, when it ended and when the
+ *  count stops (ISO). */
 type LeftOut = ServiceMeta & { newBaptismSessions?: number } & (
-    | { reason: "recording" | "baptism" }
+    | { reason: "recording" | "baptism" | "merging" }
     | { reason: "taper"; endedAt: string; countingUntil: string }
   );
 
@@ -140,6 +141,8 @@ function leftOutWhy(group: LeftOut[]): string {
       return one
         ? "a baptism session for it is in progress; import again after the session is finished."
         : "a baptism session for each is in progress; import again after the sessions are finished.";
+    case "merging":
+      return `${one ? "it is" : "they are"} in a merge that has not finished; finish it in History, then import again.`;
     case "taper": {
       const until = group.reduce((m, s) => (s.reason === "taper" && s.countingUntil > m ? s.countingUntil : m), "");
       return one
@@ -153,7 +156,7 @@ function leftOutWhy(group: LeftOut[]): string {
  *  recording right now; import again after it ends." or, before the import,
  *  "1 service would be left out: …". */
 function leftOutText(services: LeftOut[], when: "done" | "would"): string {
-  return (["recording", "taper", "baptism"] as const)
+  return (["recording", "taper", "baptism", "merging"] as const)
     .map((reason) => {
       const group = services.filter((s) => s.reason === reason);
       if (group.length === 0) return "";
