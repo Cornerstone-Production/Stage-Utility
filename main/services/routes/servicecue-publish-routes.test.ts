@@ -84,7 +84,8 @@ describe("POST /api/servicecue/publish", () => {
   it("refuses this machine's own addresses without the development switch, in the save and in the test, and connects to nothing", async (t) => {
     const before = process.env.STAGE_UTILITY_PUBLISH_ALLOW_LOCAL;
     t.after(() => {
-      process.env.STAGE_UTILITY_PUBLISH_ALLOW_LOCAL = before;
+      if (before === undefined) delete process.env.STAGE_UTILITY_PUBLISH_ALLOW_LOCAL;
+      else process.env.STAGE_UTILITY_PUBLISH_ALLOW_LOCAL = before;
     });
     delete process.env.STAGE_UTILITY_PUBLISH_ALLOW_LOCAL;
     const saved = await post({ url: page.origin, token: TOKEN, enabled: true });
