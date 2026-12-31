@@ -51,11 +51,11 @@ export const QUERY_KEYS = {
  * "PCO not configured" handler errors on a machine that simply has not been set
  * up yet.
  */
-export function useServiceTypes(stageState: StageState | undefined) {
+export function useServiceTypes(stageState: StageState | undefined, enabled = !!stageState?.pcoConfigured) {
   return useQuery({
     queryKey: QUERY_KEYS.serviceTypes,
     queryFn: () => loggedRead("the service types", () => ipc<ServiceTypeDTO[]>("stage:listServiceTypes")),
-    enabled: !!stageState?.pcoConfigured,
+    enabled,
   });
 }
 

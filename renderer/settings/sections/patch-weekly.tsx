@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 
-import { invoke } from "../../lib/api";
+import { useServiceTypes } from "../../app/queries";
 import { useFailedReads } from "../../lib/use-failed-reads";
-import { useResyncOn } from "../../lib/use-resync-on";
 import { pcoConnected, useStageState } from "../../main/use-stage-state";
 import { ErrorNote, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
 import { plural } from "@main/services/plural";
@@ -29,8 +28,6 @@ export function PatchWeekly({
   /** An updater, run on the assignments as they are when it applies: two changes before a re-render both land. */
   onChange: (change: (prev: PatchAssignments) => PatchAssignments) => void;
 }) {
-  // Null until read, so "none" is never drawn for a list still on its way.
-  const [types, setTypes] = useState<ServiceTypeDTO[] | null>(null);
   const stage = useStageState();
   // Only offer the service types enabled on the Plan tab (allowedServiceTypeIds).
   // Empty list = "all active", matching the Plan section's own filter.
@@ -39,39 +36,22 @@ export function PatchWeekly({
   // once it is connected, and until then the panel says to connect it (see
   // pcoConnected).
   const pcoConfigured = pcoConnected(stage.state, stage.error);
-  // Which read FAILED, as opposed to came back empty: a failed filter read is
-  // not "the Plan tab enables every type", and a failed service-type read on a
-  // connected server is not "connect Planning Center".
-  const { failed, fail, clear } = useFailedReads<"types" | "allowed">("patch");
-  // The filter is the stage state's. One that could not be read is said here,
-  // on this panel's tag, and taken back when a state arrives.
+  // The shared query: the app refreshes it when Planning Center connects again, which is what an account change is.
+  const typesRead = useServiceTypes(stage.state ?? undefined, pcoConfigured === true);
+  const types = typesRead.data ?? null;
+  // A failed filter read is not "the Plan tab enables every type": said here on this panel's tag,
+  // and taken back when a state arrives.
+  const { failed, fail, clear } = useFailedReads<"allowed">("patch");
   useEffect(() => {
     if (stage.state) clear("allowed");
     else if (stage.error) fail("allowed", "which service types the Plan tab enables", stage.error);
   }, [stage.state, stage.error, fail, clear]);
-  // A read tried while the state was unknown may have failed only because
-  // Planning Center is not connected; once the state says so, that is the panel.
-  useResyncOn([pcoConfigured], () => {
-    if (pcoConfigured === false) clear("types");
-  });
-  useEffect(() => {
-    if (!pcoConfigured) return;
-    let cancelled = false;
-    invoke<ServiceTypeDTO[]>("stage:listServiceTypes")
-      .then((t) => {
-        if (cancelled) return;
-        setTypes(t);
-        clear("types");
-      })
-      .catch((err: unknown) => { if (!cancelled) fail("types", "the service types", err); });
-    return () => {
-      cancelled = true;
-    };
-  }, [pcoConfigured, fail, clear]);
+  // Only a list that has landed says a type is gone: not one being read again, or kept from a read that failed.
+  const listed = typesRead.isFetching || typesRead.isError ? null : types;
   const visibleTypes = !types ? [] : allowed.length === 0 ? types : types.filter((t) => allowed.includes(t.id));
   // An assigned type that is switched off on the Plan tab, or that Planning Center no longer lists, keeps a row, so it can be cleared.
   const assigned = Object.keys(assignments.byServiceType);
-  const rows = [...visibleTypes, ...inactiveTypes(assigned, types ?? [], allowed), ...goneTypes(assigned, types)];
+  const rows = [...visibleTypes, ...inactiveTypes(assigned, types ?? [], allowed), ...goneTypes(assigned, listed)];
 
   function setStanding(stId: string, variantId: string) {
     onChange((a) => {
@@ -109,7 +89,7 @@ export function PatchWeekly({
       )}
       {pcoConfigured === false ? (
         <p className="border-t border-line pt-2 text-footnote text-fg-subtle">Connect Planning Center to assign a standing patch per service type.</p>
-      ) : failed.has("types") ? (
+      ) : typesRead.isError && !types ? (
         <ErrorNote>Couldn't load the service types.</ErrorNote>
       ) : !types ? (
         <p className="border-t border-line pt-2 text-footnote text-fg-subtle">Loading service types…</p>

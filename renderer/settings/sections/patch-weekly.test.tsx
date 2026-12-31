@@ -22,11 +22,16 @@ import { installRenderDom, settle, unmountAndTeardown, resetClientCaches } from 
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 import { alerts } from "../../test-fixtures/alerts.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { appProviders } from "../../test-fixtures/app-providers.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+// The panel reads the shared service types query, so it stands inside the query client as the app does.
+const { render, screen, cleanup, fireEvent, act } = await appProviders();
 const React = await import("react");
+const { useStageLiveWiring } = await import("../../app/live-wiring.js");
 const { PatchWeekly } = await import("./patch-weekly.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
@@ -94,8 +99,8 @@ test("a failed service-type read on a connected server says so, never 'Connect P
     "a failed read must not tell the operator to connect a Planning Center that is connected",
   );
   assert.ok(
-    net.logs.some((l) => l.tag === "patch" && /the service types/i.test(l.message)),
-    `expected a [patch] line naming the service types — got ${JSON.stringify(net.logs)}`,
+    net.logs.filter((l) => /the service types/i.test(l.message)).length === 1,
+    `expected one line naming the service types — got ${JSON.stringify(net.logs)}`,
   );
 });
 
@@ -175,14 +180,15 @@ const VARIANT = { id: "v1", name: "Acoustic", overrides: {} };
 
 /** The panel over assignments it can change, as the editor holds them. */
 async function mountEditing(byServiceType: Record<string, string>) {
-  let now: PatchAssignments = { byServiceType, byPlan: {} };
+  const held = { now: { byServiceType, byPlan: {} } as PatchAssignments };
+  const apply = (change: (prev: PatchAssignments) => PatchAssignments) => (held.now = change(held.now));
   function Editor() {
-    const [assignments, setAssignments] = React.useState(now);
+    const [assignments, setAssignments] = React.useState(held.now);
     return React.createElement(PatchWeekly, {
       variants: [VARIANT],
       assignments,
       plan: null,
-      onChange: (change) => setAssignments((now = change(now))),
+      onChange: (change) => setAssignments(apply(change)),
     });
   }
   const { container } = render(React.createElement(Editor));
@@ -190,7 +196,7 @@ async function mountEditing(byServiceType: Record<string, string>) {
   await settle();
   await settle();
   return {
-    assigned: () => now.byServiceType,
+    assigned: () => held.now.byServiceType,
     /** Each row as the operator reads it, "label: choice". */
     rows: () => [...container.querySelectorAll("select")].map((s) => `${s.previousElementSibling?.textContent ?? ""}: ${s.selectedOptions[0]?.textContent ?? ""}`),
     clear: (i: number) => act(async () => void fireEvent.change(container.querySelectorAll("select")[i]!, { target: { value: "" } })),
@@ -226,11 +232,104 @@ test("with every type active, none is called inactive", async (t) => {
   assert.deepEqual((await mountEditing({ st2: "v1" })).rows(), ["Weekend: Default patch", "Youth: Acoustic"]);
 });
 
-for (const [when, setup] of [["after a failed read", { failing: "types" }], ["with Planning Center not connected", { pcoConfigured: false }]] as const) {
+// Each says what it is instead: a panel that drew nothing, or its rows from a list it never read, would pass "none is called gone".
+for (const [when, setup, says] of [
+  ["after a failed read", { failing: "types" }, /Couldn't load the service types/],
+  ["with Planning Center not connected", { pcoConfigured: false }, /Connect Planning Center/],
+] as const) {
   test(`${when}, no assigned type is called gone`, async (t) => {
     stubNetwork(t, setup);
     const panel = await mountEditing({ "99": "v1" });
     assert.deepEqual(panel.rows(), []);
+    assert.match(document.body.textContent ?? "", says);
     assert.doesNotMatch(document.body.textContent ?? "", /not in Planning Center/);
   });
 }
+
+test("while the list is still being read, no assigned type is called gone, and the panel says it is loading", async (t) => {
+  fakeNetwork(
+    {
+      "GET /api/service-types": () => new Promise(() => {}),
+      "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, pcoConfigured: true }),
+    },
+    t,
+  );
+  const panel = await mountEditing({ "99": "v1" });
+  assert.deepEqual(panel.rows(), []);
+  assert.match(document.body.textContent ?? "", /Loading service types…/);
+  assert.doesNotMatch(document.body.textContent ?? "", /not in Planning Center|No service types to assign/);
+});
+
+// The list belongs to the account it was read under. Once Planning Center is connected to another account,
+// a type that account has was called gone, judged against the old account's list until the new one landed.
+test("after Planning Center is connected again, no type is called gone until the new list has landed", async (t) => {
+  let connected = true;
+  let listed: () => unknown = () => TYPES;
+  fakeNetwork(
+    {
+      "GET /api/service-types": () => listed(),
+      "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, pcoConfigured: connected }),
+    },
+    t,
+  );
+  const { reloadStageState } = await import("../../main/use-stage-state.js");
+  const panel = await mountEditing({ st9: "v1" });
+  assert.deepEqual(panel.rows(), [...TYPES.map((x) => `${x.name}: Default patch`), "st9 (not in Planning Center): Acoustic"]);
+  connected = false;
+  await act(async () => void (await reloadStageState()));
+  await settle();
+  assert.match(document.body.textContent ?? "", /Connect Planning Center/);
+  let land: (types: ServiceTypeDTO[]) => void = () => {};
+  listed = () => new Promise((resolve) => (land = resolve));
+  connected = true;
+  await act(async () => void (await reloadStageState()));
+  await settle();
+  const text = () => document.body.textContent ?? "";
+  assert.doesNotMatch(text(), /not in Planning Center/, "a type was called gone on the last account's list");
+  await act(async () => land([{ id: "st9", name: "Nine" }]));
+  await settle();
+  assert.deepEqual(panel.rows(), ["Nine: Acoustic"]);
+});
+
+/** What the page does beside the panel: hear the server's connection states, as the app does. */
+function Wired() {
+  useStageLiveWiring();
+  return null;
+}
+const pcoStates = (connection: "connected" | "connecting") => [{ id: "planning-center", enabled: true, connection, message: null, config: {} }];
+const push = (connection: "connected" | "connecting") => act(async () => FakeEventSource.last?.push("integrations:state-changed", pcoStates(connection)));
+
+// An account change keeps Planning Center connected: credentials are applied (connecting) and checked (connected).
+// The app refreshes the shared list on that, and until it lands the old account's list says nothing about what is gone.
+test("when the account changes with Planning Center staying connected, no type is called gone until the new list has landed", async (t) => {
+  let listed: () => unknown = () => TYPES;
+  fakeNetwork({ "GET /api/service-types": () => listed(), "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, pcoConfigured: true }) }, t);
+  render(React.createElement(Wired));
+  const panel = await mountEditing({ st9: "v1" });
+  await push("connected");
+  assert.deepEqual(panel.rows(), [...TYPES.map((x) => `${x.name}: Default patch`), "st9 (not in Planning Center): Acoustic"]);
+  let land: (types: ServiceTypeDTO[]) => void = () => {};
+  listed = () => new Promise((resolve) => (land = resolve));
+  await push("connecting");
+  await push("connected");
+  await settle();
+  assert.doesNotMatch(document.body.textContent ?? "", /not in Planning Center/, "a type was called gone on the last account's list");
+  await act(async () => land([{ id: "st9", name: "Nine" }]));
+  await settle();
+  assert.deepEqual(panel.rows(), ["Nine: Acoustic"]);
+});
+
+test("a list kept from a refresh that failed is shown, and calls no type gone", async (t) => {
+  let listed: () => unknown = () => TYPES;
+  fakeNetwork({ "GET /api/service-types": () => listed(), "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, pcoConfigured: true }) }, t);
+  render(React.createElement(Wired));
+  const panel = await mountEditing({ st9: "v1" });
+  await push("connected");
+  listed = () => reply(503, { error: "down" });
+  await push("connecting");
+  await push("connected");
+  await settle();
+  await settle();
+  assert.deepEqual(panel.rows(), TYPES.map((x) => `${x.name}: Default patch`));
+  assert.doesNotMatch(document.body.textContent ?? "", /not in Planning Center/);
+});
