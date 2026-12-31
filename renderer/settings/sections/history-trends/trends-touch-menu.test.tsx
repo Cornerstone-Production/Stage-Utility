@@ -12,14 +12,6 @@ import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-// The chart refuses to map a pointer against a zero-width box (see trends-card.test.tsx).
-Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-  configurable: true,
-  value() {
-    return { left: 0, top: 0, right: 640, bottom: 217, width: 640, height: 217, x: 0, y: 0, toJSON() {} };
-  },
-});
-
 const { render, act, fireEvent } = await appProviders();
 const { TrendsCard } = await import("./trends-card.js");
 const { LONG_PRESS_MS } = await import("../../../components/ui/context-menu-trigger.js");

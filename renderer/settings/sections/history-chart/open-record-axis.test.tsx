@@ -31,11 +31,6 @@ const teardown = installDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-  configurable: true,
-  value: () => ({ left: 0, top: 0, right: 640, bottom: 217, width: 640, height: 217, x: 0, y: 0, toJSON() {} }),
-});
-
 const { act, render, cleanup } = await import("@testing-library/react");
 const { settle } = await import("../../../test-dom.js");
 const { __resetReplayCacheForTests } = await import("../../../lib/api.js");

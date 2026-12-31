@@ -18,6 +18,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
+import { FakeResizeObserver } from "../../../test-fixtures/fake-resize-observer.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
@@ -297,17 +298,8 @@ test("a load failure shows its own error note, distinct from 'no timeline was re
 // render, before the lane even resolves, and is still that same element
 // once the chart draws inside it — nothing swapped the div out from under
 // the observer partway through.
-test("the host is observed from the very first render, before the lane even loads, and is still the same element once the chart draws inside it", async () => {
-  let observed: Element | null = null;
-  const realRO = (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver;
-  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-    constructor() {}
-    observe(el: Element) {
-      observed = el;
-    }
-    unobserve(): void {}
-    disconnect(): void {}
-  };
+test("the host is observed from the very first render, before the lane even loads, and is still the same element once the chart draws inside it", async (t) => {
+  const RO = FakeResizeObserver.install(t);
   // A read that resolves on a LATER macrotask, never synchronously — exactly what the
   // real invoke()/apiFetch() path always does — so the component's FIRST render
   // genuinely has `loaded === false`.
@@ -319,20 +311,19 @@ test("the host is observed from the very first render, before the lane even load
       ],
     };
   };
-  try {
-    render(React.createElement(HistorySessionChart, { serviceKey: KEY, sessions: [session()], items: [] }));
-    // The FIRST render, before any fetch has resolved: `loaded` is false,
-    // yet the host div already exists and is already being watched.
-    assert.ok(observed, "expected the host to be observed on the very first render, not stranded until content exists inside it");
-    const observedBeforeLoad = observed;
+  render(React.createElement(HistorySessionChart, { serviceKey: KEY, sessions: [session()], items: [] }));
+  // The FIRST render, before any fetch has resolved: `loaded` is false,
+  // yet the host div already exists and is already being watched.
+  assert.ok(RO.observations.length > 0, "expected the host to be observed on the very first render, not stranded until content exists inside it");
+  const observedBeforeLoad = RO.observations.at(-1);
 
-    await settle();
-    await settle();
-    await settle();
+  await settle();
+  await settle();
+  await settle();
 
-    assert.equal(chartCount(), 1, "sanity: the chart drew once the lane loaded");
-    assert.equal(observed, observedBeforeLoad, "expected the SAME host element throughout — nothing swapped the observed div once the chart appeared inside it");
-  } finally {
-    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = realRO;
-  }
+  assert.equal(chartCount(), 1, "sanity: the chart drew once the lane loaded");
+  assert.ok(
+    RO.observations.every((el) => el === observedBeforeLoad),
+    "expected the SAME host element throughout — nothing swapped the observed div once the chart appeared inside it",
+  );
 });

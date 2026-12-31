@@ -5,6 +5,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
+import { stubSizes } from "../../../test-fixtures/element-size.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
@@ -19,12 +20,7 @@ fakeNetwork({ "GET /api/baptism/lane?serviceKey": () => ({ spans: SPANS }) });
 
 // jsdom's getBoundingClientRect is all zeros and onMove bails on a zero-width box.
 const SVG_W = 640;
-Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-  configurable: true,
-  value() {
-    return { left: 0, top: 0, right: SVG_W, bottom: 217, width: SVG_W, height: 217, x: 0, y: 0, toJSON() {} };
-  },
-});
+stubSizes({ rect: { width: SVG_W, height: 217 } });
 
 const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = await import("react");

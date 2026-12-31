@@ -21,6 +21,8 @@ import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
 import { installDom, mountInAct, settle as sharedSettle } from "../../../test-dom.js";
+import { stubSizes } from "../../../test-fixtures/element-size.js";
+import { FakeResizeObserver } from "../../../test-fixtures/fake-resize-observer.js";
 
 const teardown = installDom();
 
@@ -29,12 +31,7 @@ const teardown = installDom();
 // lands at 0). Give the elements a box so a pointer move means something.
 const SVG_W = 640;
 const SVG_H = 217;
-Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-  configurable: true,
-  value() {
-    return { left: 0, top: 0, right: SVG_W, bottom: SVG_H, width: SVG_W, height: SVG_H, x: 0, y: 0, toJSON() {} };
-  },
-});
+stubSizes({ rect: { width: SVG_W, height: SVG_H } });
 
 const { fireEvent, render, screen, cleanup, act } = await import("@testing-library/react");
 
@@ -588,7 +585,7 @@ describe("an ease interrupted by the end of live", () => {
 });
 
 describe("measuring its own width", () => {
-  test("a chart that mounts EMPTY still observes its host", async () => {
+  test("a chart that mounts EMPTY still observes its host", async (t) => {
     // The width effect runs once, on mount, and returns early when the host is
     // not there. The empty branch used to render without the ref, so a section
     // whose data arrives after the first paint — the sound chart, which fetches
@@ -599,29 +596,17 @@ describe("measuring its own width", () => {
     // jsdom lays nothing out, so this cannot assert the WIDTH. What it can
     // assert is the thing that was missing: that the element the chart renders
     // was handed to a ResizeObserver at all. That is the whole bug.
-    const observed: Element[] = [];
-    const real = (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver;
-    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-      observe(el: Element) {
-        observed.push(el);
-      }
-      unobserve() {}
-      disconnect() {}
-    };
-    try {
-      const view = render(chart({ series: [series({ points: [] })] }));
-      assert.equal(observed.length, 1, "an empty chart observed nothing");
-      // And it is the element that actually wraps the section, not a stray node.
-      assert.equal(observed[0].isConnected, true);
-      assert.ok(observed[0].textContent?.includes("Peak"), "the observed host is not the chart's wrapper");
+    const RO = FakeResizeObserver.install(t);
+    const view = render(chart({ series: [series({ points: [] })] }));
+    assert.equal(RO.observations.length, 1, "an empty chart observed nothing");
+    // And it is the element that actually wraps the section, not a stray node.
+    assert.equal(RO.observations[0].isConnected, true);
+    assert.ok(RO.observations[0].textContent?.includes("Peak"), "the observed host is not the chart's wrapper");
 
-      // Data arrives. The observer must still be the one from mount — the effect
-      // does not run again — so the host it holds has to be the right element.
-      view.rerender(chart());
-      assert.equal(observed.length, 1, "the chart re-observed, which the effect deps do not allow");
-    } finally {
-      (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = real;
-    }
+    // Data arrives. The observer must still be the one from mount — the effect
+    // does not run again — so the host it holds has to be the right element.
+    view.rerender(chart());
+    assert.equal(RO.observations.length, 1, "the chart re-observed, which the effect deps do not allow");
   });
 });
 

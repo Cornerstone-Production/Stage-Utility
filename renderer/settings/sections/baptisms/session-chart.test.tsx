@@ -14,7 +14,9 @@ import { after, afterEach, beforeEach, mock, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
 import { baptismState } from "../../../test-fixtures/baptism-state.js";
+import { boxOf, stubSizes } from "../../../test-fixtures/element-size.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
+import { FakeResizeObserver } from "../../../test-fixtures/fake-resize-observer.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 
@@ -25,12 +27,7 @@ const teardown = installRenderDom();
 // box so a pointer move means something. Copied from history-chart.test.tsx's
 // identical need.
 const SVG_W = 640;
-Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-  configurable: true,
-  value() {
-    return { left: 0, top: 0, right: SVG_W, bottom: 217, width: SVG_W, height: 217, x: 0, y: 0, toJSON() {} };
-  },
-});
+stubSizes({ rect: { width: SVG_W, height: 217 } });
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
@@ -176,51 +173,36 @@ test("a session with recorded spans draws the lane and its legend", async () => 
 // nor layout). This one goes further and proves an actual RE-LAYOUT, not just
 // that something got observed, because the finding was specifically that a
 // resize AFTER the lane loads had no effect.
-test("the chart re-lays out when its host resizes, even though the host was empty on the very first render", async () => {
-  let trigger: (() => void) | null = null;
-  let observed: Element | null = null;
-  const real = (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver;
-  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-    constructor(cb: () => void) {
-      trigger = cb;
-    }
-    observe(el: Element) {
-      observed = el;
-    }
-    unobserve(): void {}
-    disconnect(): void {}
-  };
-  try {
-    await mount(
-      {
-        ...BASE,
-        serviceKey: "st1:plan1:resize",
-        finishedAt: "2026-09-20T15:10:00.000Z",
-        sessionStartedAt: "2026-09-20T15:00:00.000Z",
-      },
-      {
-        spans: [
-          { kind: "testimony", person: 1, startedAt: "2026-09-20T15:00:00.000Z", endedAt: "2026-09-20T15:01:48.000Z" },
-        ],
-      },
-    );
+test("the chart re-lays out when its host resizes, even though the host was empty on the very first render", async (t) => {
+  const RO = FakeResizeObserver.install(t);
+  await mount(
+    {
+      ...BASE,
+      serviceKey: "st1:plan1:resize",
+      finishedAt: "2026-09-20T15:10:00.000Z",
+      sessionStartedAt: "2026-09-20T15:00:00.000Z",
+    },
+    {
+      spans: [
+        { kind: "testimony", person: 1, startedAt: "2026-09-20T15:00:00.000Z", endedAt: "2026-09-20T15:01:48.000Z" },
+      ],
+    },
+  );
 
-    await eventually(() => assert.ok(observed, "expected the host to be observed once the lane finished loading and the chart drew"));
-    const svg = await eventually(() => screen.getByRole("img", { name: /Baptism session timeline/i })) as unknown as SVGSVGElement;
-    assert.equal(svg.getAttribute("viewBox")?.split(" ")[2], "640", "sanity: the default width before any resize");
+  await eventually(() => assert.ok(RO.live().length > 0, "expected the host to be observed once the lane finished loading and the chart drew"));
+  const svg = await eventually(() => screen.getByRole("img", { name: /Baptism session timeline/i })) as unknown as SVGSVGElement;
+  assert.equal(svg.getAttribute("viewBox")?.split(" ")[2], "640", "sanity: the default width before any resize");
 
-    Object.defineProperty(observed!, "clientWidth", { value: 900, configurable: true });
-    act(() => trigger!());
-    await settle();
+  const host = RO.live().at(-1)!;
+  boxOf(host.observed.at(-1)!, { clientWidth: 900 });
+  act(() => host.fire());
+  await settle();
 
-    assert.equal(
-      svg.getAttribute("viewBox")?.split(" ")[2],
-      "900",
-      "the chart must re-lay out to the host's new width once it resizes",
-    );
-  } finally {
-    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = real;
-  }
+  assert.equal(
+    svg.getAttribute("viewBox")?.split(" ")[2],
+    "900",
+    "the chart must re-lay out to the host's new width once it resizes",
+  );
 });
 
 // The window used to be the WHOLE SERVICE's plan and spans, not the

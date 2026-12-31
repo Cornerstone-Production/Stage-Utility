@@ -10,14 +10,18 @@
 //
 // What it keeps, across every observer a test's code makes (empty at each `install`):
 //   RO.instances   every observer constructed, oldest first
+//   RO.observations  every element handed to observe(), in order, one that is observed
+//                  again included
 //   RO.live()      those observing something now: observed at least once, and not
 //                  disconnected since, or unobserved down to nothing
 //   observer.observed   the elements that observer watches now, in the order given
 //
 // Like the browser's, it reports nothing until told: layout is what makes the real one
 // speak, and jsdom has none. `fire(box)` reports to every live observer, one entry for
-// each element it watches, with `contentRect` the box given (zeros by default), and the
-// callback gets the observer as its second argument. A disconnected observer hears
+// each element it watches, with `contentRect` the box given, or when none is given what
+// that element's clientWidth and clientHeight say now (a test that stubs them with
+// stubSizes has stubbed what the observer reports), and the callback gets the observer as
+// its second argument. A disconnected observer hears
 // nothing. `observer.fire(box)` reports to one.
 //
 // A test that is about a browser with no ResizeObserver at all (a panel's fallback
@@ -44,6 +48,7 @@ const KEY = "ResizeObserver";
 
 export class FakeResizeObserver {
   static instances: FakeResizeObserver[] = [];
+  static observations: Element[] = [];
 
   /** The observers watching something now. */
   static live(): FakeResizeObserver[] {
@@ -51,7 +56,7 @@ export class FakeResizeObserver {
   }
 
   /** Report a box to every live observer. */
-  static fire(box: ObservedBox = {}): void {
+  static fire(box?: ObservedBox): void {
     for (const o of FakeResizeObserver.live()) o.fire(box);
   }
 
@@ -75,6 +80,7 @@ export class FakeResizeObserver {
   }
 
   observe(el: Element): void {
+    FakeResizeObserver.observations.push(el);
     if (!this.observed.includes(el)) this.observed.push(el);
   }
 
@@ -87,9 +93,12 @@ export class FakeResizeObserver {
   }
 
   /** Report a box for each element watched. Nothing, once disconnected. */
-  fire({ width = 0, height = 0 }: ObservedBox = {}): void {
+  fire(box?: ObservedBox): void {
     if (this.observed.length === 0) return;
-    const entries = this.observed.map((target) => ({ target, contentRect: { width, height, x: 0, y: 0, top: 0, left: 0, right: width, bottom: height } }) as unknown as ResizeObserverEntry);
+    const entries = this.observed.map((target) => {
+      const { width = target.clientWidth, height = target.clientHeight } = box ?? {};
+      return { target, contentRect: { width, height, x: 0, y: 0, top: 0, left: 0, right: width, bottom: height } } as unknown as ResizeObserverEntry;
+    });
     this.callback(entries, this as unknown as ResizeObserver);
   }
 }
@@ -106,6 +115,7 @@ function swap(t: TestContext | undefined, now: typeof FakeResizeObserver | undef
   if (!t && runner.getTestContext?.()) throw new Error("FakeResizeObserver was called with no context inside a test or a hook: hand it `t`, or call it at the top of the file");
   const was = holders().map((h) => [h, Object.getOwnPropertyDescriptor(h, KEY)] as const);
   FakeResizeObserver.instances = [];
+  FakeResizeObserver.observations = [];
   for (const h of holders()) {
     if (now) Object.defineProperty(h, KEY, { value: now, configurable: true, writable: true });
     else delete h[KEY];

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
+import { stubSizes } from "./element-size.js";
 import { FakeResizeObserver } from "./fake-resize-observer.js";
 
 const teardown = installDom();
@@ -32,10 +33,11 @@ describe("install", () => {
     const RO = FakeResizeObserver.install(first.t);
     new RO(() => {});
     assert.equal(RO.instances.length, 1);
+    new RO(() => {}).observe(div());
     first.end();
     const second = ending();
     FakeResizeObserver.install(second.t);
-    assert.equal(FakeResizeObserver.instances.length, 0);
+    assert.deepEqual([FakeResizeObserver.instances.length, FakeResizeObserver.observations.length], [0, 0]);
     second.end();
   });
 
@@ -62,6 +64,7 @@ describe("what it does", () => {
     assert.deepEqual([one.observed.length, RO.live().length], [2, 2]);
     one.unobserve(a);
     assert.deepEqual([one.observed.length, RO.live().length], [1, 2]);
+    assert.deepEqual(RO.observations, [a, a, b, b]);
     two.disconnect();
     assert.deepEqual([two.observed.length, RO.live().length, RO.instances.length], [0, 1, 2]);
   });
@@ -83,16 +86,21 @@ describe("what it does", () => {
     assert.deepEqual(seen, ["one a:640x360,b:640x360 true"]);
   });
 
-  test("a box not given is zeros, and one observer can be told alone", (t) => {
+  test("a box not given is what the element's own client size says now, and one observer can be told alone", (t) => {
     const RO = FakeResizeObserver.install(t);
-    const widths: number[] = [];
-    const one = new RO((entries) => widths.push(entries[0]!.contentRect.width));
-    const other = new RO(() => widths.push(-1));
+    let wide = 300;
+    stubSizes({ clientWidth: () => wide, clientHeight: 40 }, t);
+    const seen: string[] = [];
+    const one = new RO((entries) => seen.push(`${entries[0]!.contentRect.width}x${entries[0]!.contentRect.height}`));
+    const other = new RO(() => seen.push("other"));
     one.observe(div());
     other.observe(div());
     one.fire();
-    one.fire({ width: 5 });
-    assert.deepEqual(widths, [0, 5]);
+    wide = 500;
+    one.fire();
+    one.fire({ width: 5, height: 6 });
+    one.fire({ width: 7 });
+    assert.deepEqual(seen, ["300x40", "500x40", "5x6", "7x40"]);
   });
 
   test("tells nothing before it is told, as a browser does until layout", (t) => {

@@ -32,12 +32,6 @@ const teardown = installDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-/** The chart maps a pointer against its own box, and jsdom's is all zeros. */
-Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-  configurable: true,
-  value: () => ({ left: 0, top: 0, right: 640, bottom: 217, width: 640, height: 217, x: 0, y: 0, toJSON() {} }),
-});
-
 const { act, render, cleanup } = await import("@testing-library/react");
 const React = await import("react");
 const { useEffect, useState } = React;
