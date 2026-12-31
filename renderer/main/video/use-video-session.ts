@@ -965,6 +965,9 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
   const attemptPhase = phased.epoch === epoch || adopting ? phased.phase : "connecting";
   const phase = phaseOf(verdict, attemptPhase);
 
+  // A run of jumps ends with the HLS picture it is about, not with a retry of it.
+  useEffect(() => () => behindLogRef.current?.forget(), [epoch]);
+
   useEffect(() => {
     if (!active || !video || !attemptChoice) return undefined;
     const choice = attemptChoice;
