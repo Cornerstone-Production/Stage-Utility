@@ -42,10 +42,10 @@ click outside all ask before they discard: with unsaved edits you get **Keep
 editing / Discard / Save & close**, and *Save & close* only closes if the save
 was accepted — a credential the device refuses stays on screen.
 
-That question covers the form and the repeater lists a dialog can hold — the
-Ross TSL **multiviewer feeds** and the ProPresenter **additional instances**,
-which each have their own Save button. Saving from the confirm writes those
-lists as well as the form.
+**Save** and **Discard** at the bottom, and that question, cover everything in the
+dialog: the form, and the list some dialogs hold under it (Resi's **devices to
+watch**, the Ross TSL **multiviewer feeds**, the ProPresenter **additional
+instances**).
 
 ## Test
 
@@ -169,7 +169,7 @@ A panel holding a repeater row that cannot wrap marks its root with
 wide variant. A new one that forgets fails `integration-dialog-size.test.tsx`.
 
 The panels that hold a list share their scaffold. The Ross TSL feeds and the
-ProPresenter instances, which buffer their rows behind a Save button, use
+ProPresenter instances, which hold their rows until the dialog's Save, use
 `useRepeaterRows` (`integration-panel-helpers.ts`). The OSC targets, RossTalk
 targets and wireless connections, which save each edit as it is made, draw their
 list through `integration-row-list.tsx`, their badge through `TargetBadge` or

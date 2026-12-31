@@ -2,10 +2,9 @@
 // the dialog itself does not hold.
 //
 // The integration dialog compares its own form against the saved config to know
-// whether it is dirty. That comparison cannot see a sub-panel: RossTslFeedsPanel
-// and ProPresenterInstancesPanel each buffer a list of rows in their own
-// useState, and
-// neither `feeds` nor `instances` is in the descriptor's configSchema. The
+// whether it is dirty. That comparison cannot see a sub-panel: ResiDevicesPanel,
+// RossTslFeedsPanel and ProPresenterInstancesPanel each buffer a list in their own
+// useState, under a config key that is not in the descriptor's configSchema. The
 // dialog is keyed on the integration id, so dismissing it unmounted the panel
 // and the buffer went with it: add an instance, type a name and an address,
 // press Escape, and it was gone with no question asked.

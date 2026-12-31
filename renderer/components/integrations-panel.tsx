@@ -443,8 +443,8 @@ export function IntegrationDialog({
   /** True for the whole of a Save, panels included. */
   const [savingAll, setSavingAll] = useState(false);
 
-  // Sub-panels that hold their own unsaved buffer (the Ross TSL feeds, the
-  // ProPresenter instances) register here. Their rows are not in the
+  // Sub-panels that hold their own unsaved buffer (Resi's devices, the Ross TSL
+  // feeds, the ProPresenter instances) register here. Their rows are not in the
   // descriptor's configSchema, so the comparison below is blind to them and
   // dismissing the dialog unmounted the buffer with no question asked.
   const panels = useUnsavedWork();

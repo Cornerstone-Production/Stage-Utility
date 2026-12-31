@@ -10,7 +10,7 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
-import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
@@ -33,9 +33,12 @@ const PROPRESENTER = INTEGRATION_DESCRIPTOR_FIXTURE.find((d) => d.id === "propre
 
 /** When set, a save is answered this many milliseconds late. */
 let saveDelayMs = 0;
+/** When set, a save is refused. */
+let refuse = false;
 /** What the server answers a save with: the config it was sent, saved. */
 const saved = (id: string) => async (req: { body: unknown }) => {
   if (saveDelayMs > 0) await new Promise((r) => setTimeout(r, saveDelayMs));
+  if (refuse) return reply(500, { error: "Disk is full" });
   return blankState(id, { configured: true, config: (req.body as { config: Record<string, unknown> }).config });
 };
 const net = fakeNetwork({
@@ -50,6 +53,7 @@ beforeEach(() => {
   cleanup();
   net.requests.length = 0;
   saveDelayMs = 0;
+  refuse = false;
 });
 
 after(() => unmountAndTeardown(cleanup, teardown));
@@ -374,6 +378,19 @@ describe("dismissing a dialog whose sub-panel holds unsaved rows", () => {
     assert.equal(rows.length, 1, "Save & close did not write the instance");
     assert.equal(rows[0].name, "Overflow", "it wrote a row, but not the one that was typed");
     assert.equal(o.closes, 1, "it saved but never closed");
+  });
+
+  test("Save & close stays open on a refused row, with the row still there", async () => {
+    const o = await openProPresenter();
+    await addInstance("Overflow");
+    refuse = true;
+    fireEvent.keyDown(propSettings(), { key: "Escape" });
+    await settle();
+    fireEvent.click(button(confirmDialog()!, "Save & close"));
+    await settleFor(60);
+    assert.equal(configPosts().length, 1);
+    assert.equal(o.closes, 0, "it closed over a row that was not saved");
+    assert.equal(propSettings().querySelector<HTMLInputElement>('[aria-label="Instance name"]')?.value, "Overflow");
   });
 
   test("the confirm goes busy for the WHOLE save, panels included", async () => {
