@@ -22,7 +22,7 @@
 // gate does anything at all — that is here.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import type { CueManifest } from "@main/services/cue-manifest";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
@@ -59,17 +59,27 @@ const { HOME_VIEW_ID, defaultHomeLayout } = await import("@main/services/home-vi
 
 STATE = DEFAULT_STAGE_STATE;
 
+/** How long the client waits after its channel set changes before it reports it (api.ts's reportChannels). */
+const REPORT_DEBOUNCE_MS = 200;
+
+/** Let the client's debounced channel report go, and the report it sends land. */
+async function reportsSent(): Promise<void> {
+  await act(async () => {
+    mock.timers.tick(REPORT_DEBOUNCE_MS);
+  });
+  await settle({ turns: 2 });
+}
+
 /**
  * The channels the server is currently told this client renders.
  *
- * The report is debounced 200 ms after the channel set last changed, and reads
- * the set when it fires, so the newest report after that wait is the set as it
- * stands.
+ * The client reports 200 ms after the channel set changes, and builds the report
+ * when it sends it, so the newest report after that is the set as it stands. The
+ * wait is a setTimeout, which every case here has mocked (beforeEach): it is moved
+ * past the debounce, not waited out, and two turns let the report land on the fake network.
  */
 async function subscribed(): Promise<Set<string>> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 230));
-  });
+  await reportsSent();
   const sent = reports();
   assert.ok(sent.length > 0, "the client never reported its channels — nothing below would mean anything");
   return new Set(sent[sent.length - 1]);
@@ -98,6 +108,8 @@ async function mount(useHooks: (layout?: LayoutDTO) => void, layout?: LayoutDTO)
 }
 
 beforeEach(() => {
+  // The client reports its channels from a debounce timer; see subscribed().
+  mock.timers.enable({ apis: ["setTimeout"] });
   net.requests.length = 0;
   STATE = DEFAULT_STAGE_STATE;
 });
@@ -105,6 +117,10 @@ afterEach(async () => {
   cleanup();
   await settle();
   await resetClientCaches();
+  // A case that never asked what was reported leaves the debounce armed. Let it go, or the
+  // client believes a report is still coming and arms none for the next case.
+  mock.timers.tick(REPORT_DEBOUNCE_MS);
+  mock.timers.reset();
 });
 after(() => unmountAndTeardown(cleanup, teardown));
 
@@ -125,7 +141,10 @@ describe("useDashboardState, which eight surfaces call for the stage state and P
   test("useProPresenterStatus switched off reads nothing and subscribes to nothing", async () => {
     await mount(() => useProPresenterStatus(false));
     assert.equal(count("/api/propresenter/status"), 0);
-    assert.ok(!(await subscribed()).has("propresenter:status"));
+    // A hook that subscribes nothing makes no report, so there may be none: what is checked is that
+    // no report names the channel. (This case used to read the report the last case's unmount sent.)
+    await reportsSent();
+    assert.ok(!reports().flat().includes("propresenter:status"), "a switched-off hook subscribed to ProPresenter's channel");
   });
 });
 
