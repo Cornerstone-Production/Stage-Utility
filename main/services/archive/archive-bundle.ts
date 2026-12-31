@@ -674,7 +674,9 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
   const merging = await partWayServices();
   const holderOf: HolderOf = (name, s) => rowsAlreadyIn(name, s, bundle.files, local);
   const concerned = [...services, ...sessionServices(freshSessions, services)];
-  const elsewhere = await heldInAnother(concerned, bundle.files, local, merging);
+  const inArchive = archiveHas(bundle.files, services);
+  const isArchives = (key: string) => services.some((s) => s.serviceKey === key) && !differs(key);
+  const elsewhere = await heldInAnother(concerned, bundle.files, local, merging, isArchives, inArchive);
   for (const s of concerned) {
     if (asked.has(s.serviceKey)) continue;
     asked.add(s.serviceKey);
@@ -712,7 +714,7 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
     differingServices: present.filter((s) => differs(s.serviceKey)),
     openServices,
     identicalMissingFiles,
-    extraCopies: await countExtraCopies(asArchived, archiveHas(bundle.files, services)),
+    extraCopies: await countExtraCopies(asArchived, inArchive),
     // Counting those of an open service: whether it is left out depends on the
     // mode, so the panel takes each one's newBaptismSessions off.
     newBaptismSessions: freshSessions.length,
@@ -884,7 +886,9 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // A service the import writes only the baptism sessions of (one that is
   // identical, or differs under Keep mine) is asked too, whatever the mode.
   const withSessions = sessionServices(freshSessions, services);
-  const elsewhere = await heldInAnother([...services, ...withSessions], files, local, merging);
+  const inArchive = archiveHas(files, services);
+  const isArchives = (key: string) => services.some((s) => s.serviceKey === key) && !contentDiffers(key);
+  const elsewhere = await heldInAnother([...services, ...withSessions], files, local, merging, isArchives, inArchive);
   // Left out and said in every mode, whether or not this import would have written it.
   for (const s of services) if (merging.has(s.serviceKey)) leaveOutIfOpen(s);
   wanted.forEach(leaveOutIfOpen);
@@ -908,7 +912,6 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // s.dir is the manifest's claim: used only to match entry names; the
   // destination is recomputed by serviceDirName, so a crafted manifest cannot
   // walk out of the archive root.
-  const inArchive = archiveHas(files, services);
   const holderOf: HolderOf = (name, s) =>
     rowsAlreadyIn(name, s, files, local, (key, file) => replace.has(key) && !leftOut.has(key) && inArchive(key, file));
   const csvFault = await csvMergeFault(touched.filter((t) => merge.has(t.serviceKey)), files, holderOf);

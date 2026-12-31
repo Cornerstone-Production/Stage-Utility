@@ -427,6 +427,53 @@ test("each of two went into the other once: a file is not removed on the strengt
   assert.equal((await rowsIn("a")).length, 6);
 });
 
+for (const mode of MODES) {
+  test(`${mode}: a mark left by an import that stopped does not keep its service out once that is deleted in History`, async (t) => {
+    recordConsole(t);
+    await recorded("t", 0);
+    await recorded("a", 20);
+    const [zip, rows] = [await buildArchive(), [await rowsIn("a"), await rowsIn("t")]];
+    await merged("a", "t");
+    await onFsCall(["rename"], ["a", "t"], (call) => (call.text.includes("history-merges") ? Promise.reject(errno("ENOSPC")) : call.act()), () => importArchive(zip, { mode: "replace" }));
+    await deleted("a");
+    assert.deepEqual([await marksOnDisk(), await recordsOf("a")], [["a into t: finished"], []]);
+    const plan = await inspectArchive(zip);
+    assert.deepEqual([plan.newServices.map((s) => s.serviceKey), plan.openServices], [["a"], []]);
+    const done = await importArchive(zip, { mode });
+    assert.deepEqual([done.added, done.leftOut, await marksOnDisk()], [["a"], [], []]);
+    assert.deepEqual([await rowsIn("a"), await rowsIn("t")], rows);
+  });
+}
+
+test("a service merged away with no raw file is left out: its target's records are not the archive's", async (t) => {
+  recordConsole(t);
+  await recorded("t", 0, { raw: sound("t", 0) });
+  await recorded("a", 20, { raw: {} });
+  const zip = await buildArchive();
+  await merged("a", "t");
+  const done = await importArchive(zip, { mode: "skip" });
+  assert.deepEqual([done.added, done.leftOut.map((l) => `${l.serviceKey} ${l.reason}`)], [[], ["a merged"]]);
+});
+
+// T is the archive's again, but still holds A's rows; and in the second, T2 does, further on.
+for (const [what, holder] of [["the target", "t"], ["the one that went into", "t2"]] as const) {
+  test(`a service deleted in History stays out while ${what} still holds its merged-in file`, async (t) => {
+    recordConsole(t);
+    await recorded("t", 0, { raw: sound("t", 0) });
+    await recorded("t2", 40, { raw: sound("t2", 40) });
+    await recorded("a", 20, { raw: sound("a", 20) });
+    const zip = await buildArchive();
+    await merged("a", "t");
+    if (holder === "t2") await merged("t", "t2");
+    await onFsCall(["rm"], ["a", "t", "t2"], (call) => (/^rm t2?\/spl/.test(call.text) ? Promise.reject(errno("EIO")) : call.act()), () => importArchive(zip, { mode: "replace" }));
+    await deleted("a");
+    const before = await filesIn("a", "t", "t2");
+    const done = await importArchive(zip, { mode: "skip" });
+    assert.deepEqual([done.added, done.leftOut.map((l) => `${l.serviceKey} ${l.reason}`)], [[], ["a merged"]]);
+    assert.ok(Object.values(before).some((text) => text.includes(",a,x,80")));
+  });
+}
+
 test("a mark that could not be saved is said, and the next import of the archive drops it", async (t) => {
   const said = recordConsole(t);
   await recorded("t", 0, { raw: sound("t", 0) });

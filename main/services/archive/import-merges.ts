@@ -26,13 +26,24 @@ export interface HeldInAnother {
   notHere: number | null;
 }
 
-/** Each of an archive's services that a merge on this server took away (mergedInto). */
-export async function heldInAnother(services: ArchiveServiceMeta[], files: UnpackedArchive, here: ServicesHere, merging: ReadonlySet<string>) {
+/**
+ * Each of an archive's services that a merge on this server took away (mergedInto).
+ * `isArchives`: whether a service here has the archive's records.
+ */
+export async function heldInAnother(
+  services: ArchiveServiceMeta[], files: UnpackedArchive, here: ServicesHere, merging: ReadonlySet<string>,
+  isArchives: (serviceKey: string) => boolean, inArchive: InArchive,
+) {
+  const chains = await mergeChains();
   const out = new Map<string, HeldInAnother & { serviceKey: string; serviceDate: string; label: string | null }>();
   for (const s of services) {
     if (out.has(s.serviceKey)) continue;
     const target = (await mergedInto(s.serviceKey, (key) => here.has(key)))?.serviceKey;
     if (!target) continue;
+    // An import that brought it back can stop before it drops the mark. With its record then
+    // deleted in History, the mark alone would keep it out for good.
+    const into = chains.get(s.serviceKey)!.slice(1).filter((key) => here.has(key));
+    if (await holdNothingMerged(into, here, merging, isArchives, inArchive)) continue;
     const { serviceDate, label } = here.get(target)!;
     // Part-way through a merge of its own, the target's rows are in two folders.
     const notHere = merging.has(target) ? null : await countNotIn(serviceDirPath(target, serviceDate), s, files).catch((err: unknown) => {
@@ -43,6 +54,26 @@ export async function heldInAnother(services: ArchiveServiceMeta[], files: Unpac
     out.set(s.serviceKey, { ...service, reason: "merged", into: { serviceKey: target, label }, notHere });
   }
   return out;
+}
+
+/**
+ * Whether each of these services is as the archive has it, with no merged-in file beside:
+ * then nothing that was merged into them is in them any more. No while a folder does not list.
+ */
+async function holdNothingMerged(
+  keys: string[], here: ServicesHere, merging: ReadonlySet<string>, isArchives: (serviceKey: string) => boolean, inArchive: InArchive,
+): Promise<boolean> {
+  for (const key of keys) {
+    if (merging.has(key) || !isArchives(key)) return false;
+    for (const base of ARCHIVE_SOURCES) {
+      const names = await rolledFiles(serviceDirPath(key, here.get(key)!.serviceDate), base).catch((err: unknown) => {
+        console.warn(`[archive] import: could not look for files a merge here had moved into ${scrub(key)}: ${scrubCause(errorMessage(err))}`);
+        return null;
+      });
+      if (!names || names.some((name) => rollIndex(name, base) >= FIRST_MERGED && !inArchive(key, name))) return false;
+    }
+  }
+  return true;
 }
 
 /** How many of the raw rows the archive holds for `s` are not in the folder `dir`, counting copies. */

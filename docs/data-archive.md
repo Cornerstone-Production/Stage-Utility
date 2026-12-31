@@ -278,7 +278,9 @@ copy holds readings the target does not, it adds how many: `The archive holds 12
 readings of it that are not here.` They stay in the archive; to see them, import it on a
 server without either service. If the two could not be compared it says that is not
 known. Deleting the target releases the service merged into it, and so does
-recording it again: it is then imported like any other.
+recording it again: it is then imported like any other. So is one whose target is as the
+archive has it and holds nothing merged in, as after an import that brought the service
+back and was cut short.
 
 When the service merged away and the one it went into are both here as the archive has
 them, after **Replace mine** or once the target was deleted, the raw files the merge had
