@@ -17,6 +17,7 @@ import { after, before, describe, it } from "node:test";
 import ts from "typescript";
 
 import { tcpPort } from "../../services/fixtures/free-port.js";
+import { within } from "../../services/fixtures/within.js";
 import { makeCertificate, startSelfSignedServer, type CertificatePair, type SelfSignedServer } from "../../services/fixtures/self-signed-page.js";
 import * as https from "node:https";
 import { certificateFromPem, PinnedAgent, presentedInstead, readPresentedCertificate, storedPinKey, type PresentedCertificate } from "./tls-certificate.js";
@@ -94,10 +95,11 @@ describe("reading a presented certificate", () => {
     try {
       // Bounded here too, so a read with no timeout fails this case instead of hanging the file.
       const read = readPresentedCertificate("localhost", (silent.address() as net.AddressInfo).port, 200);
-      const outcome = await Promise.race([
+      const outcome = await within(
         read.then(() => "answered", (err: Error) => err.message),
-        new Promise<string>((r) => setTimeout(() => r("still waiting after 3s"), 3_000)),
-      ]);
+        "the read to be given up on",
+        3_000,
+      );
       assert.match(outcome, /no answer within 0.2s/, `the read was not given up on: ${outcome}`);
     } finally {
       for (const s of held) s.destroy();
@@ -200,10 +202,7 @@ describe("the pinned agent", () => {
     const box = await silent();
     try {
       // Bounded here too, so an agent with no timeout fails this case instead of hanging it.
-      const out = await Promise.race([
-        ask(new PinnedAgent(spki(pair), 200, () => {}), box.port),
-        new Promise<{ err: Error }>((r) => setTimeout(() => r({ err: new Error("still waiting after 3s") }), 3_000)),
-      ]);
+      const out = await within(ask(new PinnedAgent(spki(pair), 200, () => {}), box.port), "the unanswered handshake to be given up on", 3_000);
       assert.ok("err" in out && /no answer within 0.2s/.test(out.err.message), `the unanswered handshake was not given up on: ${"err" in out ? out.err.message : out.status}`);
       assert.ok(await waitFor(() => box.closed() > 0), "the unanswered connection was left open");
     } finally {
