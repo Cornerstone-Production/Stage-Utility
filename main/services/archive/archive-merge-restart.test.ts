@@ -5,7 +5,7 @@
 // that call, every one after it and every record save failing, which leaves on disk what
 // a kill at that call leaves. Real files, real stores, the marks file included.
 //
-// EVERY_STOP=1 runs every case with every kind of stop, at the reads too (about 20 minutes):
+// EVERY_STOP=1 runs every case with every kind of stop, at the reads too (about half an hour):
 // for a change to the order of an import's steps. Without it the calls that write are enough.
 import assert from "node:assert/strict";
 import fsp from "node:fs/promises";
@@ -156,6 +156,98 @@ for (const other of ["skip", "merge"] as const) {
     }
   });
 }
+
+/** One merged away whose target an import has set back since, and what the archive that brings it back has. */
+const UNDONE = {
+  "its target set back by an archive without it": async () => {
+    await clear();
+    await recorded("t", 0, { raw: raw("t", 0) });
+    const alone = (await exportArchive()).zip;
+    await recorded("a", 20, { raw: raw("a", 20) });
+    const [{ zip }, rows] = [await exportArchive(), await rowsOf(["a", "t"])];
+    await merge("a", "t");
+    await importArchive(alone, { mode: "replace" });
+    return { zip, rows, marks: [] as string[] };
+  },
+  "a file with a row of its own left in its target, and deleted once back": async () => {
+    await clear();
+    await recorded("t", 0, { raw: raw("t", 0) });
+    await recorded("a", 20, { raw: raw("a", 20) });
+    const [{ zip }, [a]] = [await exportArchive(), await rowsOf(["a"])];
+    await fsp.appendFile(`${dirOf("a")}/spl.csv`, `${at(29)},a,x,99\n`);
+    await merge("a", "t");
+    await importArchive(zip, { mode: "replace" });
+    await deleteServiceRecords("a");
+    await fsp.rm(dirOf("a"), { recursive: true });
+    return { zip, rows: [a!, await rowsIn("t")], marks: ["a into t: finished"] };
+  },
+};
+for (const [what, setUp] of Object.entries(UNDONE)) {
+  for (const mode of ["skip", "merge", "replace"] as const) {
+    if (!EVERY && mode === "replace") continue;
+    test(`${mode}, ${what}: stopped at any file call or record save, the same import again brings it back whole`, { timeout: 900_000 }, async (t) => {
+      const said = recordConsole(t);
+      const keys = ["a", "t"];
+      const calls = await run(t, (await setUp()).zip, mode, keys);
+      // Its records are what comes last, and none of its target's is written.
+      assert.deepEqual([calls.slice(-3), calls.filter((c) => c === "save t")], [["save a", "save a", "save a"], []]);
+      for (const stop of [...killsOf(calls), ...failuresOf(calls)]) {
+        const { zip, rows, marks } = await setUp();
+        said.lines.length = 0;
+        const where = `${calls[stop.n]} ${JSON.stringify(stop)}`;
+        const before = (await rowsOf(keys)).flat();
+        await run(t, zip, mode, keys, stop);
+        const here = (await rowsOf(keys)).flat();
+        for (const row of before) assert.ok(here.includes(row), `${where}: ${row} is gone`);
+        await importArchive(zip, { mode });
+        assert.deepEqual([await rowsOf(keys), await marksOnDisk()], [rows, marks], where);
+        if (mode !== "skip") assert.equal((await recordsOf("a")).length, 3, where);
+      }
+    });
+  }
+}
+
+test("replace, by an archive without the service merged away: stopped at any file call or record save, the same import again leaves that one free to come back", { timeout: 900_000 }, async (t) => {
+  recordConsole(t);
+  const setUp = async () => {
+    await clear();
+    await recorded("t", 0, { raw: raw("t", 0) });
+    const alone = (await exportArchive()).zip;
+    await recorded("a", 20, { raw: raw("a", 20) });
+    const [{ zip }, rows] = [await exportArchive(), await rowsOf(["a", "t"])];
+    await merge("a", "t");
+    return { alone, zip, rows };
+  };
+  const calls = await run(t, (await setUp()).alone, "replace", ["a", "t"]);
+  for (const stop of [...killsOf(calls), ...failuresOf(calls)]) {
+    const { alone, zip, rows } = await setUp();
+    await run(t, alone, "replace", ["a", "t"], stop);
+    await importArchive(alone, { mode: "replace" });
+    await importArchive(zip, { mode: "skip" });
+    assert.deepEqual([await rowsOf(["a", "t"]), await marksOnDisk()], [rows, []], `${calls[stop.n]} ${JSON.stringify(stop)}`);
+  }
+});
+
+test("a merge that changed nothing in its target's records: an import in any mode writes nothing, wherever it is stopped", { timeout: 900_000 }, async (t) => {
+  recordConsole(t);
+  await clear();
+  await recorded("t", 0, { raw: raw("t", 0) });
+  await recorded("a", 2, { raw: raw("a", 2) });
+  await serviceTimelineStore.upsert({ ...(await serviceTimelineStore.get("a"))!, items: [], endedAt: at(3) });
+  for (const store of [splHistoryStore, attendanceStore]) await store.delete("a");
+  const { zip } = await exportArchive();
+  assert.equal((await merge("a", "t")).status, 200);
+  const state = async () => [await rowsOf(["a", "t"]), await recordsOfAll(["a", "t"]), await marksOnDisk()];
+  const before = await state();
+  for (const mode of ["skip", "merge", "replace"] as const) {
+    const calls = await run(t, zip, mode, ["a", "t"]);
+    assert.deepEqual([calls.filter((c) => !/^(readFile|readdir|lstat) /.test(c)), await state()], [[], before]);
+    for (const stop of killsOf(calls)) {
+      await run(t, zip, mode, ["a", "t"], stop);
+      assert.deepEqual(await state(), before);
+    }
+  }
+});
 
 // The deadline stops the raw files alone, and a service with none in the archive has its
 // records written all the same. Set back without the one that comes back, it would be the

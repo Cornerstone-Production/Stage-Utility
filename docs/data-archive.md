@@ -263,22 +263,31 @@ memory behind that write are not in it.
 
 **An archive exported before a History merge still holds the service merged away.**
 An import leaves it out, with its baptism sessions, when no record of it is here and
-the finished merges this server remembers lead from it to a service that is here:
+the finished merges this server remembers lead from it to a service that is here and
+whose record holds it:
 
 | | The service merged away | The one it went into |
 |---|---|---|
 | **Keep mine** | left out | untouched |
 | **Merge** | left out | gains only what it lacks |
 | **Replace mine**, the target replaced too | comes back as its own service | set back to the archive's |
-| **Replace mine**, the target not replaced (not in the archive, or already the same) | left out | untouched |
+| **Replace mine**, the target not replaced (not in the archive, or already the same, as when the merge added nothing to its record) | left out | untouched |
 
 The screen says so before the import and after it, and an `[archive]` line names each:
 `Left out 1 service: it was merged into "Morning" on this machine.` When the archive's
 copy holds readings the target does not, it adds how many: `The archive holds 12
 readings of it that are not here.` They stay in the archive; to see them, import it on a
 server without either service. If the two could not be compared it says that is not
-known. Deleting the target releases the service merged into it, and so does
-recording it again: it is then imported like any other.
+known.
+
+It is imported like any other, in every mode, once no record here holds it:
+
+- the target was deleted,
+- an import set the target's record to that of an archive taken before the merge (after
+  **Replace mine**, or once the target was deleted). An archive taken after the merge has
+  the merged record, so the merge stands.
+
+A service recorded again under its own key is an ordinary service too.
 
 When the merged-away service comes back, the raw files the merge had moved into the target
 are a second copy of its readings. The import moves them out of the archive; see
@@ -450,8 +459,8 @@ many it evicted.
 A raw file is set aside when all three are true:
 
 - a History merge on this server moved it into a service (`spl.101.csv` and up),
-- an import has set that service to the archive's, after **Replace mine** or once it was
-  deleted, and the archive has no file of that name for it,
+- no record holds its readings there any more: an import sets that service to the archive's,
+  now or before, or it was deleted; and the archive has no file of that name for it,
 - the service it came from is here again, with every row of it in its own files, counting
   copies.
 
@@ -470,10 +479,18 @@ A merged-in file with even one row that is not there stays where it is. The scre
 and an `[archive] import: left` line names the file.
 
 If a file cannot be read or moved, or a file of the service that comes back could not be
-written, the target is left unfinished with its History entry as it was, and the screen
+written, the target is left unfinished with its History entry as it was, or, when the
+target is not being replaced, the service that comes back is not in History yet. The screen
 says `1 service is not finished`. Import the same archive again with the same choice. Files
 cannot be moved when `archive/` is on another disk than the rest of the data folder
 (`EXDEV` in the log).
+
+Two cases can leave readings twice, or once where the archive has them twice:
+
+- An import left a file in the target while the service it came from is here, and the next
+  archive holds only one of the two. The file stays, so its readings are in both services.
+- An archive holds two numbered files with the same rows for one service, and this machine
+  has those rows once. Each file is compared alone, so neither is written.
 
 The app never removes a set-aside file. Once History looks right it is safe to delete. To
 put one back:

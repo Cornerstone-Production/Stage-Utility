@@ -695,7 +695,8 @@ back instead, in `added`; see
 is in none of the other four lists. `stoppedServices` lists the services an
 import stopped at its deadline left with raw files unwritten: their records were not written
 either, and they too are in none of the four lists. So are the services whose merged-in raw
-files could not be read or set aside, and those waiting for a service merged into them that
+files could not be read or set aside, one that comes back while the file a merge had moved
+is still in its target, and those waiting for a service merged into them that
 did not come back whole; the `[archive]` log line says which. Import again in the same mode.
 `mergedFilesSetAside` names the raw files a History merge had moved into a service the import
 set to the archive's and that it moved out of the archive, each `{file, serviceKey, label, to, rows, heldBy: {serviceKey, label}}`, `to` being its

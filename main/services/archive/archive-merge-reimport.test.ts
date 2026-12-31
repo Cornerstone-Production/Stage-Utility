@@ -150,7 +150,7 @@ for (const mode of ["skip", "merge"] as const) {
   });
 }
 
-test("replace, with the target not in the archive or already as it says: the service merged away stays out", async (t) => {
+test("replace, with the target not in the archive: the service merged away stays out", async (t) => {
   const said = recordConsole(t);
   await M.recorded("oa", 20);
   const alone = await buildArchive();

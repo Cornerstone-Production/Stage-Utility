@@ -27,6 +27,8 @@ export interface MergeMark {
   state: "started" | "finished";
   /** Why its last try stopped, as the operator is told it. */
   stopped?: string;
+  /** When an import set the target's records to an archive's without the source in them: the mark then speaks of the files left there alone. */
+  undone?: string;
 }
 
 const isCtx = (v: unknown) => isRecord(v) && typeof v.serviceKey === "string" && typeof v.serviceDate === "string";
@@ -96,29 +98,42 @@ async function settled(m: MergeMark): Promise<boolean> {
   }
 }
 
-/** The recording this one was merged away into: no record of it is here, and its finished marks reach one that has a record. Null when they reach none, as after its target was deleted. */
+/** The recording this one was merged away into: no record of it is here, and its finished marks reach one that has a record and still holds it. Null when they reach none, as after its target was deleted. */
 export async function mergedInto(serviceKey: string, has: (key: string) => boolean | Promise<boolean> = hasRecord): Promise<ServiceCtx | null> {
   const path = (await finishedMerges()).get(serviceKey);
   if (!path || (await has(serviceKey))) return null;
-  for (const target of path) if (await has(target.serviceKey)) return target;
+  for (const target of path) if (target.stands && (await has(target.serviceKey))) return target;
   return null;
 }
 
-/** For each recording a finished merge took away, the ones its marks lead to in turn, the nearest first. */
-export async function finishedMerges(): Promise<Map<string, ServiceCtx[]>> {
-  const targets = new Map((await mergeMarks()).filter((m) => m.state === "finished").map((m) => [m.source.serviceKey, m.target]));
-  const out = new Map<string, ServiceCtx[]>();
-  for (const source of targets.keys()) {
-    const path = new Map<string, ServiceCtx>();
-    let at = targets.get(source);
+/** For each recording a finished merge took away, the ones its marks lead to in turn, the nearest first. `stands`: no import has undone a merge on the way, so its record, if it has one, holds the source. */
+export type FinishedMerges = ReadonlyMap<string, (ServiceCtx & { stands: boolean })[]>;
+
+export async function finishedMerges(): Promise<FinishedMerges> {
+  const marks = new Map((await mergeMarks()).filter((m) => m.state === "finished").map((m) => [m.source.serviceKey, m]));
+  const out = new Map<string, (ServiceCtx & { stands: boolean })[]>();
+  for (const source of marks.keys()) {
+    const path = new Map<string, ServiceCtx & { stands: boolean }>();
+    let [mark, stands] = [marks.get(source), true];
     // Each recording once: a damaged file can hold a loop.
-    while (at && at.serviceKey !== source && !path.has(at.serviceKey)) {
-      path.set(at.serviceKey, at);
-      at = targets.get(at.serviceKey);
+    while (mark && mark.target.serviceKey !== source && !path.has(mark.target.serviceKey)) {
+      stands &&= !mark.undone;
+      path.set(mark.target.serviceKey, { ...mark.target, stands });
+      mark = marks.get(mark.target.serviceKey);
     }
     out.set(source, [...path.values()]);
   }
   return out;
+}
+
+/** Before an import sets this recording's records to those of an archive taken at `takenAt`: say of each merge into it whether they hold its source. */
+export async function markRecordsSet(serviceKey: string, takenAt: string): Promise<void> {
+  for (const m of await mergeMarks()) {
+    if (m.state !== "finished" || m.target.serviceKey !== serviceKey) continue;
+    // Taken before the merge, or once an import had undone it. All are ISO times of this format.
+    const without = takenAt < m.at || (m.undone !== undefined && takenAt > m.undone);
+    if (without !== (m.undone !== undefined)) await setMark(m.source.serviceKey, (was) => was && { ...was, undone: without ? new Date().toISOString() : undefined });
+  }
 }
 
 export async function hasRecord(serviceKey: string): Promise<boolean> {

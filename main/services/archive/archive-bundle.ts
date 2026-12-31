@@ -65,7 +65,7 @@ import {
   type RecordingOpen,
 } from "../history-edit.js";
 import { heldInAnother, MergedInFiles, rowsAlreadyIn, type HeldInAnother, type InArchive, type MergedFileLeft, type MergedFileSetAside } from "./import-merges.js";
-import { finishedMerges, partWayMerges, partWayServices } from "./merge-marks.js";
+import { finishedMerges, markRecordsSet, partWayMerges, partWayServices } from "./merge-marks.js";
 import { closeOpenRecords, repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
 import {
@@ -1114,6 +1114,9 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const filledKeys: string[] = [];
   // Services the stop left with raw files to write: their records wait too.
   const stoppedKeys = new Set<string>();
+  /** Whether this import sets its records to the archive's, in a turn of its own. */
+  const setsRecords = (key: string) => touchedKeys.has(key) && (isNew(key) || replace.has(key));
+  const lacksRaw = (s: ArchiveServiceMeta) => rawFilesFailed.some((f) => path.dirname(f.file) === serviceDirName(s.serviceKey, s.serviceDate));
   // One merged away here goes before each it went into: the other way round, a stop between them left it out for good.
   for (const s of [...services].sort((x, y) => mergedIn.steps(y.serviceKey) - mergedIn.steps(x.serviceKey))) {
     const isTouched = touchedKeys.has(s.serviceKey);
@@ -1204,17 +1207,24 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
       }
     }
     if (!isTouched) continue;
-    if (isNew(s.serviceKey) || replace.has(s.serviceKey)) {
+    if (setsRecords(s.serviceKey)) {
       if (!admit(s)) continue;
       // Its records last. Written while a service merged into it is not back whole, or a file
       // of that one is still in it, they would be the archive's, and the retry would pass it by.
-      const waits = mergedIn.sourcesOf(s.serviceKey).find((x) => {
+      // So do those of a new one whose files are in a service with no turn of its own: they are settled in this one.
+      const leftIn = isNew(s.serviceKey) ? mergedIn.leftIn(s.serviceKey, local).filter((t) => !setsRecords(t.serviceKey)) : [];
+      const waits = [...mergedIn.sourcesOf(s.serviceKey), ...(leftIn.length > 0 ? [s] : [])].find((x) => {
         const out = leftOut.get(x.serviceKey);
-        return stoppedKeys.has(x.serviceKey) || (out && out.reason !== "merged") || rawFilesFailed.some((f) => path.dirname(f.file) === serviceDirName(x.serviceKey, x.serviceDate));
+        return stoppedKeys.has(x.serviceKey) || (out && out.reason !== "merged") || lacksRaw(x);
       });
       try {
-        if (waits) throw new Error(`${waits.serviceKey}, which a merge had moved into it, is not back whole`);
+        if (waits) throw new Error(`${waits.serviceKey}, whose files a merge had moved, is not back whole`);
+        for (const t of leftIn) {
+          if (openEntry(t, 0, merging)) throw new Error(`${t.serviceKey}, which holds files of it, is recording or in a merge`);
+          await mergedIn.settle(t, s);
+        }
         await mergedIn.settle(s);
+        await markRecordsSet(s.serviceKey, manifest.createdAt);
       } catch (err) {
         console.error(`[archive] import: ${scrub(s.serviceKey)} is not finished, so its records are as they were; import the archive again: ${scrubCause(scrubError(err))}`);
         if (err instanceof HoldStoppedError) stopped = err;

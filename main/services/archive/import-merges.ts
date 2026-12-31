@@ -11,7 +11,7 @@ import type { ArchiveServiceMeta } from "./archive-bundle.js";
 import { archiveRoot, serviceDirPath, setAsideDir } from "./archive-paths.js";
 import { ARCHIVE_SOURCES, isRawFile, RawRows, rawTexts, rolledFiles, rollIndex } from "./archive-rows.js";
 import type { UnpackedArchive } from "./archive-unzip.js";
-import { hasRecord, mergedInto, setMark } from "./merge-marks.js";
+import { hasRecord, mergedInto, setMark, type FinishedMerges } from "./merge-marks.js";
 import { FIRST_MERGED, holdLimits, sampleArchive, taken, type ServiceCtx } from "./sample-archive.js";
 
 export type ServicesHere = ReadonlyMap<string, { serviceDate: string; label: string | null }>;
@@ -59,9 +59,6 @@ async function countNotIn(dir: string, s: ArchiveServiceMeta, files: UnpackedArc
 /** Whether the archive has a raw file of this name for this service. */
 export type InArchive = (serviceKey: string, name: string) => boolean;
 
-/** For each recording a merge here took away, those it led to (finishedMerges). */
-type Merges = ReadonlyMap<string, ServiceCtx[]>;
-
 /** Whether a merge moved this raw file in, and the archive has none of its name: an import may set it aside. */
 const isMergedIn = (serviceKey: string, name: string, base: string, inArchive: InArchive): boolean => rollIndex(name, base) >= FIRST_MERGED && !inArchive(serviceKey, name);
 
@@ -72,7 +69,7 @@ const isMergedIn = (serviceKey: string, name: string, base: string, inArchive: I
  * very service, whose rows are its own. Throws when a file here cannot be read.
  */
 export async function rowsAlreadyIn(
-  name: string, s: ArchiveServiceMeta, files: UnpackedArchive, here: ServicesHere, merges: Merges, inArchive: InArchive,
+  name: string, s: ArchiveServiceMeta, files: UnpackedArchive, here: ServicesHere, merges: FinishedMerges, inArchive: InArchive,
   writtenOver = (_serviceKey: string, _name: string) => false,
 ): Promise<string | null> {
   const leaf = path.basename(name);
@@ -115,7 +112,7 @@ export class MergedInFiles {
 
   constructor(
     private readonly services: ArchiveServiceMeta[],
-    private readonly merges: Merges,
+    private readonly merges: FinishedMerges,
     private readonly inArchive: InArchive,
   ) {}
 
@@ -129,21 +126,27 @@ export class MergedInFiles {
     return this.services.filter((s) => this.steps(s.serviceKey) > this.steps(serviceKey) && this.merges.get(s.serviceKey)?.some((into) => into.serviceKey === serviceKey));
   }
 
+  /** Where files of a service that comes back can be without a record that holds it: what its merges led to, when that is gone or an import has set it back since. */
+  leftIn(serviceKey: string, here: ServicesHere): ArchiveServiceMeta[] {
+    return (this.merges.get(serviceKey) ?? []).filter((t) => !t.stands || !here.has(t.serviceKey)).map((t) => ({ ...t, label: here.get(t.serviceKey)?.label ?? null, dir: null }));
+  }
+
   /**
    * Move each merged-in file of `t` out of the archive when a service that is back has every
    * row of it, and forget the merges once no such file is left. Before the records of `t` are
    * written: until they are the archive's, the same import does what is left of this again.
+   * `coming`: this is the turn of that one source, new here and its raw files written, and its records come last.
    * Throws when a file could not be read, moved or synced.
    */
-  async settle(t: ArchiveServiceMeta): Promise<void> {
-    const sources = this.sourcesOf(t.serviceKey);
+  async settle(t: ArchiveServiceMeta, coming?: ArchiveServiceMeta): Promise<void> {
+    const sources = coming ? [coming] : this.sourcesOf(t.serviceKey);
     if (sources.length === 0 && (await this.mergedInto(t)).length === 0) return;
     const back: ArchiveServiceMeta[] = [];
-    for (const s of sources) if (await hasRecord(s.serviceKey)) back.push(s);
+    for (const s of sources) if (s === coming || (await hasRecord(s.serviceKey))) back.push(s);
     const left: MergedFileLeft[] = [];
     const work = async () => {
       if (await taken(archiveRoot())) await syncDirectory(archiveRoot()); // the folder of one that is back, before another copy of its rows leaves
-      for (const base of ARCHIVE_SOURCES) left.push(...(await this.settleKind(t, base, back)));
+      for (const base of ARCHIVE_SOURCES) left.push(...(await this.settleKind(t, base, back, coming !== undefined)));
       // The new names first: a power cut between the two leaves both, never neither.
       const aside = setAsideDir(t.serviceKey, t.serviceDate);
       for (const dir of [aside, path.dirname(aside), dataFolder(), dirOf(t)]) if (await taken(dir)) await syncDirectory(dir);
@@ -160,8 +163,8 @@ export class MergedInFiles {
     this.left.push(...left);
   }
 
-  /** The same for its files of one kind; returns those it left. */
-  private async settleKind(t: ArchiveServiceMeta, base: string, back: ArchiveServiceMeta[]): Promise<MergedFileLeft[]> {
+  /** The same for its files of one kind; returns those it left, or of them (`sharedOnly`) those with a row of `back`: another may be of a merge that stands. */
+  private async settleKind(t: ArchiveServiceMeta, base: string, back: ArchiveServiceMeta[], sharedOnly: boolean): Promise<MergedFileLeft[]> {
     const left: MergedFileLeft[] = [];
     const names = await this.mergedInto(t, [base]);
     if (names.length === 0) return left;
@@ -188,6 +191,7 @@ export class MergedInFiles {
     for (const { name, rows, twice, holder } of files) {
       const from = path.join(dirOf(t), name);
       const mergedIn = { file: path.relative(archiveRoot(), from), serviceKey: t.serviceKey, label: t.label ?? null };
+      if (!holder && sharedOnly && twice === 0) continue;
       if (!holder) {
         left.push({ ...mergedIn, twice });
         console.warn(`[archive] import: left ${scrub(mergedIn.file)} where it is, which a merge had moved in: no service it is known to be from is back with a copy of each row in it. ${scrub(twice)} of its rows are in one that is, and may show twice.`);
