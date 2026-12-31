@@ -9,10 +9,10 @@ import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { MASK } from "@main/services/mask";
 import { installDom, settle } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
-(globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, fireEvent, screen } = await appProviders();
 const { blankState, PanelHost } = await import("../test-fixtures/integrations-harness.js");

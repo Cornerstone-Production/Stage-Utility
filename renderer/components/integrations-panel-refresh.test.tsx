@@ -13,11 +13,11 @@ import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installDom, unmountAndTeardown } from "../test-dom.js";
 import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { INTEGRATION_DESCRIPTOR_FIXTURE } from "../test-fixtures/integration-descriptors.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
-(globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
 const { blankState, withQueryClientAndRouter, integrationCard, settleFor, actIdle } = await import(

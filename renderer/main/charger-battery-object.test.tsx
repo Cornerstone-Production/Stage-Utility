@@ -18,14 +18,14 @@ import { after, describe, test } from "node:test";
 
 import { fakeNetwork, ok, type FakeRequest } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, readLedger, unmountAndTeardown } from "../test-dom.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
 
 // The widget draws the render context's bays until `wireless:chargers` answers,
 // and its read of /api/integrations/wireless/chargers answers the same bays, as
 // the server would. The stage state it reads as the page mounts carries them too.
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 let served: ChargerBayDTO[] = [];
 const reads = readLedger();
 /** A read answered with `body()` and counted by the ledger. */

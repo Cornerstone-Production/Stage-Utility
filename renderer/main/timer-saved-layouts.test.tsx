@@ -17,14 +17,14 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { tempDataDir } from "../../main/services/fixtures/temp-data-dir.js";
 
 // A real data directory, never the operator's.
 tempDataDir("su-timer-saved-");
 
 const teardown = installDom();
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 for (const [prop, px] of [["offsetHeight", 240], ["offsetWidth", 520]] as const) {
   Object.defineProperty(HTMLElement.prototype, prop, { get: () => px, configurable: true });
 }

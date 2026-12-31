@@ -26,11 +26,11 @@ import type { LayoutObject, LayoutObjectType, View } from "@main/types/views";
 import { installRenderDom, resetClientCaches, settle } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { manifest } from "../test-fixtures/button-server.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { routerAt } from "../test-fixtures/router.js";
 
 const teardown = installRenderDom();
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 const { render, screen, client, fireEvent, act } = await appProviders();
 const React = await import("react");

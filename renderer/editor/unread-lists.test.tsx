@@ -13,11 +13,11 @@ import { after, afterEach, test } from "node:test";
 import { eventually, installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { appProviders } from "../test-fixtures/app-providers.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 const { render, screen, fireEvent, act, cleanup } = await appProviders();

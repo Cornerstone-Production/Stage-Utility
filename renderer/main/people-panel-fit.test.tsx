@@ -12,10 +12,10 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { installRenderDom } from "../test-dom.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom({ clientHeight: 240 });
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = (await import("react")).default;

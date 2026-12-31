@@ -12,11 +12,11 @@ import { after, afterEach, describe, test } from "node:test";
 import { eventually, installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { appProviders } from "../test-fixtures/app-providers.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 // The canvas draws nothing at a zero-size pane, and jsdom lays nothing out.
 const realRect = Element.prototype.getBoundingClientRect;
 Element.prototype.getBoundingClientRect = function () {

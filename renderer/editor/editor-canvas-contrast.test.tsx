@@ -48,7 +48,7 @@ import { fileURLToPath } from "node:url";
 
 import { installDom } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { DEFAULT_VIDEO_PORTS } from "@main/types/video";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
@@ -61,7 +61,7 @@ const teardown = installDom();
 // EventSource on mount. jsdom has none, and what this measures is the colour
 // token an object inherits — fed by the cascade either way — so a stub that
 // never emits is the whole requirement.
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 // jsdom lays nothing out, and the canvas draws nothing at a zero-size wrapper —
 // so the pane is given a size the way a browser would report one.

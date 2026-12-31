@@ -25,10 +25,10 @@ import { eventually, installRenderDom, mountInAct, settle, resetClientCaches } f
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { actionPaneReads, buttonServer } from "../test-fixtures/button-server.js";
 import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 const { render, screen, fireEvent } = await appProviders();
 const React = await import("react");

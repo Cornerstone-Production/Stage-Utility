@@ -15,14 +15,14 @@ import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { idleReads } from "../test-fixtures/idle-reads.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { WORDS, lyricsStatus } from "../test-fixtures/lyrics-status.js";
 
 const teardown = installRenderDom({ clientHeight: 240 });
 for (const [prop, px] of [["offsetHeight", 240], ["offsetWidth", 520]] as const) {
   Object.defineProperty(HTMLElement.prototype, prop, { get: () => px, configurable: true });
 }
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 const { render, act, cleanup } = await appProviders();
 const React = (await import("react")).default;

@@ -16,10 +16,10 @@ import type { LyricsConfig } from "./lyrics-config.js";
 import type { LayoutRenderCtx } from "./layout-renderer.js";
 import { installRenderDom } from "../test-dom.js";
 import { GROUPS, WORDS, atIntro, atOutro, lyricsStatus } from "../test-fixtures/lyrics-status.js";
-import { NoStream } from "../test-fixtures/no-stream.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom({ clientHeight: 240 });
-(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = (await import("react")).default;
