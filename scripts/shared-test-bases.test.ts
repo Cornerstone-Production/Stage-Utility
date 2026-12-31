@@ -406,7 +406,6 @@ BASES.push(
     byHand: [
     ],
     exceptions: {
-      "main/services/fixtures/http-fixture.ts": "the shell fake-cloudflare and publish-receiver share: it hands the handler the whole body first",
       "main/services/fixtures/prodcom-stub.ts": "holds an answer by emitting `request` on its own server again once the delay is up",
       "main/services/fixtures/socket-server.ts": "the base itself",
       "main/services/obs-server-harness.ts": "has no request handler: it answers the WebSocket upgrade on the raw socket",

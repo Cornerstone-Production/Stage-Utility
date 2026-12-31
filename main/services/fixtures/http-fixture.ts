@@ -1,13 +1,14 @@
-// http-fixture.ts — the shell every test-side HTTP server shares: listen on
-// 127.0.0.1:0, hand the handler the whole request body, and close without
-// waiting out keep-alive or held-open sockets.
+// http-fixture.ts — serveOnSocket (socket-server.ts) with the whole request body
+// handed to the handler first.
 //
 // A fixture keeps its own per-request state machine (fake-cloudflare's accounts,
 // publish-receiver's scripted answers); only this shell is shared. A server that
 // reads a request body incrementally while it streams a response (the
-// ProPresenter stub) is not this shape and stays hand-built.
+// ProPresenter stub) is not this shape and uses serveOnSocket directly.
 
-import http from "node:http";
+import type http from "node:http";
+
+import { serveOnSocket } from "./socket-server.js";
 
 export interface HttpFixture {
   port: number;
@@ -31,20 +32,11 @@ function readBody(req: http.IncomingMessage): Promise<Buffer> {
 export async function startHttpFixture(
   handler: (req: http.IncomingMessage, res: http.ServerResponse, body: Buffer) => void,
 ): Promise<HttpFixture> {
-  const server = http.createServer((req, res) => {
+  const server = await serveOnSocket((req, res) => {
     readBody(req).then(
       (body) => handler(req, res, body),
       () => res.destroy(),
     );
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
-  return {
-    port,
-    origin: `http://127.0.0.1:${port}`,
-    close(): Promise<void> {
-      server.closeAllConnections();
-      return new Promise((resolve) => server.close(() => resolve()));
-    },
-  };
+  return { port: server.port, origin: `http://${server.host}`, close: server.close };
 }
