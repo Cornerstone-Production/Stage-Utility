@@ -417,10 +417,10 @@ exits:
   the note under [Set it to auto-start](#4-set-it-to-auto-start-launchd) if the
   server does not come back.
 
-In-app updates work however the server was installed. A git checkout fetches and
-rebuilds; a packaged install re-runs its own installer, which downloads the next
-release, verifies it and moves the `current` pointer; Homebrew delegates to
-`brew`. Only a copy whose install method cannot be worked out refuses, and it
+In-app updates work however the server was installed. A git checkout fetches the
+release and its built pages, and builds them itself only when it cannot use those;
+a packaged install re-runs its own installer, which downloads the next release,
+verifies it and moves the `current` pointer; Homebrew delegates to `brew`. Only a copy whose install method cannot be worked out refuses, and it
 says so rather than starting something it cannot finish. See
 [Releases and distribution](docs/ops/distribution.md#how-a-server-updates-itself).
 

@@ -320,9 +320,9 @@ whole seconds. See [REAPER](../integrations/reaper.md).
 | **Resi status** *(Home, replaced)* | Live or off air, with the elapsed time | Resi encoder status |
 
 Set the Home **Streaming** card's **Platform** to Resi for the same reading on your
-own page. Resi does not report when a broadcast started, so the elapsed time runs from the
-moment the app watched the stream go live. A stream already running the first time
-it looked shows **Live** with no number — see [Resi](../integrations/resi.md).
+own page. The elapsed time runs from the start of the broadcast Resi lists for the encoder,
+or, when it lists none, from the moment the app watched the stream go live. A stream with
+neither shows **Live** with no number — see [Resi](../integrations/resi.md#elapsed-time).
 
 ## YouTube
 
