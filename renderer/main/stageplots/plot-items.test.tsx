@@ -30,8 +30,8 @@ function item(over: Partial<PlotItem> & Pick<PlotItem, "id" | "type">): PlotItem
   return { x: 100, y: 100, w: 80, h: 60, rotation: 0, label: "", color: null, notes: "", inputs: [], ...over };
 }
 
-function draw(items: PlotItem[], selectedId: string | null = null): SVGSVGElement {
-  const { container } = render(React.createElement(PlotSvg, { plot: { name: "Standard", items }, background: null, fade: 0.4, selectedId }));
+function draw(items: PlotItem[], selectedId: string | null = null, differing?: ReadonlySet<string>): SVGSVGElement {
+  const { container } = render(React.createElement(PlotSvg, { plot: { name: "Standard", items }, background: null, fade: 0.4, selectedId, differing }));
   return container.querySelector("svg")!;
 }
 
@@ -46,6 +46,26 @@ describe("drawing items", () => {
     const label = [...g.querySelectorAll("text")].find((t) => t.textContent === "Drum riser")!;
     assert.ok(label, "no label");
     assert.equal(rotated.contains(label), false, "the label turns with the item");
+  });
+
+  test("an item that differs, of every type, is outlined following its rotation and named so; the others are not", () => {
+    const all = [
+      ...(["box", "circle", "zone", "conn", "text"] as const).map((type) => item({ id: type, type, rotation: 30, label: `The ${type}` })),
+      item({ id: "symbol", type: "symbol", symbol: "amp", rotation: 30 }),
+      item({ id: "cable", type: "cable", points: [[0, 0], [50, 50]], label: "Snake" }),
+      item({ id: "same", type: "box", label: "Same" }),
+    ];
+    const svg = draw(all, null, new Set(all.slice(0, -1).map((it) => it.id)));
+    for (const { id } of all.slice(0, -2)) {
+      const outline = svg.querySelector(`[data-id="${id}"] g[transform$="rotate(30)"] > [data-differs]`);
+      assert.equal(outline?.getAttribute("width"), "80", `${id} has no outline on its turned box`);
+    }
+    assert.equal(svg.querySelector('[data-id="cable"] [data-differs]')?.getAttribute("points"), "0,0 50,50");
+    assert.equal(svg.querySelectorAll("[data-differs]").length, all.length - 1, "an item that is the same is outlined");
+    assert.deepEqual(
+      [...svg.querySelectorAll("[data-id]")].map((g) => g.getAttribute("aria-label")).filter((l) => l !== null).sort(),
+      ["Amp, differs", "Snake, differs", "The box, differs", "The circle, differs", "The conn, differs", "The text, differs", "The zone, differs"],
+    );
   });
 
   test("a circle draws an ellipse", () => {

@@ -66,6 +66,8 @@ export interface PlotSvgProps {
   selectedId?: string | null;
   /** The item whose details are open, ringed. */
   tappedId?: string | null;
+  /** The items outlined as differing from another version of the plot (the editor). */
+  differing?: ReadonlySet<string>;
   /** Label size in screen pixels: 12 on a desk, smaller on a phone or paper. */
   labelPx?: number;
   /** The SVG's width in CSS pixels where it is known without measuring (print). */
@@ -87,6 +89,7 @@ export function PlotSvg({
   gestures,
   selectedId,
   tappedId,
+  differing,
   labelPx = 12,
   widthPx,
   labels = true,
@@ -122,7 +125,7 @@ export function PlotSvg({
       ) : (
         <PlotGrid height={height} />
       )}
-      <PlotItems items={plot.items} k={k} labelPx={labelPx} selectedId={selectedId} tappedId={tappedId} labels={labels} />
+      <PlotItems items={plot.items} k={k} labelPx={labelPx} selectedId={selectedId} tappedId={tappedId} differing={differing} labels={labels} />
     </svg>
   );
 }

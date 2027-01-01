@@ -25,12 +25,13 @@ import { round1 } from "@main/services/clamp";
 import { layer } from "./draw-layer";
 import { calloutNumbers } from "./legend";
 import { MonoTspans } from "./mono";
-import { SymbolDrawing } from "./symbols";
+import { SymbolDrawing, itemKindName } from "./symbols";
 
 const INK = "var(--su-plot-ink)";
 const LABEL = "var(--su-plot-label)";
 const PAPER = "var(--su-plot-paper)";
 const ACCENT = "var(--su-accent)";
+const DIFFERS = "var(--su-plot-differs)";
 
 
 /** `items` in the order they are drawn: by layer, then as added. */
@@ -54,9 +55,14 @@ interface ItemProps {
   /** Label font size, in plot units. */
   fs: number;
   tapped: boolean;
+  /** Outlined, and named so: it is not the same in the version of the plot this one is compared with. */
+  differs: boolean;
   calloutNo: number | undefined;
   labels: boolean;
 }
+
+/** How thick the outline on an item that differs is, in screen pixels. */
+const DIFFERS_PX = 3;
 
 function Label({ x, y, fs, anchor, children }: { x: number; y: number; fs: number; anchor?: "middle"; children: string }) {
   return (
@@ -74,7 +80,7 @@ function Label({ x, y, fs, anchor, children }: { x: number; y: number; fs: numbe
   );
 }
 
-function CableItem({ item: it, k, fs, tapped, labels }: ItemProps) {
+function CableItem({ item: it, k, fs, tapped, differs, labels }: ItemProps) {
   const pts = it.points ?? [];
   const col = it.color ?? INK;
   const line = pts.map((p) => p.join(",")).join(" ");
@@ -90,6 +96,10 @@ function CableItem({ item: it, k, fs, tapped, labels }: ItemProps) {
   return (
     <>
       <polyline points={line} fill="none" stroke="transparent" strokeWidth={round1(16 * k)} />
+      {/* A cable is a line, so its outline is a wider one under it, showing on both sides. */}
+      {differs && (
+        <polyline data-differs="" points={line} fill="none" strokeWidth={round1((2.6 + 2 * DIFFERS_PX) * k)} strokeLinecap="round" strokeLinejoin="round" style={{ stroke: DIFFERS }} />
+      )}
       {tapped && <polyline points={line} fill="none" strokeWidth={round1(7 * k)} style={{ stroke: ACCENT, strokeOpacity: 0.35 }} strokeLinecap="round" />}
       <polyline
         points={line}
@@ -304,7 +314,7 @@ function ItemLabel({ it, fs }: { it: PlotItem; fs: number }) {
 }
 
 const PlotItemView = memo(function PlotItemView(props: ItemProps) {
-  const { item: it, k, fs, tapped, calloutNo, labels } = props;
+  const { item: it, k, fs, tapped, differs, calloutNo, labels } = props;
   itemRenderProbe.current?.(it.id);
   const data = {
     "data-id": it.id,
@@ -315,6 +325,7 @@ const PlotItemView = memo(function PlotItemView(props: ItemProps) {
     "data-w": Math.round(it.w),
     "data-h": Math.round(it.h),
     "data-rot": Math.round(it.rotation),
+    ...(differs ? { role: "img", "aria-label": `${it.label || itemKindName(it)}, differs` } : {}),
   };
   if (it.type === "cable") {
     return (
@@ -341,6 +352,19 @@ const PlotItemView = memo(function PlotItemView(props: ItemProps) {
           />
         )}
         {body(it, k, fs, calloutNo, labels)}
+        {differs && (
+          <rect
+            data-differs=""
+            x={-hw}
+            y={-hh}
+            width={it.w}
+            height={it.h}
+            rx={round1(4 * k)}
+            fill="none"
+            strokeWidth={round1(DIFFERS_PX * k)}
+            style={{ stroke: DIFFERS }}
+          />
+        )}
         <rect x={-hw} y={-hh} width={it.w} height={it.h} fill="transparent" />
       </g>
       {labels && it.label && it.type !== "text" && <ItemLabel it={it} fs={fs} />}
@@ -381,11 +405,13 @@ export interface PlotItemsProps {
   selectedId?: string | null;
   /** The item whose details are open, ringed (the read-only page). */
   tappedId?: string | null;
+  /** The items that differ from another version of the plot, outlined (the editor, comparing a draft with the saved plot). */
+  differing?: ReadonlySet<string>;
   /** False draws no labels: a thumbnail. */
   labels?: boolean;
 }
 
-export function PlotItems({ items, k, labelPx, selectedId = null, tappedId = null, labels = true }: PlotItemsProps) {
+export function PlotItems({ items, k, labelPx, selectedId = null, tappedId = null, differing, labels = true }: PlotItemsProps) {
   const numbers = calloutNumbers(items);
   const fs = labelPx * k;
   const selected = selectedId ? items.find((it) => it.id === selectedId) : undefined;
@@ -398,6 +424,7 @@ export function PlotItems({ items, k, labelPx, selectedId = null, tappedId = nul
           k={k}
           fs={fs}
           tapped={it.id === tappedId}
+          differs={differing?.has(it.id) ?? false}
           calloutNo={numbers.get(it.id)}
           labels={labels}
         />

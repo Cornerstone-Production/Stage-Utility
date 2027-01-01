@@ -843,6 +843,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/use-now.ts` | Re-rendering on a clock | `useNow` |
 | `renderer/lib/use-trailing-commit.ts` | A debounced save that is not lost on unmount | `useTrailingCommit` |
 | `renderer/lib/zoned-time-input.ts` | A time typed into a field, in the app zone | `toZonedTimeInput`, `fromZonedTimeInput` |
+| `renderer/main/stageplots/compare-plots.ts` | Which items differ between two versions of a stage plot, as they are drawn, and what a save did to them in a sentence | `differingIds`, `differLine`, `replacesLine` |
 | `renderer/main/use-patch-file.ts` | The patch file in a page: read once, live on `patch:updated`, read again on a backoff after a failure, a failure told from an empty patch (`/patch` and the stage plots pages both use it) | `usePatchFile`, `PATCH_REREAD` |
 | `renderer/main/use-record-live.ts` | Is this History record the one a recorder is writing now? (an open record is not, on its own) | `useRecordLive`, `isRecordLive` |
 | `renderer/main/use-reread-channel.ts` | A file a page reads once and follows on its channel, read again on a backoff after a failure and when the stream returns (the patch and the stage plots document are read this way) | `useRereadChannel` |

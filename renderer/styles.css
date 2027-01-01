@@ -1875,12 +1875,16 @@ button.score-capsule:focus-visible {
    background is a light raster, so a plot sits on paper in both themes, dimmed in
    dark rather than inverted (inverting would turn a photo into a negative). A
    printed plot is white paper in either theme (.stageplots-paper). Strictly
-   R=G=B; an item's own colour is data: one of the patch sheet's swatches. */
+   R=G=B; an item's own colour is data: one of the patch sheet's swatches.
+   --su-plot-differs is the caution colour on that paper, around an item that is
+   not the same in the saved plot: the light amber-11 in both themes, since the
+   dark one (#ffca16) is 1.1:1 on the dimmed paper and this is 3.3:1. */
 :root {
   --su-plot-paper: #ffffff;
   --su-plot-grid: #ededed;
   --su-plot-ink: #3b3b3b;
   --su-plot-label: #1c1c1c;
+  --su-plot-differs: #ab6400;
 }
 .dark {
   --su-plot-paper: #d9d9d9;
