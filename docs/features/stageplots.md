@@ -319,7 +319,7 @@ Each save carries the version of the plot it started from, and never overwrites 
 nobody here has seen. A plot saved elsewhere while the draft has nothing unsaved simply
 shows the new plot; under unsaved changes, [both are kept](#a-plot-saved-elsewhere)
 until you choose. A change elsewhere to the plot's name or fade does not count, nor
-does a background change that moved no items; a save refused for one of those before its
+does a device renamed on the [patch sheet](#patch-link), nor a background change that moved no items; a save refused for one of those before its
 news arrived is sent again on the new version. A background change that moved items does
 count.
 

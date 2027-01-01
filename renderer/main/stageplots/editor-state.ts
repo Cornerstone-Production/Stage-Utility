@@ -128,11 +128,17 @@ export function initialEditorState(items: PlotItem[], height: number): EditorSta
 /** What each item says, worked out once per object: no item is ever changed in place. */
 const said = new WeakMap<PlotItem, string>();
 
-/** An item as text, for comparing: its values, whatever order its keys came in (the page adds them in one order, the server in another). */
+/**
+ * An item as text, for comparing: its values, whatever order its keys came in (the page adds them
+ * in one order, the server in another). A linked point's name and colour are its device's: each
+ * patch save writes them onto the stored plot without a new version, so they are nobody's change
+ * and are left out. Which device it is linked to is not.
+ */
 function whatItSays(it: PlotItem): string {
   const known = said.get(it);
   if (known !== undefined) return known;
-  const text = canonicalJson(it);
+  const link = it.patchLink;
+  const text = canonicalJson(link ? { ...it, label: "", color: null, patchLink: { ...link, lastName: "", lastColor: null } } : it);
   said.set(it, text);
   return text;
 }

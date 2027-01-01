@@ -16,6 +16,7 @@ import type { BackgroundView, Plot, PlotDraft, StagePlotsDoc, StagePlotsView } f
 
 import { knowsDraft, overridesOfPlot, plotHeight } from "@main/services/stageplots-doc";
 import { applyOverride, checkItems, itemsWithin, readOverrideChange, validateItems } from "@main/services/stageplots-store";
+import { keepNewerLinks, stampDoc } from "@main/services/stageplots-patch-link";
 import type { UpcomingPlansDTO } from "@main/types/pco";
 import type { PatchFile } from "@main/types/patch";
 
@@ -282,7 +283,7 @@ const net = fakeNetwork({
       if (problem) return { status: 400, json: { error: problem } };
       if (b.version !== p.version) return { status: 409, json: { error: "changed elsewhere", version: p.version } };
       // A save that goes through, changed or not, deletes the draft it was kept as. A refused one keeps it.
-      const items = checkItems(b.items, heightOf(p), "the plot");
+      const items = keepNewerLinks(checkItems(b.items, heightOf(p), "the plot"), p.items, { ok: true, file: PATCH });
       const same = JSON.stringify(items) === JSON.stringify(p.items);
       const was = same ? undefined : { ...p };
       tidy = () => dropDraft(p.id, b, was);
@@ -2376,6 +2377,85 @@ describe("two desks on one plot", () => {
     assert.deepEqual([conflict(), banner()], [null, null]);
     await wait(1300);
     assert.deepEqual(DRAFTS, []);
+  });
+
+  describe("a linked point's device is renamed and recoloured in the patch while there are unsaved changes here", () => {
+    const LINKED = { id: "c1", type: "conn", x: 700, w: 25, h: 25, label: "SB-1", color: "#0091ff", patchLink: { sheetId: "main", deviceId: "sb1", lastName: "SB-1", lastColor: "#0091ff" } } as const;
+    /** As a patch save does: the stored points take the device's new name and colour, the version stays. */
+    async function renameDevice() {
+      PATCH.sheets[1]!.devices[1] = { ...PATCH.sheets[1]!.devices[1]!, name: "SB-1 Left", color: "#46a758" };
+      DOC = stampDoc(DOC, { ok: true, file: PATCH });
+      assert.equal(DOC.plots[0].items.at(-1)!.label, "SB-1 Left", "nothing was renamed, so this tests nothing");
+      await act(async () => {
+        broadcast();
+        if (!PATCH_DOWN) patchSaved();
+      });
+      await settle();
+    }
+    async function start() {
+      DOC.plots[0].items = [...BASE(), item({ ...LINKED })];
+      await mount();
+      await addFromPalette("box");
+      await until(isKept, "the draft to be kept");
+    }
+
+    test("it is no conflict, and Save lands", async () => {
+      await start();
+      await renameDevice();
+      assert.equal(conflict(), null);
+      await click(button("Save"));
+      assert.deepEqual([DOC.plots[0].version, DOC.plots[0].items.length, conflict(), banner()], [1, 4, null, null]);
+      assert.deepEqual([DOC.plots[0].items[2].label, DOC.plots[0].items[2].patchLink!.lastColor], ["SB-1 Left", "#46a758"]);
+    });
+
+    for (const down of [false, true]) {
+      test(`a save from elsewhere after it is judged without it${down ? ", the patch unreadable here" : ""}`, async () => {
+        PATCH_DOWN = down;
+        await start();
+        await renameDevice();
+        await theySave([item({ id: "drums", label: "Drums", x: 500 }), ...DOC.plots[0].items.slice(1)]);
+        assert.match(screen.getByTestId("compare-bar").textContent!, /2 items differ/, "the renamed point counts as a difference");
+        await click(button("Save my draft instead"));
+        assert.match(question()!, /including Drums, which that save moved\.$/);
+        await answer("Cancel");
+        await theySave([...BASE(), DOC.plots[0].items[2]]);
+        assert.equal(conflict(), null, "the plot as it was, its point renamed, is still called another");
+      });
+    }
+
+    test("a point linked to another device elsewhere, or no longer linked, is a conflict", async () => {
+      await start();
+      const [drums, guitar, c1] = structuredClone(DOC.plots[0].items);
+      await theySave([drums, guitar, { ...c1, patchLink: { ...c1.patchLink!, deviceId: "fp3" } }]);
+      assert.notEqual(conflict(), null);
+      await theySave([drums, guitar, c1]);
+      assert.equal(conflict(), null);
+      const { patchLink: _link, ...own } = c1;
+      await theySave([drums, guitar, own]);
+      assert.notEqual(conflict(), null);
+    });
+  });
+
+  test("with nothing unsaved and the patch unreadable, a linked point renamed in the patch shows its new last name", async () => {
+    PATCH_DOWN = true;
+    DOC.plots[0].items = [item({ id: "c1", type: "conn", w: 25, h: 25, label: "SB-1", patchLink: { sheetId: "main", deviceId: "sb1", lastName: "SB-1", lastColor: null } })];
+    await mount();
+    await act(async () => {
+      Object.assign(DOC.plots[0].items[0], { label: "SB-1 Left", patchLink: { ...DOC.plots[0].items[0].patchLink, lastName: "SB-1 Left" } });
+      broadcast();
+    });
+    await settle();
+    assert.match(drawn("c1").textContent!, /SB-1 Left/);
+  });
+
+  test("a restore that brings other items under the same version is a conflict, not a plot Save goes over unseen", async () => {
+    await working();
+    await act(async () => {
+      DOC.plots[0].items = MOVED();
+      broadcast();
+    });
+    assert.equal(DOC.plots[0].version, 0);
+    assert.notEqual(conflict(), null);
   });
 
   test("the banner waits for a drag to end, so the canvas does not move under it", async () => {

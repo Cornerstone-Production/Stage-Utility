@@ -45,6 +45,13 @@ describe("editor state", () => {
     assert.equal(sameItems([box(), box({ id: "c" })], [box({ id: "c" }), box()]), false);
   });
 
+  test("a linked point's name and colour are its device's: they are no difference, and its link is", () => {
+    const point = (name: string, deviceId = "sb1") => box({ type: "conn", label: name, color: null, patchLink: { sheetId: "main", deviceId, lastName: name, lastColor: null } });
+    assert.equal(sameItems([point("SB-1")], [point("SB-1 Left")]), true);
+    assert.equal(sameItems([point("SB-1")], [point("SB-1", "fp3")]), false);
+    assert.equal(sameItems([point("SB-1")], [box({ type: "conn", label: "SB-1" })]), false);
+  });
+
   test("a press that does not move adds no undo step", () => {
     const s = run(start(), { type: "select", id: "b" }, { type: "commitGesture" }, { type: "move", id: "b", dx: 0, dy: 0 }, { type: "commitGesture" });
     assert.equal(s.undo.length, 0);

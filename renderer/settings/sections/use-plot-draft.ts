@@ -6,8 +6,10 @@
 // Three item lists, and everything follows from them. BASE, the saved items the draft is drawn
 // on (draft.savedItems, at version base.version). SAVED, the plot's items now. And the draft's
 // own. Unsaved: they are neither BASE nor SAVED. A conflict: unsaved, and SAVED is no longer
-// BASE. A rename, a fade or a background that moved no item changes the version alone and is
-// not one. Nothing sets a conflict; every save, discard and switch asks whether there is one.
+// BASE. The items decide, not the version: a rename, a fade or a background that moved no item
+// changes the version alone, and a restore can bring other items under the same one. Nor does a
+// device renamed in the patch count (sameItems leaves the names of linked points out). Nothing
+// sets a conflict; every save, discard and switch asks whether there is one.
 //
 // A page that only shows a draft another page kept (keeper.viewing) follows the server: a newer
 // draft is shown in its place, and one that went leaves the saved plot and a note of why.
@@ -21,7 +23,7 @@ import { useCallback, useMemo, useReducer, useState } from "react";
 
 import { errorMessage } from "@main/services/errors";
 import { plotHeight } from "@main/services/stageplots-doc";
-import { resolveItems, stampLinks, type PatchContext, type PatchRead, type ResolvedItems } from "@main/services/stageplots-patch-link";
+import { keepNewerLinks, resolveItems, stampLinks, type PatchContext, type PatchRead, type ResolvedItems } from "@main/services/stageplots-patch-link";
 import type { Plot, PlotDraft, PlotItem, StagePlotsView } from "@main/types/stageplots";
 
 import { confirm } from "../../components/ui/confirm-dialog";
@@ -219,7 +221,9 @@ export function usePlotDraft({
   const comparing = conflict && banner === "conflict";
   const showingSaved = comparing && view === "saved";
 
-  const shown = useMemo(() => resolveItems(draft.items, patch, patchContext), [draft.items, patch, patchContext]);
+  // A linked point whose device cannot be read shows its last name, and the stored plot has the newest.
+  const savedItems = saved?.items;
+  const shown = useMemo(() => resolveItems(savedItems ? keepNewerLinks(draft.items, savedItems, null) : draft.items, patch, patchContext), [draft.items, savedItems, patch, patchContext]);
   const savedDrawn = useMemo(() => (comparing && saved ? resolveItems(saved.items, patch, patchContext) : null), [comparing, saved, patch, patchContext]);
   const differing = useMemo(() => (savedDrawn ? differingIds(shown.items, savedDrawn.items) : undefined), [shown.items, savedDrawn]);
 
@@ -325,7 +329,7 @@ export function usePlotDraft({
     settle(
       (over) => {
         const now = latest.current;
-        const drawn = (items: PlotItem[]) => resolveItems(items, patch, patchContext).items;
+        const drawn = (items: PlotItem[]) => resolveItems(keepNewerLinks(items, over.items, null), patch, patchContext).items;
         return {
           title: "Save your draft instead?",
           message: replacesLine({
