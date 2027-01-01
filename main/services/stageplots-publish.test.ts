@@ -2222,7 +2222,7 @@ describe("linked connection points on the public page", () => {
   });
 
   /** v-1 links SB-1 and a device that is gone; v-2 links FP-3. Both published. */
-  async function twoVenues(opts: Parameters<typeof harness>[1] = {}) {
+  async function twoVenues(opts: Parameters<typeof harness>[1] = {}, itemsSavedAt?: string) {
     const doc = venueDoc(1, 1, () => [
       item("box-1"),
       // Every type's own fields too: publishedItems names each field, so one it forgot is gone from the page.
@@ -2232,6 +2232,7 @@ describe("linked connection points on the public page", () => {
       item("c-sb1", { type: "conn", label: "Old SB", color: null, patchLink: linked("sb1-SENTINEL-ID", "Old SB") }),
       item("c-gone", { type: "conn", label: "Lost box", color: "#46a758", inputs: ["Spare"], patchLink: linked("gone-SENTINEL-ID", "Lost box", "#46a758") }),
     ]);
+    if (itemsSavedAt) doc.plots[0]!.itemsSavedAt = itemsSavedAt;
     doc.venues.push({ id: "v-2", name: "Chapel", slug: null, oldSlugs: [], kind: "home", notes: "", plotIds: ["p-9"], defaultPlotId: "p-9" });
     doc.plots.push({ id: "p-9", venueId: "v-2", name: "Chapel plot", backgroundId: null, bgFade: 0, items: [item("c-fp3", { type: "conn", label: "FP-3", color: "#12a594", patchLink: linked("fp3-SENTINEL-ID", "FP-3", "#12a594") })], version: 1 });
     const h = await harness(doc, opts);
@@ -2253,7 +2254,8 @@ describe("linked connection points on the public page", () => {
   const sortedPaths = (value: unknown) => [...new Set(keyPaths(value))].sort();
 
   test("the published plot carries exactly the resolved name, colour and channels, and no other patch data", async () => {
-    const { h, s1 } = await twoVenues();
+    // When its items were saved is this network's alone: it is not among the keys below.
+    const { h, s1 } = await twoVenues({}, "2026-11-14T15:12:00.000Z");
     const body = (await visit(h.page, s1, "plot/p-0")).body;
     assert.ok(!body.includes("SENTINEL"), `patch data the page must not see was published: ${body.match(/.{0,40}SENTINEL.{0,40}/)?.[0]}`);
     const plot = JSON.parse(body) as PublishedPlot;

@@ -415,7 +415,7 @@ async function updatePlot(c: RouteCtx, id: string): Promise<void> {
         items: within.items,
       });
       // A real change bumps the version; nothing to change leaves it alone.
-      return next === doc ? doc : replaceIn<Plot>(next, "plots", { ...findPlot(next, id), version: p.version + 1 });
+      return next === doc ? doc : replaceIn<Plot>(next, "plots", { ...findPlot(next, id), version: p.version + 1, ...(moved > 0 ? { itemsSavedAt: new Date().toISOString() } : {}) });
     },
     (doc) => findPlot(doc, id),
     200,
@@ -474,7 +474,7 @@ async function saveItems(c: RouteCtx, id: string): Promise<void> {
       // The patch as it is at write time: a patch save that landed since the read is newer.
       items = keepNewerLinks(items, p.items, read ? { ok: true, file: patchStore.newest(read) } : null);
       if (JSON.stringify(items) === JSON.stringify(p.items)) return doc;
-      return replaceIn<Plot>(doc, "plots", { ...p, items, version: p.version + 1 });
+      return replaceIn<Plot>(doc, "plots", { ...p, items, version: p.version + 1, itemsSavedAt: new Date().toISOString() });
     },
     (doc) => ({ plot: findPlot(doc, id) }),
     200,

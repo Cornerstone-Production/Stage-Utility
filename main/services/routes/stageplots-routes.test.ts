@@ -842,6 +842,20 @@ describe("plot items: PUT /api/stageplots/plots/:id/items", () => {
     assert.equal((await fs.stat(file)).mtimeMs, before);
   });
 
+  test("a save that changed the items says when, and a rename, a fade or an unchanged save leaves that time", async () => {
+    const p = await fresh();
+    const at = async () => (await stageplotsStore.get()).plots[0].itemsSavedAt;
+    assert.equal(await at(), undefined, "a plot nobody has saved items to has a time");
+    const before = new Date().toISOString();
+    assert.equal((await save(p.id, 0, [box()])).status, 200);
+    const saved = (await at())!;
+    assert.ok(saved >= before && saved <= new Date().toISOString(), `saved at ${saved}`);
+    await new Promise((r) => setTimeout(r, 5));
+    await call("PATCH", `/api/stageplots/plots/${p.id}`, { name: "Renamed", bgFade: 0.7 });
+    assert.equal((await save(p.id, 2, [box()])).status, 200);
+    assert.equal(await at(), saved);
+  });
+
   test("every write rebuilds items, so a duplicate never shares one with its original", async () => {
     const p = await fresh();
     assert.equal((await save(p.id, 0, [box({ inputs: ["Kick In"] })])).status, 200);
@@ -884,12 +898,15 @@ describe("plot items: PUT /api/stageplots/plots/:id/items", () => {
       box({ id: "i-3", y: 50 }),
     ];
     assert.equal((await save(p.id, 0, items)).status, 200);
+    const savedAt = (await stageplotsStore.get()).plots[0].itemsSavedAt!;
+    await new Promise((resolve) => setTimeout(resolve, 5));
     heard.lines.length = 0;
     const r = await call("PATCH", `/api/stageplots/plots/${p.id}`, { backgroundId: null });
     const said = heard.text("log");
     assert.equal(r.status, 200, r.body);
     const stored = (await stageplotsStore.get()).plots[0];
     assert.equal(stored.items[0].y, 562.5 - 60);
+    assert.ok(stored.itemsSavedAt! > savedAt, "the background change that moved items did not say when");
     assert.deepEqual(stored.items[1].points, [[10, 20], [300, 562.5]]);
     assert.equal(stored.items[1].h, 542.5);
     assert.equal(stored.items[2].y, 50, "an item already on the plot moved");

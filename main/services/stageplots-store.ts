@@ -397,6 +397,7 @@ function checkPlot(raw: unknown, i: number, heightOf: (backgroundId: string | nu
     bgFade: p.bgFade as number,
     items: checkItems(p.items, heightOf(p.backgroundId as string | null), what),
     version: checkCount(p.version, `${what}'s version`),
+    ...(p.itemsSavedAt === undefined ? {} : { itemsSavedAt: isoInstant(p.itemsSavedAt, `${what}'s items' time`) }),
   };
 }
 

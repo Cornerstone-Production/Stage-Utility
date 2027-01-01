@@ -62,6 +62,13 @@ describe("stageplots store restore check", () => {
     assert.deepEqual(await check(goodDoc()), { ok: true, value: { ...goodDoc(), venues: goodDoc().venues.map((v) => ({ ...v, slug: null, oldSlugs: [] })), overrides: [], pendingRemovals: [] } });
   });
 
+  test("when a plot's items were saved is restored with it, and one that is not a time is refused", async () => {
+    const doc = goodDoc();
+    const plots = [{ ...doc.plots[0], itemsSavedAt: "2026-11-14T15:12:00.000Z" }];
+    assert.equal(checkStagePlotsDoc({ ...doc, plots }).plots[0].itemsSavedAt, "2026-11-14T15:12:00.000Z");
+    assert.match(refusal({ ...doc, plots: [{ ...doc.plots[0], itemsSavedAt: "this morning" }] }), /plot "p-1"'s items' time must be an ISO date and time/);
+  });
+
   test("a name already stored with a line break still loads", () => {
     // Only a SAVE is held to one line (inputNameProblem); a document an older
     // build wrote, or a backup, is never refused for it.

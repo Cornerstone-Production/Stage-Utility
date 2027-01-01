@@ -233,6 +233,9 @@ export interface Plot {
   items: PlotItem[];
   /** Bumped by every change to the plot. */
   version: number;
+  /** When its items last changed, as an ISO instant: a save of them, or a background change that
+   *  moved some. Missing until that first happens, and on a plot stored before it was kept. Never published. */
+  itemsSavedAt?: string;
 }
 
 /**
