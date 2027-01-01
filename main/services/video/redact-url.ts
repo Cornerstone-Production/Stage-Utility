@@ -69,15 +69,16 @@ interface Patterns {
 /** What a keyed stream id opens with, as it is or percent-encoded. */
 const KEYED = "(?:!|%21)(?::|%3A){2}";
 
-const patterns = (value: string, userinfo: RegExp): Patterns => ({
+/** `stop`: what else ends a part of a stream id before its password: in free text a space or a quote, in a whole address nothing. */
+const patterns = (value: string, userinfo: RegExp, stop: string): Patterns => ({
   userinfo,
   query: new RegExp(`([?&;#])([^=&;#\\s]+)=(${value})`, "g"),
-  streamid: new RegExp(`(streamid=(?:publish|read)(?::|%3A)[^:&;\\s'"%]*(?::|%3A)[^:&;\\s'"%]*(?::|%3A))${value}`, "gi"),
-  keyed: new RegExp(`(${KEYED}(?:[^\\s&'"]*?(?:,|%2C))?s(?:=|%3D))${value}`, "gi"),
+  streamid: new RegExp(`(streamid=(?:publish|read)(?::|%3A)(?:(?:(?!%3A)[^:&;${stop}])*(?::|%3A)){2})${value}`, "gi"),
+  keyed: new RegExp(`(${KEYED}(?:[^&\\r\\n]*?(?:,|%2C)\\s*)?s(?:=|%3D))${value}`, "gi"),
 });
 
-const FREE_TEXT = patterns(FREE_TEXT_VALUE, FREE_TEXT_USERINFO);
-const WHOLE_URL = patterns(WHOLE_URL_VALUE, WHOLE_URL_USERINFO);
+const FREE_TEXT = patterns(FREE_TEXT_VALUE, FREE_TEXT_USERINFO, "\\s'\"");
+const WHOLE_URL = patterns(WHOLE_URL_VALUE, WHOLE_URL_USERINFO, "");
 
 const strip = (text: string, p: Patterns): string =>
   text.replace(p.userinfo, "://").replace(p.query, (m, sep: string, name: string) => (isCredentialName(name) ? `${sep}${name}=<redacted>` : m)).replace(p.streamid, "$1<redacted>").replace(p.keyed, "$1<redacted>");

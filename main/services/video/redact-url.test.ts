@@ -110,6 +110,18 @@ const cases: { name: string; text: string; secret: string; expected: string }[] 
     expected: "srt://192.0.2.9:8890?streamid=#!::r=cam,u=viewer,s=<redacted>",
   },
   {
+    name: "a keyed SRT streamid's s after a user with a space and a quote",
+    text: "srt://192.0.2.9:8890?streamid=#!::r=cam,u=o'brien desk, s=topsecret99",
+    secret: "topsecret99",
+    expected: "srt://192.0.2.9:8890?streamid=#!::r=cam,u=o'brien desk, s=<redacted>",
+  },
+  {
+    name: "an SRT publish streamid whose user holds an encoded space",
+    text: "srt://192.0.2.9:8890?streamid=publish:cam:front%20desk:topsecret99",
+    secret: "topsecret99",
+    expected: "srt://192.0.2.9:8890?streamid=publish:cam:front%20desk:<redacted>",
+  },
+  {
     name: "a keyed SRT streamid's s, percent-encoded",
     text: "srt://192.0.2.9:8890?streamid=%23%21%3A%3Ar%3Dcam%2Cs%3Dtopsecret99&latency=80",
     secret: "topsecret99",
