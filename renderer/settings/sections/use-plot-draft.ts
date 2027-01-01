@@ -18,8 +18,13 @@
 // on that version, so one that landed since refuses it (409); the saved plot is read again before
 // the draft is deleted, and the draft is deleted before the saved plot is shown. Either way a
 // plot with other items than the ones shown is asked about again.
+//
+// Each of these is for the plot that was open when it was pressed. Whatever follows a wait asks
+// whether that plot is still open (isOpen) before it touches what is on screen, and what a job
+// did is drawn before the next one in the queue reads it (flushSync).
 
 import { useCallback, useMemo, useReducer, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { errorMessage } from "@main/services/errors";
 import { plotHeight } from "@main/services/stageplots-doc";
@@ -235,6 +240,11 @@ export function usePlotDraft({
     [latest],
   );
 
+  /** Whether the page still shows plot `id`: asked after every wait. */
+  const isOpen = (id: string) => latest.current.plotId === id;
+  /** Say what could not be done to plot `id`: over its banner, or by its name once the page shows another. */
+  const fail = (id: string, why: string) => (isOpen(id) ? setError(why) : onDraftNote(`${where}: ${why}`));
+
   /**
    * Save the draft over `over`, the plot as the operator last saw it: what landed, or `news`, the
    * plot when it has other items than that now and nothing was saved, or why it failed. A 409
@@ -248,14 +258,25 @@ export function usePlotDraft({
     // list, so the saved reducer still knows the draft is the one that was saved.
     const stamped = stampLinks(sent, now.shown.links);
     setSending(now.saved);
-    // After any draft write already on its way, and before any after: the server deletes this
-    // editor's draft as the save lands, and no draft write may land after that and bring it back.
-    keeper.hold();
     try {
-      const r = await keeper.saving(sent, async (): Promise<{ landed: Plot; draftNotice: string | null } | { news: Plot }> => {
+      // After any draft write already on its way, and before any after: the server deletes this
+      // editor's draft as the save lands, and no draft write may land after that and bring it back.
+      const r = await keeper.inTurn(sent, async (): Promise<{ landed: Plot; draftNotice: string | null } | { news: Plot }> => {
+        const by = keeper.known(over.id);
         for (let version = over.version, again = false; ; again = true) {
           try {
-            const answer = await stageplotsApi.saveItems(over.id, version, stamped, keeper.known());
+            const answer = await stageplotsApi.saveItems(over.id, version, stamped, by);
+            flushSync(() => {
+              setSending(null);
+              setAnswered(answer.plot);
+              drafts.dropped(over.id, by);
+              if (!isOpen(over.id)) return;
+              dispatch({ type: "saved", sent, items: answer.plot.items });
+              setBase({ version: answer.plot.version, known: true });
+              setRestored(null);
+              setError(null);
+              keeper.forget();
+            });
             return { landed: answer.plot, draftNotice: answer.draftNotice ?? null };
           } catch (err) {
             if ((err as ApiError).status !== 409) throw err;
@@ -267,20 +288,17 @@ export function usePlotDraft({
           }
         }
       });
-      setError(null);
-      setAnswered("landed" in r ? r.landed : r.news);
-      if ("news" in r) return r;
+      if ("news" in r) {
+        setAnswered(r.news);
+        if (isOpen(over.id)) setError(null);
+        return r;
+      }
       onDraftNote(r.draftNotice);
-      dispatch({ type: "saved", sent, items: r.landed.items });
-      setBase({ version: r.landed.version, known: true });
-      setRestored(null);
-      drafts.dropped(over.id, keeper.known());
-      keeper.forget();
       // Changed again while the save was on its way: that is a draft on the saved version.
-      if (!sameItems(latest.current.draft.items, sent)) void keeper.flush(r.landed.version);
+      if (isOpen(over.id)) void keeper.flush();
       return r;
     } catch (err) {
-      setError(errorMessage(err));
+      fail(over.id, errorMessage(err));
       return null;
     } finally {
       setSending(null);
@@ -313,9 +331,10 @@ export function usePlotDraft({
       while (over && (await confirm(question(over)))) {
         const now = latest.current;
         // The plot or the draft asked about is no longer what this page shows.
-        if (now.plotId !== over.id || !now.dirty) return;
+        if (!isOpen(over.id) || !now.dirty) return;
         if (now.keeper.showing && now.held && now.held.savedAt !== now.keeper.kept?.savedAt) return;
         const news: Plot | null = await act(over);
+        if (!isOpen(over.id)) return;
         const { draft: mine, base: on } = latest.current;
         if (!news || sameItems(news.items, mine.items) || (on.known && sameItems(news.items, mine.savedItems))) return;
         over = news;
@@ -343,7 +362,7 @@ export function usePlotDraft({
       },
       async (over) => {
         const r = await put(over);
-        if (r && "landed" in r) setNote({ kind: "mine", items: r.landed.items });
+        if (r && "landed" in r && isOpen(over.id)) setNote({ kind: "mine", items: r.landed.items });
         return r && "news" in r ? r.news : null;
       },
     );
@@ -354,43 +373,53 @@ export function usePlotDraft({
       async (over) => {
         setSending(latest.current.saved);
         try {
-          const fresh = await readPlot(over.id);
-          if (!fresh) return null;
-          setAnswered(fresh);
-          if (!sameItems(fresh.items, over.items)) return fresh;
-          const failed = await keeper.remove();
-          if (failed) {
-            setError(`Your draft could not be deleted (${failed}), so it is still here. Try again.`);
-            // An answer that was lost may have deleted it all the same.
-            void drafts.refresh();
+          return await keeper.inTurn(latest.current.draft.items, async () => {
+            const fresh = await readPlot(over.id);
+            // Nothing of this plot's is deleted, and nothing of another's touched, once the page has left it.
+            if (!fresh || !isOpen(over.id)) return null;
+            setAnswered(fresh);
+            if (!sameItems(fresh.items, over.items)) return fresh;
+            const failed = await keeper.remove(over.id);
+            if (failed) {
+              fail(over.id, `Your draft could not be deleted (${failed}), so it is still here. Try again.`);
+              // An answer that was lost may have deleted it all the same.
+              void drafts.refresh();
+              return null;
+            }
+            flushSync(() => {
+              setSending(null);
+              if (!isOpen(over.id)) return;
+              showSaved(fresh);
+              setError(null);
+              setNote({ kind: "saved", items: fresh.items });
+            });
             return null;
-          }
-          showSaved(fresh);
-          setError(null);
-          setNote({ kind: "saved", items: fresh.items });
+          });
         } catch (err) {
-          setError(`The saved plot could not be read (${errorMessage(err)}), so your draft is still here. Try again.`);
+          fail(over.id, `The saved plot could not be read (${errorMessage(err)}), so your draft is still here. Try again.`);
+          return null;
         } finally {
           setSending(null);
           refresh();
         }
-        return null;
       },
     );
 
   /**
    * Unsaved changes are stored as the plot's draft first and it goes on without asking; only a
-   * draft that could not be stored asks, and is dropped on yes.
+   * draft that could not be stored asks, and is dropped on yes. With nothing unsaved it still
+   * waits for what is on its way, so a draft discarded while it was being stored goes too.
    */
   const confirmLeave = async (): Promise<boolean> => {
-    if (!latest.current.dirty || (await keeper.flush())) return true;
+    const leaving = latest.current.plotId;
+    if (leaving === null || (await keeper.flush()) || !isOpen(leaving)) return true;
     const ok = await confirm({
       title: "Discard unsaved changes?",
       message: `The draft of ${where} could not be kept on the server, so going on loses your changes.`,
       confirmLabel: "Discard changes",
       destructive: true,
     });
-    if (ok) {
+    if (ok && isOpen(leaving)) {
       keeper.letGo();
       dispatch({ type: "discard" });
     }

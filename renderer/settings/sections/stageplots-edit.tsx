@@ -515,7 +515,7 @@ function EditorBody({
         flush={keeper.flush}
         message={`Your latest changes to ${where} have not reached the server, so they are not kept. Leaving loses them.`}
       />
-      <PlotBanner editor={editor} saved={editor.saved} where={where} timeZone={plan.timeZone} />
+      <PlotBanner editor={editor} where={where} timeZone={plan.timeZone} />
       <SaveError message={editor.error ?? (keeper.dropError ? `The server still holds a draft of this plot that was meant to go (${keeper.dropError}); it opens again next time.` : null)} className="mb-3" />
       {draftNote && (
         <p role="status" data-testid="draft-note" className="-mt-1 mb-3 text-caption1 text-fg-muted">

@@ -6,7 +6,6 @@
 import type { ReactNode } from "react";
 
 import { zonedDateKey } from "@main/services/app-timezone";
-import type { Plot } from "@main/types/stageplots";
 
 import { Button } from "../../components/ui/button";
 import { UnsavedBanner } from "../../components/ui/unsaved-banner";
@@ -66,8 +65,8 @@ function Actions({ children }: { children: ReactNode }) {
   return <span className="flex flex-wrap items-center gap-1.5">{children}</span>;
 }
 
-export function PlotBanner({ editor, saved, where, timeZone }: { editor: PlotDraftEditor; saved: Plot | null; where: string; timeZone: string }) {
-  const { banner, keeper, note, busy } = editor;
+export function PlotBanner({ editor, where, timeZone }: { editor: PlotDraftEditor; where: string; timeZone: string }) {
+  const { banner, keeper, note, busy, saved } = editor;
   const { status } = keeper;
   const when = savedWhen(saved?.itemsSavedAt, timeZone);
   const keepOrDrop = (drop: string) => (
