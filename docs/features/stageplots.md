@@ -327,7 +327,8 @@ that clears the banner.
 
 **The draft is kept on the server.** About a second after the last change, and as
 the page closes, the editor stores the draft, so a reload, a closed tab, a crash or
-another device picks it up. The banner ends with **Draft kept 14:32** once it is
+another device picks it up. A page that was offline reads the drafts again when its
+connection returns. The banner ends with **Draft kept 14:32** once it is
 stored and **Keeping draft…** while it is on its way. A stored draft is not the plot:
 it is never on `/stageplots` or the public page, is never published, and changes
 nothing anyone else sees until **Save**, which saves the plot and deletes the draft.

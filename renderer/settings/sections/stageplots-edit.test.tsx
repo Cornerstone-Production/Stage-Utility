@@ -1957,6 +1957,16 @@ describe("the kept draft", () => {
     assert.ok(within(tabs()[1]).queryByLabelText("Unsaved draft"), "the other desk's draft has no dot");
   });
 
+  test("a draft kept while this page's stream was down is read when it returns", async () => {
+    await mount();
+    await act(async () => FakeEventSource.last!.open());
+    FakeEventSource.last!.drop();
+    DRAFTS = [{ plotId: "p-2", baseVersion: 0, items: [item({ id: "theirs" })], savedAt: "2026-11-14T15:00:00.000Z" }];
+    await act(async () => FakeEventSource.last!.open());
+    await until(() => within(tabs()[1]).queryByLabelText("Unsaved draft") !== null, "the drafts to be read again");
+    FakeEventSource.last!.drop(); // stops the stream's silence clock
+  });
+
   test("undo back to the saved plot deletes the draft", async () => {
     await mount();
     await addFromPalette("box");
