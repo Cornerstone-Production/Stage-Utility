@@ -804,6 +804,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/service-recorder.ts` | Opening and closing a service record; did a recorder's last running tick fall within the gap between services? | `ServiceRecorder`, `ItemRecorder`, `closeTimelineItems`, `tickedWithinGap` |
 | `main/services/slot-shape.ts` | Is a stored slot, or an entry of presets.json, one a reader can use? (what is not is skipped, said once, and kept in the file) | `readableSlots`, `readablePresets`, `isSavedLayout` |
 | `main/services/slug.ts` | Text to a slug | `slugText` |
+| `main/services/stageplots-doc.ts` | Whether a stage plot's unsaved draft is one this editor may replace or delete, decided by the server and shown by the page | `knowsDraft` |
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
 | `main/services/timecode.ts` | A device's `HH:MM:SS.mmm` as milliseconds | `timecodeToMs` |
 | `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry; whether a promise settles within a time | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs`, `settles` |

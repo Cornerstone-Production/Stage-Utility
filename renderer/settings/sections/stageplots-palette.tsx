@@ -67,16 +67,18 @@ const DRAG_SLOP_PX = 4;
  * `icons` is the narrow form, for when the canvas would otherwise be under 600
  * px wide: icons only, each named by its tooltip and its accessible name.
  * `onDrop` is asked whether a drag let go at a screen point landed on the plot,
- * and adds it there when it did.
+ * and adds it there when it did. `disabled`: nothing can be added to what the canvas shows.
  */
 export function StagePlotsPalette({
   onAdd,
   onDrop,
   icons = false,
+  disabled = false,
 }: {
   onAdd: (kind: AddKind) => void;
   onDrop?: (kind: AddKind, point: { x: number; y: number }) => void;
   icons?: boolean;
+  disabled?: boolean;
 }) {
   const [ghost, setGhost] = useState<{ kind: AddKind; x: number; y: number } | null>(null);
   const drag = usePressDrag<AddKind>({
@@ -120,10 +122,11 @@ export function StagePlotsPalette({
               type="button"
               title={`${icons ? e.name : `Add ${e.name}`}, or drag it onto the plot`}
               aria-label={icons ? `Add ${e.name}` : undefined}
+              disabled={disabled}
               data-testid={`add-${e.kind.replace("sym:", "")}`}
               {...handlers(e.kind)}
               className={cn(
-                "flex touch-none items-center rounded-md select-none text-left text-caption1 whitespace-nowrap text-fg-soft transition-colors hover:bg-fill hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus active:bg-accent-soft",
+                "flex touch-none items-center rounded-md select-none text-left text-caption1 whitespace-nowrap text-fg-soft transition-colors enabled:hover:bg-fill enabled:hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus enabled:active:bg-accent-soft disabled:opacity-45",
                 icons ? "size-7 justify-center" : "h-[25px] gap-2 px-1.5",
               )}
             >

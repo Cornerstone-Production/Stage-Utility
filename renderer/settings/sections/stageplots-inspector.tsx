@@ -263,6 +263,7 @@ export function StagePlotsInspector({
   dispatch,
   link,
   patch,
+  readOnly = false,
 }: {
   /** The selected item as shown: a linked point's label and colour as its device has them. */
   item: PlotItem | null;
@@ -273,13 +274,15 @@ export function StagePlotsInspector({
   link?: LinkResolution;
   /** The patch, for the device picker; null until it has answered. */
   patch: PatchRead | null;
+  /** The canvas shows the saved plot beside a draft, which nothing edits. */
+  readOnly?: boolean;
 }) {
   if (!item) {
     return (
       <aside aria-label="Inspector" className="su-card flex flex-col gap-3 p-3" data-testid="inspector">
         <div className="px-1.5 py-7 text-center">
-          <b className="mb-1 block text-footnote font-semibold text-fg">Nothing selected</b>
-          <p className="text-caption1 text-fg-muted">Pick an item on the plot, or add one from the palette.</p>
+          <b className="mb-1 block text-footnote font-semibold text-fg">{readOnly ? "Saved plot" : "Nothing selected"}</b>
+          <p className="text-caption1 text-fg-muted">{readOnly ? "This one is only shown. Go back to Your draft to edit." : "Pick an item on the plot, or add one from the palette."}</p>
         </div>
       </aside>
     );

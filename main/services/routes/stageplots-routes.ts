@@ -12,6 +12,7 @@ import {
   STAGEPLOT_DRAFTS_CHANNEL,
   STAGEPLOT_LIMITS,
   type Background,
+  type DraftKnown,
   type Plot,
   type PlotDraft,
   type PlotDraftNotes,
@@ -30,7 +31,7 @@ import { contentName } from "../image-files.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { hostNames } from "../host-names.js";
 import { CONVERTED_MAX_BYTES, convertBackground, prepareBackground, sniffUpload } from "../stageplots-convert.js";
-import { overridesOfPlot, plotHeight, plotsUsing } from "../stageplots-doc.js";
+import { knowsDraft, overridesOfPlot, plotHeight, plotsUsing } from "../stageplots-doc.js";
 import {
   MAX_PENDING_ORIGINALS,
   pendingOriginals,
@@ -397,6 +398,7 @@ async function updatePlot(c: RouteCtx, id: string): Promise<void> {
   const problem = validatePlotInput(body, { partial: true });
   if (problem) return error(c.res, problem);
   let moved = 0;
+  let was: Replaced | null = null;
   const saved = await mutate(
     c.res,
     (doc) => {
@@ -407,6 +409,7 @@ async function updatePlot(c: RouteCtx, id: string): Promise<void> {
       // to the edge instead.
       const within = itemsWithin(p.items, plotHeight(doc.backgrounds.find((b) => b.id === backgroundId)));
       moved = within.moved;
+      was = p;
       const next = replaceIn<Plot>(doc, "plots", {
         ...p,
         ...(typeof body.name === "string" ? { name: body.name.trim() } : {}),
@@ -421,9 +424,11 @@ async function updatePlot(c: RouteCtx, id: string): Promise<void> {
     200,
     // A rename, a fade or a background that moved no item changes the version and not the items:
     // a draft based on the version before is still based on these items, and keeps working.
+    // One that moved items is a save past the draft: the draft keeps what the plot held before.
     (doc, changed) => {
       const now = doc.plots.find((p) => p.id === id);
-      if (!changed || !now || moved > 0) return Promise.resolve(null);
+      if (!changed || !now) return Promise.resolve(null);
+      if (moved > 0) return draftsAfter("Saved, but the plot's unsaved draft could not take note of it, so it may not say what this changed", () => changeDrafts((drafts) => keepBase(drafts, id, was!)));
       return draftsAfter("Saved, but the plot's unsaved draft could not be moved onto this version, so it may open as saved elsewhere", () =>
         carryDraftBase(id, now.version - 1, now.version),
       );
@@ -457,6 +462,7 @@ async function saveItems(c: RouteCtx, id: string): Promise<void> {
       return null;
     },
   );
+  let was: Replaced | null = null;
   await mutate(
     c.res,
     (doc) => {
@@ -474,13 +480,15 @@ async function saveItems(c: RouteCtx, id: string): Promise<void> {
       // The patch as it is at write time: a patch save that landed since the read is newer.
       items = keepNewerLinks(items, p.items, read ? { ok: true, file: patchStore.newest(read) } : null);
       if (JSON.stringify(items) === JSON.stringify(p.items)) return doc;
+      was = p;
       return replaceIn<Plot>(doc, "plots", { ...p, items, version: p.version + 1, itemsSavedAt: new Date().toISOString() });
     },
     (doc) => ({ plot: findPlot(doc, id) }),
     200,
     // A save that went through, changed or not, is what the plot's draft was kept for: it goes
-    // before the answer, so the editor never reads back a draft of what it just saved.
-    () => draftsAfter("Saved, but the plot's unsaved draft could not be deleted, so it may open again", () => dropDraft(id)),
+    // before the answer, so the editor never reads back a draft of what it just saved. Another
+    // desk's stays, and opens as saved elsewhere.
+    () => draftsAfter("Saved, but the plot's unsaved draft could not be deleted, so it may open again", () => dropDraft(id, draftKnown(body.drawnFrom, body.editor), was)),
   );
 }
 
@@ -533,8 +541,10 @@ async function deletePlot(c: RouteCtx, id: string): Promise<void> {
 
 // ── Drafts ───────────────────────────────────────────────────────────────
 
-/** What stageplots:drafts carries: which plots have a draft, and since when. Never the items. */
-const draftNotes = (drafts: readonly PlotDraft[]): PlotDraftNotes => ({ drafts: drafts.map((d) => ({ plotId: d.plotId, savedAt: d.savedAt })) });
+/** What stageplots:drafts carries (PlotDraftNotes). Never the items. */
+const draftNotes = (drafts: readonly PlotDraft[]): PlotDraftNotes => ({
+  drafts: drafts.map((d) => ({ plotId: d.plotId, savedAt: d.savedAt, baseVersion: d.baseVersion, ...(d.baseItems ? { past: true } : {}) })),
+});
 
 /** Change the drafts and, when that changed anything, say which plots have one now on stageplots:drafts. A failed write is said on [stageplots] and thrown. */
 async function changeDrafts(fn: (drafts: PlotDraft[]) => PlotDraft[]): Promise<PlotDraft[]> {
@@ -547,6 +557,7 @@ async function changeDrafts(fn: (drafts: PlotDraft[]) => PlotDraft[]): Promise<P
       return next;
     });
   } catch (err) {
+    if (err instanceof Refused) throw err;
     console.error(`[stageplots] a draft could not be written: ${scrubCause(errorMessage(err))}`);
     throw err;
   }
@@ -554,9 +565,36 @@ async function changeDrafts(fn: (drafts: PlotDraft[]) => PlotDraft[]): Promise<P
   return saved;
 }
 
-/** Delete one plot's draft, if it has one. */
-function dropDraft(plotId: string): Promise<PlotDraft[]> {
-  return changeDrafts((drafts) => (drafts.some((d) => d.plotId === plotId) ? drafts.filter((d) => d.plotId !== plotId) : drafts));
+/** Which draft a request says it knows. Anything but an instant and an id reads as none, so a request that does not say replaces and deletes nothing. */
+function draftKnown(drawnFrom: unknown, editor: unknown): DraftKnown {
+  return { drawnFrom: typeof drawnFrom === "string" ? drawnFrom : null, editor: typeof editor === "string" && STAGEPLOT_ID.test(editor) ? editor : null };
+}
+
+/** A plot as it was before a change that gave it other items. */
+type Replaced = Pick<Plot, "version" | "items" | "itemsSavedAt">;
+
+/** `drafts` with what the plot held before kept on its draft, when `was` is the version the draft is on. Its time and its editor stay. */
+function keepBase(drafts: PlotDraft[], plotId: string, was: Replaced): PlotDraft[] {
+  const passed = (d: PlotDraft) => d.plotId === plotId && d.baseVersion === was.version;
+  return drafts.some(passed) ? drafts.map((d) => (passed(d) ? { ...d, baseItems: was.items } : d)) : drafts;
+}
+
+/**
+ * Delete one plot's draft, if it has one and it is one this editor knows. Another desk's stays,
+ * with what the plot held before (`was`) when this was a save that changed it. Said on
+ * [stageplots]: a draft left, and a save that replaced one made after its draft was begun.
+ */
+async function dropDraft(plotId: string, by: DraftKnown, was: Replaced | null = null): Promise<void> {
+  let gone: PlotDraft | undefined;
+  const now = await changeDrafts((drafts) => {
+    gone = drafts.find((d) => d.plotId === plotId && knowsDraft(d, by));
+    return gone ? drafts.filter((d) => d !== gone) : was ? keepBase(drafts, plotId, was) : drafts;
+  });
+  const left = now.find((d) => d.plotId === plotId);
+  if (left) console.log(`[stageplots] the unsaved draft of plot ${scrub(plotId)} kept at ${scrub(left.savedAt)} was left: another editor kept it`);
+  if (gone && was?.itemsSavedAt && gone.baseVersion < was.version) {
+    console.log(`[stageplots] plot ${scrub(plotId)}: a draft begun before the save of ${scrub(was.itemsSavedAt)} was saved over it`);
+  }
 }
 
 /**
@@ -619,7 +657,12 @@ function refuseDraft(res: http.ServerResponse, id: string, status: number, why: 
   json(res, { error: why }, status);
 }
 
-/** Keep a plot's unsaved items: held to a save's rules, never written to the plot. */
+/**
+ * Keep a plot's unsaved items: held to a save's rules, never written to the plot. A draft another
+ * desk kept is never replaced: 409, with that draft, so the editor can say when it was kept. It
+ * is looked at inside the store's serialized update, so of two desks' first drafts one is kept
+ * and the other refused.
+ */
 async function putDraft(c: RouteCtx, id: string): Promise<void> {
   const body = await readBodyOrSay(c, `draft refused for plot ${scrub(id)}`);
   if (!body) return;
@@ -634,13 +677,27 @@ async function putDraft(c: RouteCtx, id: string): Promise<void> {
   } catch (err) {
     return refuseDraft(c.res, id, 400, errorMessage(err));
   }
-  const draft: PlotDraft = { plotId: id, baseVersion, items, savedAt: new Date().toISOString() };
-  await changeDrafts((drafts) => [...drafts.filter((d) => d.plotId !== id), draft]);
-  json(c.res, { plotId: id, baseVersion, savedAt: draft.savedAt });
+  const by = draftKnown(body.drawnFrom, body.editor);
+  const savedAt = new Date().toISOString();
+  await answerRefusal(c.res, async () => {
+    await changeDrafts((drafts) => {
+      const stored = drafts.find((d) => d.plotId === id);
+      if (stored && !knowsDraft(stored, by)) {
+        console.warn(`[stageplots] draft refused for plot ${scrub(id)}: another editor kept one at ${scrub(stored.savedAt)}`);
+        throw new Refused(409, "another device kept a draft of this plot", { draft: stored });
+      }
+      // Stored again on the version it was on: what that version held is still its base.
+      const baseItems = stored?.baseVersion === baseVersion ? stored.baseItems : undefined;
+      const draft: PlotDraft = { plotId: id, baseVersion, items, savedAt, ...(by.editor === null ? {} : { editor: by.editor }), ...(baseItems ? { baseItems } : {}) };
+      return [...drafts.filter((d) => d.plotId !== id), draft];
+    });
+    json(c.res, { plotId: id, baseVersion, savedAt });
+  });
 }
 
+/** Discard: `?drawnFrom=&editor=` say which draft the editor knows, and only that one goes. */
 async function deleteDraft(c: RouteCtx, id: string): Promise<void> {
-  await dropDraft(id);
+  await dropDraft(id, draftKnown(c.url.searchParams.get("drawnFrom"), c.url.searchParams.get("editor")));
   json(c.res, { ok: true });
 }
 

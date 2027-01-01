@@ -30,6 +30,7 @@ import type { BackgroundView, PlotItem } from "@main/types/stageplots";
 
 import { ContextMenu, type ContextMenuItem } from "../../components/ui/context-menu";
 import { useContextMenuState, useContextMenuTrigger } from "../../components/ui/context-menu-trigger";
+import { cn } from "../../lib/cn";
 import { useLatestRef } from "../../lib/use-latest-ref";
 import { uid } from "@main/services/uid";
 import { canPaste, copyItems, takePaste } from "../../main/stageplots/clipboard";
@@ -81,12 +82,16 @@ export interface CanvasProps {
   /** Whether the draft has a step to undo, and to redo: the empty plot's menu offers them. */
   canUndo?: boolean;
   canRedo?: boolean;
+  /** The items outlined as differing from the other version of the plot being compared. */
+  differing?: ReadonlySet<string>;
+  /** Nothing here edits: the saved plot, shown beside a draft. It still pans and zooms. */
+  readOnly?: boolean;
 }
 
 /** The keys Arrange answers to, with Cmd or Ctrl held: ] forward, [ backward, Alt for all the way. */
 const ARRANGE_KEYS: Record<string, [Arrange, Arrange]> = { BracketRight: ["forward", "front"], BracketLeft: ["backward", "back"] };
 
-export function StagePlotsCanvas({ name, items, selectedId, background, fade, pz, svgRef, dispatch, canUndo = false, canRedo = false }: CanvasProps) {
+export function StagePlotsCanvas({ name, items, selectedId, background, fade, pz, svgRef, dispatch, canUndo = false, canRedo = false, differing, readOnly = false }: CanvasProps) {
   const drag = useRef<Drag | null>(null);
   const itemsRef = useLatestRef(items);
   const { menu, open: showMenu, close: closeMenu } = useContextMenuState();
@@ -125,6 +130,7 @@ export function StagePlotsCanvas({ name, items, selectedId, background, fade, pz
     { label: "Delete", shortcut: "⌫", danger: true, onSelect: () => dispatch({ type: "remove", id }) },
   ];
   const addHere = (kind: AddKind, at: { x: number; y: number }) => dispatch({ type: "add", kind, at: { x: round1(at.x), y: round1(at.y) }, id: uid("i") });
+  const fitEntry: ContextMenuItem = { label: "Fit the whole plot", onSelect: pz.fit };
   const canvasMenu = (at: { x: number; y: number }): ContextMenuItem[] => {
     const [shapes, text, symbols] = PALETTE;
     const entry = (e: { kind: AddKind; name: string }): ContextMenuItem => ({ label: e.name, onSelect: () => addHere(e.kind, at) });
@@ -143,7 +149,7 @@ export function StagePlotsCanvas({ name, items, selectedId, background, fade, pz
       { separator: true },
       { label: "Undo", shortcut: "⌘Z", disabled: !canUndo, onSelect: () => dispatch({ type: "undo" }) },
       { label: "Redo", shortcut: "⇧⌘Z", disabled: !canRedo, onSelect: () => dispatch({ type: "redo" }) },
-      { label: "Fit the whole plot", onSelect: pz.fit },
+      fitEntry,
     ];
   };
 
@@ -156,8 +162,9 @@ export function StagePlotsCanvas({ name, items, selectedId, background, fade, pz
     const hit = under && svg.contains(under) ? under.closest("[data-id]") : null;
     // A handle belongs to the selected item.
     const id = hit?.getAttribute("data-id") ?? (under?.closest("[data-hd]") ? selectedId : null);
-    if (id && id !== selectedId) dispatch({ type: "select", id });
+    if (id && id !== selectedId && !readOnly) dispatch({ type: "select", id });
     svg.focus({ preventScroll: true });
+    if (readOnly) return showMenu(pt, [fitEntry]);
     showMenu(pt, id ? itemMenu(id) : canvasMenu(p));
   };
   const trigger = useContextMenuTrigger(openMenu);
@@ -171,6 +178,7 @@ export function StagePlotsCanvas({ name, items, selectedId, background, fade, pz
   const onPointerDown = (e: PointerEvent<SVGSVGElement>) => {
     const svg = e.currentTarget;
     svg.focus({ preventScroll: true });
+    if (readOnly) return pz.handlers.onPointerDown(e);
     const handle = (e.target as Element).closest?.("[data-hd]");
     const hit = (e.target as Element).closest?.("[data-id]");
     // A finger landing while another drags an item: the drag ends, both pinch.
@@ -218,6 +226,7 @@ export function StagePlotsCanvas({ name, items, selectedId, background, fade, pz
   };
 
   const onKeyDown = (e: KeyboardEvent<SVGSVGElement>) => {
+    if (readOnly) return;
     const it = items.find((x) => x.id === selectedId);
     if (isMod(e)) {
       const key = e.key.toLowerCase();
@@ -264,8 +273,9 @@ export function StagePlotsCanvas({ name, items, selectedId, background, fade, pz
       fade={fade}
       view={pz.view}
       selectedId={selectedId}
+      differing={differing}
       gestures={{ onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp, onLostPointerCapture: onPointerUp }}
-      className="w-full touch-none rounded-[0.875rem] outline-none focus-visible:ring-2 focus-visible:ring-focus [&_[data-id]]:cursor-move"
+      className={cn("w-full touch-none rounded-[0.875rem] outline-none focus-visible:ring-2 focus-visible:ring-focus", !readOnly && "[&_[data-id]]:cursor-move")}
       svgProps={{ tabIndex: 0, role: "application", "aria-label": "Plot canvas", "data-testid": "canvas", onKeyDown } as SVGProps<SVGSVGElement>}
     />
     {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}

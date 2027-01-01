@@ -12,24 +12,31 @@
 // again. A draft turned clean again (undo back to the saved plot) is deleted; a delete that
 // fails is shown (`dropError`) and the draft opens again next time.
 //
-// A draft another desk's save or discard took off the server is said to be lost, even once that
-// desk keeps one of its own. It is not stored again on leaving, and turned clean it deletes
-// nothing: the next change, or the plot's version moving under it, stores one.
+// Every write, delete and Save says which draft this editor knows (`known`): the one its items
+// came from, and any it kept itself. While the server holds another (`held`, which another desk
+// kept), nothing here replaces or deletes it: this editor waits, keeping its items on the page,
+// and stores them once that draft has gone. Only a flush or the page closing asks the server
+// again meanwhile, and the server refuses it. Its own draft going from the server while its
+// items are still unsaved (another desk had opened it, and saved or discarded it) is stored again.
+//
+// A page that only shows a draft another page kept (`showing`) stores nothing, sends nothing as
+// it closes, and deletes the draft only when the operator discards it. What it shows when that
+// draft goes or changes is the editor's to do (stageplots-edit.tsx).
 //
 // What the editor shows follows from what is held here: nothing to keep, being kept, kept
-// at a time, or not kept (and why). Only kept is safe to leave; see `unstored`.
+// at a time, or not kept (and why, or whose draft is in the way). Only kept is safe to leave; see `unstored`.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { errorMessage } from "@main/services/errors";
-import type { PlotDraft, PlotItem } from "@main/types/stageplots";
+import { knowsDraft } from "@main/services/stageplots-doc";
+import type { DraftKnown, PlotDraft, PlotItem } from "@main/types/stageplots";
 
 import type { ApiError } from "../../lib/api";
 import { logToServer } from "../../lib/client-log";
 import { useLatestRef } from "../../lib/use-latest-ref";
-import { useResyncOn } from "../../lib/use-resync-on";
 import { nextRetryDelay, withJitter } from "../../lib/retry-delay";
-import { sameItems } from "./editor-state";
+import { fittedItems, sameItems } from "./editor-state";
 import { stageplotsApi } from "./stageplots-api";
 
 /** How long after the last change the draft is stored. */
@@ -45,8 +52,8 @@ export type KeepStatus =
   | { kind: "keeping" }
   /** The newest change is on the server, as of `savedAt`. */
   | { kind: "kept"; savedAt: string }
-  /** It was on the server and another desk saved or discarded it: only this page has it. */
-  | { kind: "lost" }
+  /** Another desk's draft, kept at `savedAt`, holds the plot's one place: this page's waits until it has gone. */
+  | { kind: "blocked"; savedAt: string }
   /** The last store failed, for `reason`; it is being tried again. */
   | { kind: "failed"; reason: string };
 
@@ -58,6 +65,10 @@ function failure(err: unknown): string {
 
 export interface DraftKeeper {
   status: KeepStatus;
+  /** The draft the open plot's items came from, or the last this editor kept of it. */
+  kept: PlotDraft | null;
+  /** The items are the draft another page kept, as it kept it, and this page has kept none since. */
+  showing: boolean;
   /** The newest change is not on the server: leaving now would lose it. */
   unstored: boolean;
   /** Why the server still holds a draft that was meant to go, or null. */
@@ -74,58 +85,90 @@ export interface DraftKeeper {
    * deletes the draft as it lands, and a keepalive landing after it would put it back.
    */
   saving: <T>(items: PlotItem[], fn: () => Promise<T>) => Promise<T>;
-  /** Stop waiting to store (a Save or a Discard is about to replace the draft). */
+  /** Stop waiting to store (a Save is about to replace the draft). */
   hold: () => void;
+  /** The operator discarded the draft: once nothing is unsaved it goes from the server too, whoever kept it. */
+  letGo: () => void;
+  /** Delete the draft from the server now: null once it has gone, else why it has not, and it is still kept. */
+  remove: () => Promise<string | null>;
   /** The plot changed: what the server keeps for it now (its draft, or none). Call during render. */
   reset: (kept: PlotDraft | null) => void;
   /** The server no longer has this plot's draft (it was saved). */
   forget: () => void;
+  /** Which draft of the plot this editor knows, for a Save: read as it is sent. */
+  known: () => DraftKnown;
 }
 
-/** Whether the draft the server holds, `kept`, is `now`: this plot's items, on this version. Anything else is not on the server yet. */
-function isKept(kept: PlotDraft | null, now: { plotId: string | null; items: PlotItem[]; baseVersion: number }): boolean {
-  return kept !== null && kept.plotId === now.plotId && kept.baseVersion === now.baseVersion && sameItems(kept.items, now.items);
+interface Keeping {
+  plotId: string | null;
+  items: PlotItem[];
+  baseVersion: number;
+  kept: PlotDraft | null;
+  held: PlotDraft | null;
 }
+
+/** Whether `kept` is this plot's items, on this version, and still the draft the server holds. Anything else is not on the server. */
+function isKept({ kept, held, plotId, items, baseVersion }: Keeping): boolean {
+  return kept !== null && kept.savedAt === held?.savedAt && kept.plotId === plotId && kept.baseVersion === baseVersion && sameItems(kept.items, items);
+}
+
+/** What this editor knows of the plot's draft on the server. */
+const knownBy = ({ kept, plotId, editor }: { kept: PlotDraft | null; plotId: string | null; editor: string }): DraftKnown => ({
+  drawnFrom: kept?.plotId === plotId ? (kept?.savedAt ?? null) : null,
+  editor,
+});
 
 export function useDraftKeeper({
   plotId,
   items,
   dirty,
   baseVersion,
+  baseItems,
+  height,
   held,
+  editor,
+  busy,
   onKept,
   onDropped,
   onWriting,
 }: {
   plotId: string | null;
   items: PlotItem[];
+  /** The items are neither the saved ones they are drawn on nor the plot's now. */
   dirty: boolean;
   baseVersion: number;
-  /** Whether the server has a draft of the plot, or need not. */
-  held: boolean;
+  /** What the plot held at baseVersion, while a save has gone past it; the server keeps the same with the draft. */
+  baseItems: PlotItem[] | undefined;
+  /** The plot's height: a kept draft is shown fitted to it. */
+  height: number;
+  /** The draft of the plot the server holds, as last read, whoever kept it. */
+  held: PlotDraft | null;
+  /** This editor's id. */
+  editor: string;
+  /** A Save, or a draft being deleted for the saved plot, is on its way: what it does to the draft is not news. */
+  busy: boolean;
+  /** The server's draft of the plot is this one: kept here, or another desk's that a write was refused for. */
   onKept: (draft: PlotDraft) => void;
-  onDropped: (plotId: string) => void;
+  onDropped: (plotId: string, known: DraftKnown) => void;
   /** A write of the plot's draft is going out; call what it answers once it is done. */
   onWriting: (plotId: string) => () => void;
 }): DraftKeeper {
-  /** What the server holds as the open plot's draft: its items, the version they were drawn on, and since when. */
-  const [kept, setKept] = useState<PlotDraft | null>(null);
+  const [stored, setKept] = useState<PlotDraft | null>(null);
+  const kept = useMemo(() => stored && { ...stored, items: fittedItems(stored.items, height) }, [stored, height]);
   const [failed, setFailed] = useState<string | null>(null);
   const [dropError, setDropError] = useState<string | null>(null);
-  /** The kept draft that went from the server while it was open here. */
-  const [went, setWent] = useState<PlotDraft | null>(null);
-  useResyncOn([held], () => {
-    // The render that picks another plot still holds the last one's draft, which has not gone.
-    if (!held && kept?.plotId === plotId) setWent(kept);
-  });
-  const lost = kept !== null && kept === went;
-  const latest = useLatestRef({ plotId, items, dirty, baseVersion, lost, kept, onKept, onDropped, onWriting });
+  const showing = kept !== null && kept.plotId === plotId && kept.editor !== editor && held?.editor !== editor && sameItems(kept.items, items);
+  /** This page's own work is none of it: it stores and deletes nothing, and leaving loses nothing. */
+  const viewing = dirty && showing;
+  const latest = useLatestRef({ plotId, items, dirty, baseVersion, baseItems, kept, held, viewing, editor, onKept, onDropped, onWriting });
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryMs = useRef(0);
   const failing = useRef(false);
   /** The items a Save on its way is sending, or null: the page closing sends no draft of them. */
   const inSave = useRef<PlotItem[] | null>(null);
+  /** The plot whose draft this page was only viewing when it was last unsaved: turning clean there is that draft's doing, or the plot's, and deletes nothing. */
+  const viewed = useRef<string | null>(null);
   /** Unmounted: a store that fails after this sets no retry. */
   const gone = useRef(false);
 
@@ -147,18 +190,19 @@ export function useDraftKeeper({
   function store(forPlot: string, on?: number): Promise<boolean> {
     return serial(async () => {
       const now = latest.current;
-      // The plot was left (its draft stored first, or let go), or there is nothing new.
-      if (now.plotId !== forPlot || !now.dirty) return true;
+      // The plot was left (its draft stored first, or let go), or there is nothing of this page's to store.
+      if (now.plotId !== forPlot || !now.dirty || now.viewing) return true;
       const sent = now.items;
       const base = on ?? now.baseVersion;
-      if (isKept(now.kept, { plotId: forPlot, items: sent, baseVersion: base })) return !now.lost;
+      if (isKept({ ...now, baseVersion: base })) return true;
       const done = now.onWriting(forPlot);
       try {
-        const r = await stageplotsApi.keepDraft(forPlot, base, sent);
-        setKept({ plotId: forPlot, items: sent, baseVersion: r.baseVersion, savedAt: r.savedAt });
+        const r = await stageplotsApi.keepDraft(forPlot, base, sent, knownBy(now));
+        const draft: PlotDraft = { plotId: forPlot, items: sent, baseVersion: r.baseVersion, savedAt: r.savedAt, editor: now.editor, ...(now.baseItems ? { baseItems: now.baseItems } : {}) };
+        setKept(draft);
         setFailed(null);
         retryMs.current = 0;
-        latest.current.onKept({ plotId: forPlot, baseVersion: r.baseVersion, items: sent, savedAt: r.savedAt });
+        latest.current.onKept(draft);
         if (failing.current) {
           failing.current = false;
           logToServer("stageplots", `the unsaved draft of plot ${forPlot} is kept again`);
@@ -167,6 +211,15 @@ export function useDraftKeeper({
         if (latest.current.plotId === forPlot && !latest.current.dirty) void drop(forPlot);
         return true;
       } catch (err) {
+        const theirs = (err as ApiError).status === 409 ? (err as ApiError).body?.draft : undefined;
+        if (theirs) {
+          // Another desk's draft is in the way, said by the server on /log. Not tried again on a
+          // timer: the effect below stores these items once that draft has gone.
+          hold();
+          setFailed(null);
+          latest.current.onKept(theirs as PlotDraft);
+          return false;
+        }
         const reason = failure(err);
         setFailed(reason);
         if (!failing.current) {
@@ -184,47 +237,61 @@ export function useDraftKeeper({
     });
   }
 
-  function drop(forPlot: string): Promise<string | null> {
+  function removeFrom(forPlot: string): Promise<string | null> {
     return serial(async () => {
+      const known = knownBy({ ...latest.current, plotId: forPlot });
+      const done = latest.current.onWriting(forPlot);
       try {
-        await stageplotsApi.discardDraft(forPlot);
+        await stageplotsApi.discardDraft(forPlot, known);
         if (latest.current.kept?.plotId === forPlot) setKept(null);
         setDropError(null);
-        latest.current.onDropped(forPlot);
+        latest.current.onDropped(forPlot, known);
         return null;
       } catch (err) {
         const reason = failure(err);
-        setDropError(reason);
         logToServer("stageplots", `could not delete the unsaved draft of plot ${forPlot} (${reason}); it opens again next time`);
         return reason;
+      } finally {
+        done();
       }
     });
   }
 
-  // A change, or the plot's version moving under unchanged items: stored a second after the
-  // last one. Clean again (undo back to the saved plot): the server's draft goes.
+  async function drop(forPlot: string): Promise<void> {
+    const reason = await removeFrom(forPlot);
+    if (reason) setDropError(reason);
+  }
+
+  /** Another desk's draft, which these items were not drawn from. */
+  const theirs = held && !knowsDraft(held, knownBy({ kept, plotId, editor })) ? held : null;
+
+  // A change, or the plot's version moving under unchanged items, or its draft going from the
+  // server while its items are still unsaved here: stored a second after the last one, unless
+  // another desk's draft is in the way. Clean again (undo back to the saved plot): the server's draft goes.
   useEffect(() => {
-    if (!plotId) return;
+    if (!plotId || busy) return;
     if (!dirty) {
       hold();
-      if (latest.current.kept?.plotId === plotId && !latest.current.lost) void drop(plotId);
+      if (latest.current.kept?.plotId === plotId && viewed.current !== plotId) void drop(plotId);
       return;
     }
-    if (isKept(latest.current.kept, { plotId, items, baseVersion })) return;
+    viewed.current = viewing ? plotId : null;
+    if (viewing || isKept(latest.current)) return;
     hold();
+    if (theirs) return;
     timer.current = setTimeout(() => void store(plotId), KEEP_DELAY_MS);
     // hold, drop and store read only refs, whichever render made them; `latest` is a ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plotId, items, dirty, baseVersion]);
+  }, [plotId, items, dirty, baseVersion, busy, viewing, held?.savedAt, theirs === null]);
 
   // Leaving the page: the newest change goes as a keepalive request, which outlives the page,
   // unless a Save on its way carries those very items.
   useEffect(() => {
     const onHide = () => {
       const now = latest.current;
-      if (!now.plotId || !now.dirty || isKept(now.kept, now)) return;
+      if (!now.plotId || !now.dirty || now.viewing || isKept(now)) return;
       if (inSave.current && sameItems(inSave.current, now.items)) return;
-      stageplotsApi.keepDraftOnLeave(now.plotId, now.baseVersion, now.items);
+      stageplotsApi.keepDraftOnLeave(now.plotId, now.baseVersion, now.items, knownBy(now));
     };
     window.addEventListener("pagehide", onHide);
     return () => window.removeEventListener("pagehide", onHide);
@@ -252,6 +319,16 @@ export function useDraftKeeper({
     });
   };
 
+  const letGo = () => {
+    hold();
+    viewed.current = null;
+  };
+  const remove = (): Promise<string | null> => {
+    hold();
+    const forPlot = latest.current.plotId;
+    return forPlot ? removeFrom(forPlot) : Promise.resolve(null);
+  };
+
   const reset = (next: PlotDraft | null) => {
     setKept(next);
     setFailed(null);
@@ -262,12 +339,11 @@ export function useDraftKeeper({
     setFailed(null);
   };
 
-  const sent = isKept(kept, { plotId, items, baseVersion });
-  const stored = !dirty || (sent && !lost);
+  const safe = !dirty || viewing || isKept({ plotId, items, baseVersion, kept, held });
   let status: KeepStatus = { kind: "keeping" };
   if (!dirty) status = { kind: "idle" };
-  else if (stored && kept) status = { kind: "kept", savedAt: kept.savedAt };
-  else if (sent) status = { kind: "lost" };
+  else if (safe && kept) status = { kind: "kept", savedAt: kept.savedAt };
+  else if (theirs) status = { kind: "blocked", savedAt: theirs.savedAt };
   else if (failed !== null) status = { kind: "failed", reason: failed };
-  return { status, unstored: !stored, dropError, flush, saving, hold, reset, forget };
+  return { status, kept, showing, unstored: !safe, dropError, flush, saving, hold, letGo, remove, reset, forget, known: () => knownBy(latest.current) };
 }

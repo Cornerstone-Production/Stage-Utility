@@ -72,7 +72,7 @@ export interface EditorState {
   selectedId: string | null;
   undo: Snapshot[];
   redo: Snapshot[];
-  /** The items as the server last held them: what Discard returns to. */
+  /** The saved items this draft is drawn on: what Discard returns to. Behind the plot's once it was saved elsewhere. */
   savedItems: PlotItem[];
   /** The plot's height in plot units, which every change is kept inside. */
   height: number;
@@ -113,8 +113,10 @@ export type EditorAction =
   | { type: "discard" }
   /** The server's items replace the draft and its history (a reload, or a change from elsewhere to a clean draft). */
   | { type: "load"; items: PlotItem[]; height: number }
-  /** A kept draft (its items) is what the editor shows, over the saved items it was loaded with: unsaved, with no history. */
-  | { type: "restore"; items: PlotItem[] }
+  /** A kept draft (its items) is what the editor shows, drawn on `base`: unsaved, with no history. */
+  | { type: "restore"; items: PlotItem[]; base: PlotItem[] }
+  /** What the plot held when the draft was drawn on it, learned after it opened. */
+  | { type: "base"; items: PlotItem[] }
   /** The plot's height changed (its background did); later changes are kept inside the new one. */
   | { type: "height"; height: number };
 
@@ -129,9 +131,15 @@ export function sameItems(a: readonly PlotItem[], b: readonly PlotItem[]): boole
   return a.every((it, i) => it === b[i] || JSON.stringify(it) === JSON.stringify(b[i]));
 }
 
-/** Whether the draft differs from what the server holds. */
+/** Whether the draft differs from the saved items it is drawn on. */
 export function isDirty(state: EditorState): boolean {
   return !sameItems(state.items, state.savedItems);
+}
+
+/** `items` on a plot `height` units high, by the server's own rule (fitToHeight); the list itself when all are on it. */
+export function fittedItems(items: PlotItem[], height: number): PlotItem[] {
+  const next = items.map((it) => fitToHeight(it, height));
+  return next.every((it, i) => it === items[i]) ? items : next;
 }
 
 function snapshot(state: EditorState): Snapshot {
@@ -354,10 +362,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       // unsaved work (a background changed elsewhere), so a Save reaches the
       // version check rather than being refused for an item's y. A clean draft
       // is replaced by the server's items instead.
-      const fit = (items: PlotItem[]) => {
-        const next = items.map((it) => fitToHeight(it, action.height));
-        return next.every((it, i) => it === items[i]) ? items : next;
-      };
+      const fit = (items: PlotItem[]) => fittedItems(items, action.height);
       const snap = (s: Snapshot) => {
         const items = fit(s.items);
         return items === s.items ? s : { ...s, items };
@@ -376,12 +381,12 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
         ...initialEditorState(action.items, action.height),
         selectedId: action.items.some((it) => it.id === state.selectedId) ? state.selectedId : null,
       };
-    case "restore": {
-      // Kept on a plot that may have been switched to a shorter background since: fitted by the
-      // server's own rule, so a Save is never refused for an item's y.
-      const fitted = action.items.map((it) => fitToHeight(it, state.height));
-      return { ...state, items: fitted.every((it, i) => it === action.items[i]) ? action.items : fitted, undo: [], redo: [], gesture: null, selectedId: null };
-    }
+    case "base":
+      return { ...state, savedItems: action.items };
+    case "restore":
+      // Kept on a plot that may have been switched to a shorter background since: fitted, so a Save
+      // is never refused for an item's y.
+      return { ...state, items: fittedItems(action.items, state.height), savedItems: action.base, undo: [], redo: [], gesture: null, selectedId: null };
   }
 }
 

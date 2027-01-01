@@ -11,13 +11,12 @@
 // background and fade) save at once and broadcast to every open /stageplots;
 // a failed save says so beside the control that made it.
 //
-// Markup is a draft (editor-state.ts) saved with the version of the plot it
-// was loaded at. Nothing reaches /stageplots until Save; Discard puts back
-// what the server holds. A save from a version that is no longer current is
-// refused (409): the banner says the plot was saved elsewhere and offers Reload,
-// and nothing is overwritten. When the plot changes while the draft is clean
-// the new items are taken; when its items are unchanged (a rename, a fade) only
-// the version is.
+// Markup is a draft (editor-state.ts) saved with the version of the plot it was drawn on. Nothing
+// reaches /stageplots until Save; Discard puts back what the server holds. When the plot changes
+// while nothing is unsaved the new items are taken. Saved elsewhere under unsaved changes, both are
+// kept: the banner (stageplots-banners.tsx) asks which one stays, a bar over the canvas turns
+// between the two with what differs outlined, and until it is answered nothing saves, discards or
+// switches the background around it. use-plot-draft.ts holds all of that.
 //
 // The draft is kept on the server a second after each change (use-draft-keeper.ts,
 // stageplot-drafts.json), so a reload, a closed tab or another device opens it
@@ -25,7 +24,7 @@
 // could not be stored. Leaving the page asks only while the newest change has not
 // reached the server.
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type Dispatch, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ChevronLeftIcon, MaximizeIcon, MinusIcon, PlusIcon, Redo2Icon, Undo2Icon } from "lucide-react";
 
 import { errorMessage } from "@main/services/errors";
@@ -33,35 +32,30 @@ import { PLOT_UNITS_WIDE, type BackgroundView, type Plot, type PlotDraft, type P
 
 import { LeaveGuard } from "../../components/leave-guard";
 import { Button } from "../../components/ui/button";
-import { confirm } from "../../components/ui/confirm-dialog";
 import { EmptyState } from "../../components/ui/empty-state";
 import { ErrorNote } from "../../components/ui/error-note";
 import { DialogContent, DialogDescription, DialogFooter, DialogRoot, DialogTitle } from "../../components/ui/dialog";
-import { UnsavedBanner } from "../../components/ui/unsaved-banner";
-import type { ApiError } from "../../lib/api";
 import { cn } from "../../lib/cn";
 import type { OpenPdf } from "../../lib/pdf-raster";
 import { uid } from "@main/services/uid";
 import { useElementSize } from "../../lib/use-element-size";
-import { useLatestRef } from "../../lib/use-latest-ref";
 import { useResyncOn } from "../../lib/use-resync-on";
 import { useInAppLink } from "../../lib/use-search-param";
 import { PLOT_PARAM, VENUE_PARAM, backgroundOf, plotsOf, selectedPlot } from "../../main/stageplots/doc-helpers";
-import { editorReducer, initialEditorState, isDirty, sameItems, type AddKind, type EditorAction, type EditorState } from "../../main/stageplots/editor-state";
+import type { AddKind, EditorAction } from "../../main/stageplots/editor-state";
 import { round1 } from "../../main/stageplots/geometry";
 import { PlotLegend } from "../../main/stageplots/plot-legend";
 import { PrintControl } from "../../main/stageplots-print";
 import { overridesOfPlot, plotHeight } from "@main/services/stageplots-doc";
-import { resolveItems, stampLinks, type PatchRead, type ResolvedItems } from "@main/services/stageplots-patch-link";
+import type { PatchRead } from "@main/services/stageplots-patch-link";
 import { stageplotsApi, type DraftNotice } from "../../main/stageplots/stageplots-api";
 import { usePanZoom } from "../../main/stageplots/use-pan-zoom";
 import { usePatchContext, useStagePlotsPatch } from "../../main/stageplots/use-patch";
 import { useStagePlots } from "../../main/stageplots/use-stageplots";
-import { useDraftKeeper } from "../../main/stageplots/use-draft-keeper";
 import { usePlotDrafts, type PlotDraftsState } from "../../main/stageplots/use-plot-drafts";
-import { formatClock } from "../../lib/clock-format";
 import { useSearchParam } from "../../lib/use-search-param";
 import { BackgroundsCard } from "./stageplots-backgrounds-card";
+import { CompareBar, PlotBanner } from "./stageplots-banners";
 import { StagePlotsCanvas, toPlot } from "./stageplots-canvas";
 import { StagePlotsInspector } from "./stageplots-inspector";
 import { PALETTE_ICONS_PX, PALETTE_PX, StagePlotsPalette } from "./stageplots-palette";
@@ -69,9 +63,10 @@ import { PlotTabs } from "./stageplots-plot-tabs";
 import { SaveError, iconButton, type Save } from "./stageplots-shared";
 import { useCurrentPlan } from "../../main/stageplots/plan-following";
 import { planNamer } from "./plan-date-label";
-import { PendingLinksCard, PublishCard, whenLabel } from "./stageplots-publish-card";
+import { PendingLinksCard, PublishCard } from "./stageplots-publish-card";
 import { ThisWeekCard } from "./stageplots-this-week-card";
 import { VenuesCard } from "./stageplots-venues-card";
+import { usePlotDraft, type PlotDraftEditor } from "./use-plot-draft";
 import { isMod, isTypingTarget, modalOpen } from "../../lib/keyboard-target";
 
 /** The narrowest the canvas may be before the palette gives up its names. */
@@ -86,28 +81,20 @@ function PlotEditor({
   venue,
   plot,
   save,
-  draft,
-  dispatch,
-  dirty,
-  saveDraft,
-  discard,
-  shown,
+  editor,
   patch,
 }: {
   doc: StagePlotsView;
   venue: VenueView;
   plot: Plot;
   save: Save;
-  draft: EditorState;
-  dispatch: Dispatch<EditorAction>;
-  dirty: boolean;
-  saveDraft: () => Promise<boolean>;
-  /** The editor's Discard: the draft, its banner and its error go, and the keeper deletes it on the server. */
-  discard: () => void;
-  /** The draft as drawn: linked points with their devices' names and colours. */
-  shown: ResolvedItems;
+  editor: PlotDraftEditor;
   patch: PatchRead | null;
 }) {
+  const { draft, edit: dispatch, dirty, conflict, savedShown } = editor;
+  /** What the canvas shows: the draft, or the saved plot beside it, which nothing edits. */
+  const shown = savedShown ?? editor.shown;
+  const readOnly = savedShown !== null;
   const background: BackgroundView | null = backgroundOf(doc, plot);
   const svgRef = useRef<SVGSVGElement>(null);
   const pz = usePanZoom(svgRef, PLOT_UNITS_WIDE, plotHeight(background));
@@ -157,16 +144,19 @@ function PlotEditor({
    */
   const [pendingBackground, setPendingBackground] = useState<{ id: string | null } | null>(null);
   const pickBackground = (id: string | null) => {
-    if (id === plot.backgroundId) return;
+    if (id === plot.backgroundId || conflict) return;
     if (dirty) setPendingBackground({ id });
     else void update({ backgroundId: id });
   };
+  // Nothing switches around a plot saved elsewhere, this question asked before that included.
+  useResyncOn([conflict], () => {
+    if (conflict) setPendingBackground(null);
+  });
   const switchAfter = async (how: "save" | "discard") => {
     const target = pendingBackground;
     setPendingBackground(null);
     if (!target) return;
-    if (how === "save" && !(await saveDraft())) return;
-    if (how === "discard") discard();
+    if (!(how === "save" ? await editor.saveDraft() : editor.discard())) return;
     await update({ backgroundId: target.id });
   };
 
@@ -189,7 +179,7 @@ function PlotEditor({
     svg.focus({ preventScroll: true });
   };
 
-  const selected = shown.items.find((it) => it.id === draft.selectedId) ?? null;
+  const selected = readOnly ? null : (shown.items.find((it) => it.id === draft.selectedId) ?? null);
   // The label field suggests what this venue already uses: the draft, then its other plots.
   const labelSources: PlotItem[][] = [shown.items, ...plotsOf(doc, venue).filter((p) => p.id !== plot.id).map((p) => p.items)];
 
@@ -204,7 +194,7 @@ function PlotEditor({
             title="Undo"
             data-testid="undo"
             onClick={() => dispatch({ type: "undo" })}
-            disabled={draft.undo.length === 0 && !draft.gesture}
+            disabled={readOnly || (draft.undo.length === 0 && !draft.gesture)}
           >
             <Undo2Icon className="size-4" />
           </button>
@@ -215,7 +205,7 @@ function PlotEditor({
             title="Redo"
             data-testid="redo"
             onClick={() => dispatch({ type: "redo" })}
-            disabled={draft.redo.length === 0}
+            disabled={readOnly || draft.redo.length === 0}
           >
             <Redo2Icon className="size-4" />
           </button>
@@ -241,8 +231,9 @@ function PlotEditor({
           <select
             id="stageplots-background"
             value={plot.backgroundId ?? ""}
+            disabled={conflict}
             onChange={(e) => pickBackground(e.target.value || null)}
-            className="h-7 max-w-[220px] rounded-md border border-line-strong bg-field px-1.5 text-caption1 text-fg focus:border-focus focus:ring-1 focus:ring-focus focus:outline-none"
+            className="h-7 max-w-[220px] rounded-md disabled:opacity-45 border border-line-strong bg-field px-1.5 text-caption1 text-fg focus:border-focus focus:ring-1 focus:ring-focus focus:outline-none"
           >
             {doc.backgrounds.map((b) => (
               <option key={b.id} value={b.id}>
@@ -283,17 +274,20 @@ function PlotEditor({
         />
       </div>
       <SaveError message={error} className="mb-2" />
+      {editor.differing && <CompareBar view={editor.view} onView={editor.setView} differing={editor.differing.size} />}
       <div
         className="grid grid-cols-[var(--palette)_minmax(0,1fr)] items-start gap-3 xl:grid-cols-[var(--palette)_minmax(0,1fr)_280px]"
         style={{ "--palette": `${iconPalette ? PALETTE_ICONS_PX : PALETTE_PX}px` } as CSSProperties}
       >
-        <StagePlotsPalette onAdd={add} onDrop={drop} icons={iconPalette} />
+        <StagePlotsPalette onAdd={add} onDrop={drop} icons={iconPalette} disabled={readOnly} />
         <div className="flex min-w-0 flex-col gap-3" ref={canvasColumn}>
           <div className="su-card overflow-hidden p-0">
             <StagePlotsCanvas
               name={plot.name}
               items={shown.items}
-              selectedId={draft.selectedId}
+              selectedId={selected?.id ?? null}
+              differing={editor.differing}
+              readOnly={readOnly}
               background={background}
               fade={fade}
               pz={pz}
@@ -312,6 +306,7 @@ function PlotEditor({
             dispatch={dispatch}
             link={selected ? shown.links.get(selected.id) : undefined}
             patch={patch}
+            readOnly={readOnly}
           />
         </div>
       </div>
@@ -340,13 +335,8 @@ function PlotEditor({
   );
 }
 
-/** The unsaved banner's dot: amber while unsaved, red when the draft could not be kept. */
-function BannerDot({ tone }: { tone: "warn" | "danger" }) {
-  return <span aria-hidden className={cn("size-2 shrink-0 rounded-full", tone === "danger" ? "bg-danger-11" : "bg-warn-11")} />;
-}
-
 /** Undo and redo keys, anywhere on the page but in a field, which keeps its own. */
-function useUndoKeys(dispatch: Dispatch<EditorAction>, active: boolean) {
+function useUndoKeys(dispatch: (action: EditorAction) => void, active: boolean) {
   useEffect(() => {
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
@@ -502,181 +492,19 @@ function EditorBody({
   draftNote: string | null;
   onDraftNote: (note: string | null) => void;
 }) {
-  const height = plotHeight(backgroundOf(doc, plot));
   // The plan and the names plans go by, once, for the This week card and the
   // plot delete confirm alike.
   const plan = useCurrentPlan(doc.overrides);
   const planName = useMemo(() => planNamer(plan.plans, plan.timeZone, doc.overrides), [plan.plans, plan.timeZone, doc.overrides]);
-  const [draft, dispatch] = useReducer(editorReducer, null, () => initialEditorState(plot?.items ?? [], height));
   // Linked connection points follow their patch devices as drawn, saved or not; Save stores what they showed.
   const patch = useStagePlotsPatch();
   const patchContext = usePatchContext(plan.planId);
-  const shown = useMemo(() => resolveItems(draft.items, patch, patchContext), [draft.items, patch, patchContext]);
-  /** The version of the plot the draft was loaded at: what Save sends. */
-  const [base, setBase] = useState(plot?.version ?? 0);
-  const [conflict, setConflict] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const draftRef = useLatestRef(draft);
-  const dirty = isDirty(draft);
-  // The banner pushes the page down when it appears. Shown mid-drag, it would
-  // move the canvas under the pointer and the item would jump across the plot,
-  // so a gesture that began on a clean draft brings it up when it ends.
-  const showBanner = dirty && !(draft.gesture && sameItems(draft.gesture.items, draft.savedItems));
-  // Its own Save takes the draft off the server, and one the saved plot already matches needs none.
-  const held = !plot || saving || keptDrafts.has(plot.id) || sameItems(draft.items, plot.items);
-  const keeper = useDraftKeeper({ plotId: plot?.id ?? null, items: draft.items, dirty, baseVersion: base, held, onKept: drafts.kept, onDropped: drafts.dropped, onWriting: drafts.writing });
-  /** The kept draft this plot opened with, while nothing has changed since: the banner says when it is from. */
-  const [restored, setRestored] = useState<{ plotId: string; savedAt: string } | null>(null);
-  /** The plot the draft was loaded for: the render that picks another still holds the one before, and the first render none. */
-  const [loadedFor, setLoadedFor] = useState<string | null>(null);
-
-  // Another plot: its items, its version, nothing pending; or its kept draft over them. A draft
-  // drawn on an older version than the plot's (its items changed since: a rename or a fade
-  // carries the draft along) opens as saved elsewhere, and Reload drops it.
-  useResyncOn([plot?.id], () => {
-    const kept = plot ? (keptDrafts.get(plot.id) ?? null) : null;
-    dispatch({ type: "load", items: plot?.items ?? [], height });
-    if (kept) dispatch({ type: "restore", items: kept.items });
-    setBase(kept ? kept.baseVersion : (plot?.version ?? 0));
-    setConflict(!!kept && !!plot && kept.baseVersion !== plot.version && !sameItems(kept.items, plot.items));
-    setRestored(kept ? { plotId: kept.plotId, savedAt: kept.savedAt } : null);
-    setSaveError(null);
-    setLoadedFor(plot?.id ?? null);
-    keeper.reset(kept);
-  });
-  // The same plot, changed (a broadcast or a read after a save), and again when
-  // the draft turns clean (Discard, or undo back to the start) so a save from
-  // elsewhere that landed meanwhile is taken then rather than left behind.
-  useResyncOn([plot, dirty], () => {
-    // Another plot: the resync above loads it, and this render's draft is still the last
-    // plot's, whose saved items would load over the kept draft just restored and drop it.
-    if (!plot || plot.id !== loadedFor) return;
-    // Saved elsewhere over this draft's base: its base stays, so Save stays refused. A kept
-    // draft opened that way holds the plot's newer items as "saved" ones, which are not its base.
-    if (conflict && isDirty(draft)) return;
-    if (!conflict && sameItems(plot.items, draft.savedItems)) setBase(plot.version);
-    else if (!isDirty(draft)) {
-      dispatch({ type: "load", items: plot.items, height });
-      setBase(plot.version);
-      // Nothing unsaved is left to protect: a "changed elsewhere" banner no longer applies.
-      setConflict(false);
-    }
-    // Otherwise someone else saved over this draft's base: the version stays
-    // where it was, and Save is refused with 409 rather than overwriting it.
-  });
-  useResyncOn([height], () => dispatch({ type: "height", height }));
-  useUndoKeys(dispatch, plot !== null);
+  const where = venue && plot ? `${venue.name} · ${plot.name}` : "this plot";
+  const editor = usePlotDraft({ doc, plot, where, drafts, keptDrafts, patch, patchContext, timeZone: plan.timeZone, refresh, onDraftNote });
+  const { keeper, confirmLeave } = editor;
+  useUndoKeys(editor.edit, plot !== null && !editor.savedShown);
 
   const drafted = useMemo(() => new Set(keptDrafts.keys()), [keptDrafts]);
-  const where = venue && plot ? `${venue.name} · ${plot.name}` : "this plot";
-
-  /**
-   * Before anything that leaves this plot: true to go on. Unsaved changes are stored as the
-   * plot's draft first and it goes on without asking; only a draft that could not be stored
-   * asks, and is dropped on yes.
-   */
-  const confirmLeave = useCallback(async (): Promise<boolean> => {
-    if (!isDirty(draftRef.current)) return true;
-    if (await keeper.flush()) return true;
-    const ok = await confirm({
-      title: "Discard unsaved changes?",
-      message: `The draft of ${where} could not be kept on the server, so going on loses your changes.`,
-      confirmLabel: "Discard changes",
-      destructive: true,
-    });
-    if (ok) {
-      keeper.hold();
-      dispatch({ type: "discard" });
-    }
-    return ok;
-  }, [draftRef, where, keeper]);
-
-  /** Discard: the draft goes here, and the keeper deletes it on the server once nothing is unsaved (a failure is shown under the banner). */
-  const discard = () => {
-    keeper.hold();
-    dispatch({ type: "discard" });
-    setRestored(null);
-    setSaveError(null);
-  };
-
-  /**
-   * Save the draft; true when it landed. A 409 reads the plot again first: if
-   * its items are still what this draft was based on (a rename, a fade or a
-   * background landed before its broadcast did), the save is sent once more on
-   * the new version; otherwise the banner says it changed elsewhere. Never once that banner is
-   * up: a kept draft opened that way holds the plot's newer items as "saved", so they would match.
-   */
-  const saveDraft = async (): Promise<boolean> => {
-    if (!plot) return false;
-    const sent = draft.items;
-    const based = draft.savedItems;
-    // Each linked point saves the name and colour it shows now. `sent` stays the draft's own
-    // list, so the saved reducer still knows the draft is the one that was saved.
-    const stamped = stampLinks(sent, shown.links);
-    setSaving(true);
-    let version = base;
-    const send = async (on: number) => {
-      const r = await stageplotsApi.saveItems(plot.id, on, stamped);
-      onDraftNote(r.draftNotice ?? null);
-      dispatch({ type: "saved", sent, items: r.plot.items });
-      setBase(r.plot.version);
-      version = r.plot.version;
-      setSaveError(null);
-    };
-    // After any draft write already on its way, and before any after: the server deletes the
-    // draft as the save lands, and no draft write may land after that and bring it back.
-    keeper.hold();
-    try {
-      await keeper.saving(sent, async () => {
-        try {
-          await send(base);
-        } catch (err) {
-          if ((err as ApiError).status !== 409 || conflict) throw err;
-          const fresh = (await stageplotsApi.get()).plots.find((p) => p.id === plot.id);
-          if (!fresh || !sameItems(fresh.items, based)) throw err;
-          await send(fresh.version);
-        }
-      });
-      keeper.forget();
-      drafts.dropped(plot.id);
-      setRestored(null);
-      // Changed again while the save was on its way: that is a draft on the saved version.
-      if (!sameItems(draftRef.current.items, sent)) void keeper.flush(version);
-      return true;
-    } catch (err) {
-      if ((err as ApiError).status === 409) setConflict(true);
-      else setSaveError(errorMessage(err));
-      // The Save stopped the wait to keep the draft (hold, above): with the Save gone, nothing
-      // else would keep it, and the banner would say "Keeping draft" with nothing on its way.
-      void keeper.flush();
-      return false;
-    } finally {
-      setSaving(false);
-      void refresh();
-    }
-  };
-
-  /** After a 409, or a kept draft drawn on an older version: take what the server holds now. The draft goes here, and the keeper deletes it on the server once nothing is unsaved. */
-  const reload = async () => {
-    if (!plot) return;
-    keeper.hold();
-    try {
-      const fresh = (await stageplotsApi.get()).plots.find((p) => p.id === plot.id);
-      if (fresh) {
-        dispatch({ type: "load", items: fresh.items, height });
-        setBase(fresh.version);
-      }
-      setConflict(false);
-      setRestored(null);
-      setSaveError(null);
-    } catch (err) {
-      setSaveError(errorMessage(err));
-      // As a failed Save: the draft is still there, and the wait to keep it was stopped.
-      void keeper.flush();
-    }
-    void refresh();
-  };
 
   return (
     <div className="pt-5 pb-[50vh] max-sm:pt-4">
@@ -687,79 +515,8 @@ function EditorBody({
         flush={keeper.flush}
         message={`Your latest changes to ${where} have not reached the server, so they are not kept. Leaving loses them.`}
       />
-      {conflict ? (
-        <UnsavedBanner
-          className="mb-3"
-          marker={<BannerDot tone="warn" />}
-          message={
-            <>
-              <b className="font-medium text-fg">This plot was saved elsewhere</b> after your draft began. Reload shows the saved plot and drops the draft.
-            </>
-          }
-          actions={
-            <Button variant="accent" size="small" onClick={() => void reload()}>
-              Reload
-            </Button>
-          }
-        />
-      ) : restored && restored.plotId === plot?.id && keeper.status.kind === "kept" && keeper.status.savedAt === restored.savedAt ? (
-        <UnsavedBanner
-          className="mb-3"
-          marker={<BannerDot tone="warn" />}
-          message={
-            <>
-              <b className="font-medium text-fg">Unsaved draft from {whenLabel(restored.savedAt, plan.timeZone)}</b> on {where}. /stageplots still shows the saved plot.
-            </>
-          }
-          actions={
-            <>
-              <Button variant="transparent" size="small" onClick={() => void discard()} disabled={saving}>
-                Discard draft
-              </Button>
-              <Button variant="accent" size="small" onClick={() => void saveDraft()} disabled={saving}>
-                {saving ? "Saving…" : "Save"}
-              </Button>
-            </>
-          }
-        />
-      ) : (
-        showBanner && (
-          <UnsavedBanner
-            className="mb-3"
-            saving={saving}
-            marker={<BannerDot tone={keeper.status.kind === "failed" || keeper.status.kind === "lost" ? "danger" : "warn"} />}
-            message={
-              keeper.status.kind === "failed" ? (
-                <>
-                  Unsaved changes to <b className="font-medium text-fg">{where}</b>. <b className="font-medium text-danger-11">The draft could not be kept</b> (
-                  {keeper.status.reason}); leaving now loses it. Trying again.
-                </>
-              ) : keeper.status.kind === "lost" ? (
-                <>
-                  Unsaved changes to <b className="font-medium text-fg">{where}</b>. <b className="font-medium text-danger-11">The draft is no longer kept</b> (the plot
-                  was saved, or the draft discarded, elsewhere); leaving now loses it.
-                </>
-              ) : (
-                <>
-                  Unsaved changes to <b className="font-medium text-fg">{where}</b>. Nothing reaches /stageplots until you save.{" "}
-                  {keeper.status.kind === "kept" ? (
-                    <span className="font-mono text-fg-subtle tabular-nums" data-testid="draft-kept">
-                      Draft kept {formatClock(Date.parse(keeper.status.savedAt), { timeZone: plan.timeZone })}
-                    </span>
-                  ) : (
-                    <span className="text-fg-subtle" data-testid="draft-keeping">
-                      Keeping draft…
-                    </span>
-                  )}
-                </>
-              )
-            }
-            onSave={() => void saveDraft()}
-            onDiscard={() => void discard()}
-          />
-        )
-      )}
-      <SaveError message={saveError ?? (keeper.dropError ? `The server still holds a draft of this plot that was meant to go (${keeper.dropError}); it opens again next time.` : null)} className="mb-3" />
+      <PlotBanner editor={editor} saved={editor.saved} where={where} timeZone={plan.timeZone} />
+      <SaveError message={editor.error ?? (keeper.dropError ? `The server still holds a draft of this plot that was meant to go (${keeper.dropError}); it opens again next time.` : null)} className="mb-3" />
       {draftNote && (
         <p role="status" data-testid="draft-note" className="-mt-1 mb-3 text-caption1 text-fg-muted">
           {draftNote}
@@ -813,12 +570,7 @@ function EditorBody({
                   venue={venue}
                   plot={plot}
                   save={save}
-                  draft={draft}
-                  dispatch={dispatch}
-                  dirty={dirty}
-                  saveDraft={saveDraft}
-                  discard={discard}
-                  shown={shown}
+                  editor={editor}
                   patch={patch}
                 />
               ) : (

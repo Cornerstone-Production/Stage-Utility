@@ -359,11 +359,23 @@ export interface PlotDraft {
   items: PlotItem[];
   /** When it was last kept, as an ISO instant. */
   savedAt: string;
+  /** The editor that kept it, one per open page. Missing on a draft kept by an older version. */
+  editor?: string;
+  /** What the plot held at baseVersion, once a save from elsewhere (or a background change that moved
+   *  items) has gone past the draft: what the page compares that save with. The server sets it, never a request. */
+  baseItems?: PlotItem[];
 }
 
-/** What stageplots:drafts carries: which plots have a draft, and since when. Never the items. */
+/** Who writes or deletes a draft: the draft its items came from, by its `savedAt` (null: none), and the editor itself. */
+export interface DraftKnown {
+  drawnFrom: string | null;
+  editor: string | null;
+}
+
+/** What stageplots:drafts carries: which plots have a draft, since when, the version it is on, and
+ *  whether a save has gone past it. Never the items. */
 export interface PlotDraftNotes {
-  drafts: { plotId: string; savedAt: string }[];
+  drafts: { plotId: string; savedAt: string; baseVersion: number; past?: true }[];
 }
 
 /** Broadcast with PlotDraftNotes whenever a draft is kept or goes. Not hydrated: the

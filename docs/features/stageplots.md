@@ -315,15 +315,13 @@ always be saved.
 
 While the draft differs from what is saved, a banner says so: **Save** sends it,
 **Discard** puts back what is saved. Nothing reaches `/stageplots` until Save.
-Each save carries the version of the plot it started from. If the plot was saved
-from somewhere else since, the save is refused and nothing is overwritten: the
-banner says the plot was saved elsewhere after your draft began and offers
-**Reload**, which shows the saved plot and drops the draft. A change elsewhere to
-the plot's name or fade does not count, nor does a background change that moved no
-items; a save refused for one of those before its news arrived is sent again on the
-new version. A background change that moved items does count. Nothing counts while
-the draft has nothing unsaved, which simply shows the new plot; undoing back to
-that clears the banner.
+Each save carries the version of the plot it started from, and never overwrites one
+nobody here has seen. A plot saved elsewhere while the draft has nothing unsaved simply
+shows the new plot; under unsaved changes, [both are kept](#a-plot-saved-elsewhere)
+until you choose. A change elsewhere to the plot's name or fade does not count, nor
+does a background change that moved no items; a save refused for one of those before its
+news arrived is sent again on the new version. A background change that moved items does
+count.
 
 **The draft is kept on the server.** About a second after the last change, and as
 the page closes, the editor stores the draft, so a reload, a closed tab, a crash or
@@ -337,17 +335,23 @@ nothing anyone else sees until **Save**, which saves the plot and deletes the dr
 - **Opening a plot with a draft** shows the draft, with a banner naming when it was
   kept (**Unsaved draft from Sat 14 Nov, 14:32**), **Discard draft** and **Save**. A
   plot with a draft carries a dot on its tab, and its venue a dot in the list.
-- **One draft per plot.** Two devices editing the same plot share it; the last
-  change kept wins. A draft drawn on a version of the plot whose items were saved
-  from elsewhere since opens as saved elsewhere, and **Reload** drops it. A rename, a
-  fade or a background change that moved no items does not make a draft stale.
+- **One draft per plot.** Another device (or tab) that opens the plot opens its draft,
+  and can carry on from it: its first change is kept in the draft's place. A page that has
+  only opened a draft stores nothing of its own, and follows it: a newer version is shown
+  as it is kept, and when it is gone the page shows the saved plot and says why: "The draft
+  was replaced by a save elsewhere at 9:12 AM" or "The draft was discarded elsewhere", with
+  **OK**.
+- **A draft a device did not open is never replaced or deleted from there**, not by its
+  drafts, its **Save** or its **Discard**. When two devices each have unsaved changes to
+  one plot, the first kept is the draft, and the other keeps its changes on its own page
+  under a red banner: "The draft could not be kept (another device or tab kept a draft of
+  this plot Sat 14 Nov, 14:32); leaving now loses it." Once that draft is saved or
+  discarded, this one is kept in its place.
+- **A draft whose page is still working on it** is stored again if another device that had
+  opened it saves or discards it.
 - **When the server cannot take it**, the banner turns red: "The draft could not be
   kept (the server did not answer); leaving now loses it. Trying again." It is tried
   again after 2 seconds, then 4, 8 and so on up to 30.
-- **When another device saves the plot or discards its draft**, a page still holding
-  those changes turns its banner red: "The draft is no longer kept (the plot was
-  saved, or the draft discarded, elsewhere); leaving now loses it." Leaving asks
-  first and does not store it; the next change there does.
 - **Leaving.** Switching venue or plot, **+**, **Duplicate**, or **Delete…** on the
   plot being edited, stores the draft and goes on without asking; it asks only when
   the draft could not be stored, and going on then drops it. Deleting another plot
@@ -362,6 +366,28 @@ nothing anyone else sees until **Save**, which saves the plot and deletes the dr
   Should the drafts file not take that (or a save's delete of its draft, or a
   rename's move of it onto the new version), the save, rename or delete still
   stands and a small note under the banner says what was left undone.
+
+#### A plot saved elsewhere
+
+A plot saved from somewhere else under unsaved changes, while you work or before you open
+yesterday's draft, brings a banner: "This plot was saved elsewhere at 9:12 AM, after your
+draft began. Your draft is still kept." Nothing is lost on either side until you choose:
+
+- **Your draft / Saved plot**, over the canvas, turns between the two. It says how many
+  items differ and outlines them, each named "differs" to a screen reader. The saved plot
+  is only shown: nothing on it can be edited, and zoom, pan and Print work as usual. The
+  draft can go on being edited, and is kept as before.
+- **Save my draft instead** asks first, naming what the other save did that yours replaces:
+  "It replaces the plot saved at 9:12 AM, including Drums and Guitar, which that save
+  moved." At most five items are named. A draft first kept after the other save has no
+  record of what the plot held before it, and the items that differ are named instead.
+- **Use the saved plot** asks first, then deletes the draft and shows the saved plot. A
+  draft that cannot be deleted stays, with its banner.
+
+Should the plot be saved yet again while the question is open, nothing is saved or deleted:
+the comparison is brought up to date and the question asked again. Undoing every change
+here also takes the saved plot. Until one of them is done there is no **Save** or
+**Discard**, and the background cannot be changed. The two are not combined item by item.
 
 ### Item types
 
@@ -664,7 +690,9 @@ left behind, the tidy skipped and why, image processing unavailable because shar
 did not load, a save that failed, every item save refused and why (a body that is
 not a JSON object or is too large, an unknown plot, an item that breaks a rule, a
 version that is not a whole number, "changed elsewhere"), every draft refused and
-why, drafts left out because their plot is not in `stageplots.json` (kept in the file), a draft that could not be written, each
+why (one another device kept in its place among them), a draft left alone by a save or a
+discard because another device kept it, a draft begun before another save and then saved
+over it (with that save's time), drafts left out because their plot is not in `stageplots.json` (kept in the file), a draft that could not be written, each
 venue listed on or taken off the landing page, each new landing list a page took, and a
 list the page would not take (once, with why, and again once it does),
 how many items moved

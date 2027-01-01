@@ -6,7 +6,7 @@
 
 import { errorMessage } from "@main/services/errors";
 import type { PatchFile } from "@main/types/patch";
-import type { BackgroundView, Plot, PlotDraft, PlotItem, StagePlotsView, VenueKind, VenueLink, VenueView } from "@main/types/stageplots";
+import type { BackgroundView, DraftKnown, Plot, PlotDraft, PlotItem, StagePlotsView, VenueKind, VenueLink, VenueView } from "@main/types/stageplots";
 
 import { invoke } from "../../lib/api";
 import { logToServer } from "../../lib/client-log";
@@ -69,19 +69,19 @@ export const stageplotsApi = {
   deletePlot: (id: string) => invoke<{ ok: true; clearedPlans: string[]; defaultPlotId: string | null } & DraftNotice>("stageplots:deletePlot", { id }),
   /** The editor's kept drafts, every plot's. */
   drafts: () => invoke<{ drafts: PlotDraft[] }>("stageplots:drafts"),
-  /** Keep a plot's unsaved items as its draft: never the plot, never published. */
-  keepDraft: (id: string, baseVersion: number, items: PlotItem[]) =>
-    invoke<{ plotId: string; baseVersion: number; savedAt: string }>("stageplots:keepDraft", { id, baseVersion, items }),
+  /** Keep a plot's unsaved items as its draft: never the plot, never published. Rejects with `status` 409 and the stored `draft` when another desk kept one `known` does not name. */
+  keepDraft: (id: string, baseVersion: number, items: PlotItem[], known: DraftKnown) =>
+    invoke<{ plotId: string; baseVersion: number; savedAt: string }>("stageplots:keepDraft", { id, baseVersion, items, ...known }),
   /** keepDraft as the page goes: a keepalive request, sent and not waited for. Says on the client log if it could not go. */
-  keepDraftOnLeave: (id: string, baseVersion: number, items: PlotItem[]): void => {
-    invoke("stageplots:keepDraftOnLeave", { id, baseVersion, items }).catch((err: unknown) =>
+  keepDraftOnLeave: (id: string, baseVersion: number, items: PlotItem[], known: DraftKnown): void => {
+    invoke("stageplots:keepDraftOnLeave", { id, baseVersion, items, ...known }).catch((err: unknown) =>
       logToServer("stageplots", `could not keep the unsaved draft of plot ${id} as the page closed: ${errorMessage(err)}`),
     );
   },
-  /** Delete a plot's draft: Discard, or a Reload after it was saved elsewhere. */
-  discardDraft: (id: string) => invoke<{ ok: true }>("stageplots:discardDraft", { id }),
-  /** Save a plot's markup. Rejects with `status` 409 when the plot changed since `version`. */
-  saveItems: (id: string, version: number, items: PlotItem[]) => invoke<{ plot: Plot } & DraftNotice>("stageplots:saveItems", { id, version, items }),
+  /** Delete the draft `known` names: Discard, or the saved plot used instead. Another desk's stays. */
+  discardDraft: (id: string, known: DraftKnown) => invoke<{ ok: true }>("stageplots:discardDraft", { id, ...known }),
+  /** Save a plot's markup, and delete the draft `known` names. Rejects with `status` 409 when the plot changed since `version`. */
+  saveItems: (id: string, version: number, items: PlotItem[], known: DraftKnown) => invoke<{ plot: Plot } & DraftNotice>("stageplots:saveItems", { id, version, items, ...known }),
   /** A venue's public link, or null while it is not published. No other read carries the secret. */
   link: (id: string) => invoke<VenueLink>("stageplots:link", { id }),
   /** Put a venue on the public page behind a new secret link. */
