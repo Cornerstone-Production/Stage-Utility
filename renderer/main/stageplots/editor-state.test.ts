@@ -8,7 +8,7 @@ import { SYMBOL_KINDS, type PlotItem } from "@main/types/stageplots";
 
 import { itemsWithin, validateItems } from "@main/services/stageplots-store";
 
-import { DEFAULT_SIZES, editorReducer, initialEditorState, isDirty, type EditorAction, type EditorState } from "./editor-state";
+import { DEFAULT_SIZES, editorReducer, initialEditorState, isDirty, sameItems, type EditorAction, type EditorState } from "./editor-state";
 import { SYMBOLS } from "./symbols";
 import { calloutNumbers } from "./legend";
 import { resizeInFrame, snapRotation } from "./geometry";
@@ -36,6 +36,13 @@ describe("editor state", () => {
     s = editorReducer(s, { type: "undo" });
     assert.deepEqual([s.items[0].x, s.items[0].y], [100, 100]);
     assert.equal(isDirty(s), false);
+  });
+
+  test("two lists are the same by what they say, in any key order, and by their order", () => {
+    const { id, type, ...rest } = box();
+    assert.equal(sameItems([box()], [{ ...rest, type, id, points: undefined }]), true);
+    assert.equal(sameItems([box()], [box({ x: 101 })]), false);
+    assert.equal(sameItems([box(), box({ id: "c" })], [box({ id: "c" }), box()]), false);
   });
 
   test("a press that does not move adds no undo step", () => {

@@ -15,7 +15,7 @@ import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 import type { BackgroundView, Plot, PlotDraft, StagePlotsDoc, StagePlotsView } from "@main/types/stageplots";
 
 import { knowsDraft, overridesOfPlot, plotHeight } from "@main/services/stageplots-doc";
-import { applyOverride, itemsWithin, readOverrideChange, validateItems } from "@main/services/stageplots-store";
+import { applyOverride, checkItems, itemsWithin, readOverrideChange, validateItems } from "@main/services/stageplots-store";
 import type { UpcomingPlansDTO } from "@main/types/pco";
 import type { PatchFile } from "@main/types/patch";
 
@@ -58,6 +58,8 @@ let DRAFTS_DOWN = false;
 let DRAFT_ANSWER_LOST = false;
 /** While set, a draft PUT waits for it before it lands: one still on its way. */
 let DRAFT_HOLD: Promise<void> | null = null;
+/** While set, the next save of a plot's items lands and its answer never comes. */
+let ITEMS_ANSWER_LOST = false;
 /** While set, a save of a plot's items lands on the server and waits for it before it answers. */
 let ITEMS_HOLD: Promise<void> | null = null;
 /** While set, a save, rename or delete of a plot answers this as its `draftNotice`: the drafts file did not take it. */
@@ -249,7 +251,9 @@ const net = fakeNetwork({
   "PUT /api/stageplots/plots/:id/draft": async (req) => {
     await draftArrives(req);
     const answer = written(req, () => {
-      const { baseVersion, items, ...by } = req.body as { baseVersion: number; items: PlotDraft["items"]; drawnFrom: string | null; editor: string };
+      const { baseVersion, items: sentItems, ...by } = req.body as { baseVersion: number; items: PlotDraft["items"]; drawnFrom: string | null; editor: string };
+      // Rebuilt by the real reader, so what is stored has the server's key order, not the page's.
+      const items = checkItems(sentItems, heightOf(DOC.plots.find((p) => p.id === idIn(req))!), "the plot");
       const stored = DRAFTS.find((d) => d.plotId === idIn(req));
       if (stored && !knowsDraft(stored, known(by))) return { status: 409, json: { error: "another device kept a draft of this plot", draft: stored } };
       const baseItems = stored?.baseVersion === baseVersion ? stored.baseItems : undefined;
@@ -278,17 +282,22 @@ const net = fakeNetwork({
       if (problem) return { status: 400, json: { error: problem } };
       if (b.version !== p.version) return { status: 409, json: { error: "changed elsewhere", version: p.version } };
       // A save that goes through, changed or not, deletes the draft it was kept as. A refused one keeps it.
-      const same = JSON.stringify(b.items) === JSON.stringify(p.items);
+      const items = checkItems(b.items, heightOf(p), "the plot");
+      const same = JSON.stringify(items) === JSON.stringify(p.items);
       const was = same ? undefined : { ...p };
       tidy = () => dropDraft(p.id, b, was);
       if (same) return { status: 200, json: { plot: p } };
-      Object.assign(p, { items: b.items, version: p.version + 1, itemsSavedAt: new Date().toISOString() });
+      Object.assign(p, { items, version: p.version + 1, itemsSavedAt: new Date().toISOString() });
       return { status: 200, json: { plot: p } };
     });
     // In the server's order: the plot's news has gone out, then the draft goes and that is said.
     tidy();
     // A save that has landed and not yet answered.
     if (ITEMS_HOLD) await ITEMS_HOLD;
+    if (ITEMS_ANSWER_LOST) {
+      ITEMS_ANSWER_LOST = false;
+      throw new TypeError("Failed to fetch");
+    }
     return answer;
   },
   "PUT /api/stageplots/overrides": (req) =>
@@ -452,6 +461,7 @@ beforeEach(() => {
   DRAFT_ANSWER_LOST = false;
   keptAt = 0;
   ITEMS_HOLD = null;
+  ITEMS_ANSWER_LOST = false;
   DRAFT_NOTICE = null;
   DRAFTS_READ_FAILS = 0;
   STATE = DEFAULT_STAGE_STATE;
@@ -2345,6 +2355,27 @@ describe("two desks on one plot", () => {
     assert.equal(conflict(), null);
     await click(button("Save"));
     assert.equal(DOC.plots[0].items.length, 3);
+  });
+
+  test("another desk saving this page's draft as it is leaves nothing unsaved here: no conflict, nothing stored again, and its next draft is accepted", async () => {
+    const added = await working();
+    assert.equal(await theySave(DRAFTS[0].items, {}, { drawnFrom: DRAFTS[0].savedAt }), 200);
+    assert.deepEqual(DRAFTS, [], "the other desk did not know the draft, so this tests nothing");
+    assert.deepEqual([conflict(), banner()], [null, null]);
+    assert.ok(ids().includes(added));
+    await wait(1300);
+    assert.equal(mine("/draft").filter((m) => m === "PUT").length, 1, "the draft was stored again over the save of it");
+    assert.equal(await theyKeep([item({ id: "next" })]), 200);
+  });
+
+  test("this page's own save that landed with its answer lost is no conflict", async () => {
+    await working();
+    ITEMS_ANSWER_LOST = true;
+    await click(button("Save"));
+    assert.equal(DOC.plots[0].items.length, 3, "the save did not land, so this tests nothing");
+    assert.deepEqual([conflict(), banner()], [null, null]);
+    await wait(1300);
+    assert.deepEqual(DRAFTS, []);
   });
 
   test("the banner waits for a drag to end, so the canvas does not move under it", async () => {

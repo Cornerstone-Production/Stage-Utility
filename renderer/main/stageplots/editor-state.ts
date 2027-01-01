@@ -16,6 +16,7 @@
 // Every changed item goes through fitItem, so the draft is always something
 // the server will accept.
 
+import { canonicalJson } from "@main/services/canonical-json";
 import { fitToHeight } from "@main/services/stageplots-doc";
 import { PLOT_UNITS_WIDE, type CablePoint, type PatchLink, type PlotItem, type SymbolKind, type TextKind } from "@main/types/stageplots";
 
@@ -124,11 +125,25 @@ export function initialEditorState(items: PlotItem[], height: number): EditorSta
   return { items, selectedId: null, undo: [], redo: [], savedItems: items, height, gesture: null };
 }
 
-/** Whether two item lists hold the same items, cheaply when most are the same objects. */
+/** What each item says, worked out once per object: no item is ever changed in place. */
+const said = new WeakMap<PlotItem, string>();
+
+/** An item as text, for comparing: its values, whatever order its keys came in (the page adds them in one order, the server in another). */
+function whatItSays(it: PlotItem): string {
+  const known = said.get(it);
+  if (known !== undefined) return known;
+  const text = canonicalJson(it);
+  said.set(it, text);
+  return text;
+}
+
+/**
+ * Whether two item lists hold the same items in the same order: the one comparison of a draft, the
+ * plot it was drawn on, the plot as saved and a kept draft. Cheap when most are the same objects.
+ */
 export function sameItems(a: readonly PlotItem[], b: readonly PlotItem[]): boolean {
   if (a === b) return true;
-  if (a.length !== b.length) return false;
-  return a.every((it, i) => it === b[i] || JSON.stringify(it) === JSON.stringify(b[i]));
+  return a.length === b.length && a.every((it, i) => it === b[i] || whatItSays(it) === whatItSays(b[i]));
 }
 
 /** Whether the draft differs from the saved items it is drawn on. */
