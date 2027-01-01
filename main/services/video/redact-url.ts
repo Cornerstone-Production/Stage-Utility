@@ -62,19 +62,25 @@ interface Patterns {
   /** The password segment of an SRT streamid, `publish:<path>:<user>:<pass>`
    *  or `read:...`, with its colons literal or percent-encoded. */
   streamid: RegExp;
+  /** The `s=` of a keyed SRT streamid, `#!::r=<path>,u=<user>,s=<pass>`, where a relay can look for a password. */
+  keyed: RegExp;
 }
+
+/** What a keyed stream id opens with, as it is or percent-encoded. */
+const KEYED = "(?:!|%21)(?::|%3A){2}";
 
 const patterns = (value: string, userinfo: RegExp): Patterns => ({
   userinfo,
   query: new RegExp(`([?&;#])([^=&;#\\s]+)=(${value})`, "g"),
   streamid: new RegExp(`(streamid=(?:publish|read)(?::|%3A)[^:&;\\s'"%]*(?::|%3A)[^:&;\\s'"%]*(?::|%3A))${value}`, "gi"),
+  keyed: new RegExp(`(${KEYED}(?:[^\\s&'"]*?(?:,|%2C))?s(?:=|%3D))${value}`, "gi"),
 });
 
 const FREE_TEXT = patterns(FREE_TEXT_VALUE, FREE_TEXT_USERINFO);
 const WHOLE_URL = patterns(WHOLE_URL_VALUE, WHOLE_URL_USERINFO);
 
 const strip = (text: string, p: Patterns): string =>
-  text.replace(p.userinfo, "://").replace(p.query, (m, sep: string, name: string) => (isCredentialName(name) ? `${sep}${name}=<redacted>` : m)).replace(p.streamid, "$1<redacted>");
+  text.replace(p.userinfo, "://").replace(p.query, (m, sep: string, name: string) => (isCredentialName(name) ? `${sep}${name}=<redacted>` : m)).replace(p.streamid, "$1<redacted>").replace(p.keyed, "$1<redacted>");
 
 /** Strips every credential a relay URL can carry out of `text`: a
  *  `://user:pass@` userinfo segment is removed outright, and a query value

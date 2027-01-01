@@ -104,6 +104,18 @@ const cases: { name: string; text: string; secret: string; expected: string }[] 
     expected: "srt://192.0.2.9:8890?streamid=read%3Acam%3Aviewer%3A<redacted>",
   },
   {
+    name: "a keyed SRT streamid's s",
+    text: "srt://192.0.2.9:8890?streamid=#!::r=cam,u=viewer,s=topsecret99",
+    secret: "topsecret99",
+    expected: "srt://192.0.2.9:8890?streamid=#!::r=cam,u=viewer,s=<redacted>",
+  },
+  {
+    name: "a keyed SRT streamid's s, percent-encoded",
+    text: "srt://192.0.2.9:8890?streamid=%23%21%3A%3Ar%3Dcam%2Cs%3Dtopsecret99&latency=80",
+    secret: "topsecret99",
+    expected: "srt://192.0.2.9:8890?streamid=%23%21%3A%3Ar%3Dcam%2Cs%3D<redacted>&latency=80",
+  },
+  {
     name: "a password query value",
     text: "rtsp://192.0.2.5:554/cam?mode=live&password=Zq9xK2mW&fps=30 failed",
     secret: "Zq9xK2mW",
