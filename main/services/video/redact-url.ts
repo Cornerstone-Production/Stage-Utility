@@ -139,10 +139,13 @@ const STREAMID_LOGIN = /^(streamid=(?:publish|read)(?::|%3A)(?:(?!%3A)[^:])*)(?:
 
 /** The `u=` and `s=` of a keyed stream id: a user and password to some relays, though neither name says so. */
 const KEYED_ID = new RegExp(`^(?:streamid=)?(?:#|%23)?${KEYED}`, "i");
-const KEYED_LOGIN = /(^|,|%2C)[us](?:=|%3D)(?:(?!%2C)[^,])*/gi;
+/** Each runs to the next `<name>=`, so a comma in a password takes the rest of it along. */
+const KEYED_LOGIN = /(?:^|,|%2C)\s*[us](?:=|%3D)(?:(?!(?:,|%2C)\s*[a-z]\w*(?:=|%3D)).)*/gis;
 function withoutKeyedLogin(part: string): string {
-  const head = KEYED_ID.exec(part)?.[0];
-  return head === undefined ? part : head + part.slice(head.length).replace(KEYED_LOGIN, "").replace(/^(?:,|%2C)/i, "");
+  const head = KEYED_ID.exec(part)?.[0] ?? "";
+  const keys = part.slice(head.length);
+  const left = head === "" ? keys : keys.replace(KEYED_LOGIN, "");
+  return left === keys ? part : head + left.replace(/^(?:,|%2C)/i, "");
 }
 
 /** The parts of `text` between `sep`, each without its credentials, those left empty by it dropped. */
