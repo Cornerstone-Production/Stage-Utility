@@ -136,6 +136,14 @@ function withoutCredentialPairs(part: string, whole: boolean): string {
 /** The user and password of a `publish:<path>:<user>:<password>` or `read:` stream id. */
 const STREAMID_LOGIN = /^(streamid=(?:publish|read)(?::|%3A)(?:(?!%3A)[^:])*)(?::|%3A)(?:(?!%3A)[^:])*(?::|%3A).+/i;
 
+/** The `u=` and `s=` of a keyed stream id: a user and password to some relays, though neither name says so. */
+const KEYED_ID = new RegExp(`^(?:streamid=)?(?:#|%23)?${KEYED}`, "i");
+const KEYED_LOGIN = /(^|,|%2C)[us](?:=|%3D)(?:(?!%2C)[^,])*/gi;
+function withoutKeyedLogin(part: string): string {
+  const head = KEYED_ID.exec(part)?.[0];
+  return head === undefined ? part : head + part.slice(head.length).replace(KEYED_LOGIN, "").replace(/^(?:,|%2C)/i, "");
+}
+
 /** The parts of `text` between `sep`, each without its credentials, those left empty by it dropped. */
 const cleanParts = (text: string, sep: string, clean: (part: string) => string): string =>
   text.split(sep).flatMap((part) => clean(part) || (part === "" ? [""] : [])).join(sep);
@@ -144,7 +152,7 @@ const cleanParts = (text: string, sep: string, clean: (part: string) => string):
  * A feed's address with the login this recognises taken out, and the rest left as it was
  * typed: for a file somebody carries to another server. Taken out: a user name and password
  * before the host, a `name=value` in the path, query, fragment or an SRT stream id whose
- * name says credential (isCredentialName), and the login of a publish or read stream id. A
+ * name says credential (isCredentialName), and the login of a publish, read or keyed stream id. A
  * secret under any other name, or under none, cannot be told from the rest and stays. Where
  * urlWithoutCredentials() takes too much on purpose, this leaves an `@` in a path. An
  * address with none of those is answered exactly as it was given.
@@ -155,7 +163,7 @@ export function addressWithoutLogin(address: string): string {
   const [, origin = "", path = "", query, hash] = parts;
   const user = origin.lastIndexOf("@");
   const host = user === -1 ? origin : origin.replace(/^([^:]*:[/\\]*).*$/s, "$1") + origin.slice(user + 1);
-  const pairs = (text: string): string => cleanParts(text, "&", (part) => withoutCredentialPairs(part.replace(STREAMID_LOGIN, "$1"), true));
+  const pairs = (text: string): string => cleanParts(text, "&", (part) => withoutCredentialPairs(withoutKeyedLogin(part.replace(STREAMID_LOGIN, "$1")), true));
   const kept = [["", cleanParts(path, "/", (part) => withoutCredentialPairs(part, false)), path], ["?", query && pairs(query), query], ["#", hash && pairs(hash), hash]] as const;
   // A `?` or `#` goes only with what was after it: one that had nothing after it stays.
   const out = host + kept.map(([mark, clean, given]) => (given === undefined || (given !== "" && clean === "") ? "" : mark + clean)).join("");
