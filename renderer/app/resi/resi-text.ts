@@ -76,7 +76,8 @@ const flag = (v: boolean | null, yes: string, no: string): string => (v === null
 const GB = 1024 ** 3;
 
 const inputFormat = (d: ResiEncoderDevice): string => (d.inputPresent === false ? "No signal" : or(d.inputFormat));
-const buffer = (d: ResiDecoderDevice): string => or(d.bufferSec === null ? null : Math.round(d.bufferSec), " s");
+/** Seconds while it is short; a paused decoder can hold half an hour, which reads as a time. */
+const buffer = ({ bufferSec: s }: ResiDecoderDevice): string => (s === null ? DASH : s < 60 ? `${Math.floor(s)} s` : clock(s));
 
 /** "1080p59.94", or "" when the size is not given. */
 const sizeText = ({ height, fps }: NonNullable<ResiStreamFormat["video"]>): string => (height ? `${height}p${fps ? Number(fps.toFixed(2)) : ""}` : "");

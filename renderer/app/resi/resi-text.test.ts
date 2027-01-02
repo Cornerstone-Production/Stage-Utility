@@ -45,6 +45,11 @@ describe("readings", () => {
     });
   });
 
+  test("a short buffer is in seconds, and the long one of a paused decoder is a time", () => {
+    const held = (bufferSec: number) => rows(decoder({ bufferSec }))["Playing/Held in buffer"];
+    assert.deepEqual([0, 59.6, 60, 1965].map(held), ["0 s", "59 s", "00:01:00", "00:32:45"]);
+  });
+
   test("a reading Resi did not give is a dash, and nothing sent is a zero", () => {
     const blank = encoder({ input: null, inputFormat: null, inputPresent: null, stream: null, mbps: null, cpu: null, tempC: null, memUsed: null, linkUp: null, version: "" });
     assert.deepEqual([...new Set(Object.values(rows(blank)))], [DASH]);
