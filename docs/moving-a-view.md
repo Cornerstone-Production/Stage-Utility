@@ -88,7 +88,8 @@ A login recognised inside an address is taken out, and the feed marked the same 
 - a `name=value` in the path, query, fragment or an SRT stream id whose name says
   credential: `password`, `pwd`, `pw`, `passphrase`, `token`, `jwt`, `secret`, `signature`,
   a name ending in the word `key`, `auth` or `pass`, and the like
-- the user and password of a `publish:` or `read:` SRT stream id
+- the user and password of an SRT stream id, as `publish:` or `read:` or as the `u=` and `s=`
+  of one that starts `#!::`
 
 A secret under another name, or written straight into a path, looks like any other part of
 an address and stays. Read the addresses in the file before giving it to someone you would

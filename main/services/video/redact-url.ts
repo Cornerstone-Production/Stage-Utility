@@ -62,19 +62,26 @@ interface Patterns {
   /** The password segment of an SRT streamid, `publish:<path>:<user>:<pass>`
    *  or `read:...`, with its colons literal or percent-encoded. */
   streamid: RegExp;
+  /** The `s=` of a keyed SRT streamid, `#!::r=<path>,u=<user>,s=<pass>`, where a relay can look for a password. */
+  keyed: RegExp;
 }
 
-const patterns = (value: string, userinfo: RegExp): Patterns => ({
+/** What a keyed stream id opens with, as it is or percent-encoded. */
+const KEYED = "(?:!|%21)(?::|%3A){2}";
+
+/** `stop`: what else ends a part of a stream id before its password: in free text a space or a quote, in a whole address nothing. */
+const patterns = (value: string, userinfo: RegExp, stop: string): Patterns => ({
   userinfo,
   query: new RegExp(`([?&;#])([^=&;#\\s]+)=(${value})`, "g"),
-  streamid: new RegExp(`(streamid=(?:publish|read)(?::|%3A)[^:&;\\s'"%]*(?::|%3A)[^:&;\\s'"%]*(?::|%3A))${value}`, "gi"),
+  streamid: new RegExp(`(streamid=(?:publish|read)(?::|%3A)(?:(?:(?!%3A)[^:&;${stop}])*(?::|%3A)){2})${value}`, "gi"),
+  keyed: new RegExp(`(${KEYED}(?:[^&\\r\\n]*?(?:,|%2C)\\s*)?s(?:=|%3D))${value}`, "gi"),
 });
 
-const FREE_TEXT = patterns(FREE_TEXT_VALUE, FREE_TEXT_USERINFO);
-const WHOLE_URL = patterns(WHOLE_URL_VALUE, WHOLE_URL_USERINFO);
+const FREE_TEXT = patterns(FREE_TEXT_VALUE, FREE_TEXT_USERINFO, "\\s'\"");
+const WHOLE_URL = patterns(WHOLE_URL_VALUE, WHOLE_URL_USERINFO, "");
 
 const strip = (text: string, p: Patterns): string =>
-  text.replace(p.userinfo, "://").replace(p.query, (m, sep: string, name: string) => (isCredentialName(name) ? `${sep}${name}=<redacted>` : m)).replace(p.streamid, "$1<redacted>");
+  text.replace(p.userinfo, "://").replace(p.query, (m, sep: string, name: string) => (isCredentialName(name) ? `${sep}${name}=<redacted>` : m)).replace(p.streamid, "$1<redacted>").replace(p.keyed, "$1<redacted>");
 
 /** Strips every credential a relay URL can carry out of `text`: a
  *  `://user:pass@` userinfo segment is removed outright, and a query value
@@ -130,6 +137,17 @@ function withoutCredentialPairs(part: string, whole: boolean): string {
 /** The user and password of a `publish:<path>:<user>:<password>` or `read:` stream id. */
 const STREAMID_LOGIN = /^(streamid=(?:publish|read)(?::|%3A)(?:(?!%3A)[^:])*)(?::|%3A)(?:(?!%3A)[^:])*(?::|%3A).+/i;
 
+/** The `u=` and `s=` of a keyed stream id: a user and password to some relays, though neither name says so. */
+const KEYED_ID = new RegExp(`^(?:streamid=)?(?:#|%23)?${KEYED}`, "i");
+/** Each runs to the next `<name>=`, so a comma in a password takes the rest of it along. */
+const KEYED_LOGIN = /(?:^|,|%2C)\s*[us](?:=|%3D)(?:(?!(?:,|%2C)\s*[a-z]\w*(?:=|%3D)).)*/gis;
+function withoutKeyedLogin(part: string): string {
+  const head = KEYED_ID.exec(part)?.[0] ?? "";
+  const keys = part.slice(head.length);
+  const left = head === "" ? keys : keys.replace(KEYED_LOGIN, "");
+  return left === keys ? part : head + left.replace(/^(?:,|%2C)/i, "");
+}
+
 /** The parts of `text` between `sep`, each without its credentials, those left empty by it dropped. */
 const cleanParts = (text: string, sep: string, clean: (part: string) => string): string =>
   text.split(sep).flatMap((part) => clean(part) || (part === "" ? [""] : [])).join(sep);
@@ -138,7 +156,7 @@ const cleanParts = (text: string, sep: string, clean: (part: string) => string):
  * A feed's address with the login this recognises taken out, and the rest left as it was
  * typed: for a file somebody carries to another server. Taken out: a user name and password
  * before the host, a `name=value` in the path, query, fragment or an SRT stream id whose
- * name says credential (isCredentialName), and the login of a publish or read stream id. A
+ * name says credential (isCredentialName), and the login of a publish, read or keyed stream id. A
  * secret under any other name, or under none, cannot be told from the rest and stays. Where
  * urlWithoutCredentials() takes too much on purpose, this leaves an `@` in a path. An
  * address with none of those is answered exactly as it was given.
@@ -149,7 +167,7 @@ export function addressWithoutLogin(address: string): string {
   const [, origin = "", path = "", query, hash] = parts;
   const user = origin.lastIndexOf("@");
   const host = user === -1 ? origin : origin.replace(/^([^:]*:[/\\]*).*$/s, "$1") + origin.slice(user + 1);
-  const pairs = (text: string): string => cleanParts(text, "&", (part) => withoutCredentialPairs(part.replace(STREAMID_LOGIN, "$1"), true));
+  const pairs = (text: string): string => cleanParts(text, "&", (part) => withoutCredentialPairs(withoutKeyedLogin(part.replace(STREAMID_LOGIN, "$1")), true));
   const kept = [["", cleanParts(path, "/", (part) => withoutCredentialPairs(part, false)), path], ["?", query && pairs(query), query], ["#", hash && pairs(hash), hash]] as const;
   // A `?` or `#` goes only with what was after it: one that had nothing after it stays.
   const out = host + kept.map(([mark, clean, given]) => (given === undefined || (given !== "" && clean === "") ? "" : mark + clean)).join("");

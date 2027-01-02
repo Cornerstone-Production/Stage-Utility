@@ -159,6 +159,10 @@ describe("a feed as a file of views holds it", () => {
     ["a password that holds the marks between pairs", "http://192.0.2.21/a?password=x;y=sesame-1,z&channel=1", "http://192.0.2.21/a?channel=1"],
     ["a keyed SRT streamid's password", "srt://192.0.2.21:9000?streamid=#!::r=cam1,password=sesame-1", "srt://192.0.2.21:9000?streamid=#!::r=cam1"],
     ["a keyed SRT streamid's password, percent-encoded", "srt://192.0.2.21:9000?streamid=%23!::r=cam1,password=sesame-1,m=request&latency=80", "srt://192.0.2.21:9000?streamid=%23!::r=cam1,m=request&latency=80"],
+    ["a keyed SRT streamid's u and s", "srt://192.0.2.21:9000?streamid=#!::r=cam1,u=viewer,s=sesame-1", "srt://192.0.2.21:9000?streamid=#!::r=cam1"],
+    ["a keyed SRT streamid's s with a comma in it", "srt://192.0.2.21:9000?streamid=#!::r=cam1,s=sesame-1,sesame-2,m=request", "srt://192.0.2.21:9000?streamid=#!::r=cam1,m=request"],
+    ["a keyed SRT streamid's s with an encoded comma in it", "srt://192.0.2.21:9000?streamid=%23!::r=cam1,s=sesame-1%2Csesame-2", "srt://192.0.2.21:9000?streamid=%23!::r=cam1"],
+    ["a keyed SRT streamid's u and s, first and percent-encoded", "srt://192.0.2.21:9000?streamid=%23%21%3A%3As%3Dsesame-1%2Cu%3Dviewer%2Cr%3Dcam1&latency=80", "srt://192.0.2.21:9000?streamid=%23%21%3A%3Ar%3Dcam1&latency=80"],
     ["a Resi player's login", "https://me:sesame-1@192.0.2.21/webplayer/video.html?id=abc&token=sesame-1&type=live", "https://192.0.2.21/webplayer/video.html?id=abc&type=live"],
   ];
   for (const [what, address, without] of logins) {
@@ -175,6 +179,7 @@ describe("a feed as a file of views holds it", () => {
   for (const address of [
     "srt://192.0.2.21:9000?streamid=%23!::r=cam1,m=request&latency=80",
     "srt://192.0.2.21:9000?streamid=#!::r=cam1,m=request",
+    "srt://192.0.2.21:9000?streamid=#!::,r=cam1",
     "srt://192.0.2.21:9000?streamid=uplive.sls.com/live/a:b:c",
     "srt://192.0.2.21:9000?streamid=read:cam:viewer",
     "srt://192.0.2.21:9000?streamid=live:a:b:c",
